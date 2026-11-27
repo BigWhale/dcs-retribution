@@ -14,6 +14,7 @@ from PySide6.QtGui import (
     QContextMenuEvent,
     QAction,
     QKeyEvent,
+    QMouseEvent,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -148,6 +149,7 @@ class QFlightList(QListView):
         model = self.model()
         if model is not None and isinstance(model, PackageModel):
             model.deleted.disconnect(self.disconnect_model)
+        self.package_model = None
         self.setModel(NullListModel())
 
     @property
@@ -202,8 +204,21 @@ class QFlightList(QListView):
             return
         self.package_model.cancel_or_abort_flight_at_index(index)
 
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self.indexAt(event.position().toPoint()).isValid()
+        ):
+            selection_model = self.selectionModel()
+            if selection_model is not None:
+                selection_model.clearCurrentIndex()
+                selection_model.clearSelection()
+        super().mousePressEvent(event)
+
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         index = self.indexAt(event.pos())
+        if not index.isValid():
+            return
         locked = self.is_locked(index)
 
         menu = QMenu("Menu")
@@ -484,8 +499,30 @@ class QPackageList(QListView):
             return
         self.edit_package(index)
 
+    def set_ato_model(self, model: AtoModel) -> None:
+        """Switches the displayed ATO model, keeping rowsInserted connected."""
+        old_model = self.model()
+        if old_model is not None:
+            old_model.rowsInserted.disconnect(self.on_new_packages)  # type: ignore[attr-defined]
+        self.ato_model = model
+        self.setModel(model)
+        self.model().rowsInserted.connect(self.on_new_packages)  # type: ignore[attr-defined]
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if (
+            event.button() == Qt.MouseButton.LeftButton
+            and not self.indexAt(event.position().toPoint()).isValid()
+        ):
+            selection_model = self.selectionModel()
+            if selection_model is not None:
+                selection_model.clearCurrentIndex()
+                selection_model.clearSelection()
+        super().mousePressEvent(event)
+
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
         index = self.indexAt(event.pos())
+        if not index.isValid():
+            return
 
         menu = QMenu("Menu")
 
@@ -571,6 +608,15 @@ class QPackagePanel(QGroupBox):
 
         self.current_changed.connect(self.on_current_changed)
         self.on_current_changed()
+
+    def set_ato_model(self, ato_model: AtoModel) -> None:
+        """Switches the displayed ATO model and reconnects selection signals."""
+        self.ato_model.layoutChanged.disconnect(self.on_current_changed)  # type: ignore[attr-defined]
+        self.ato_model = ato_model
+        self.ato_model.layoutChanged.connect(self.on_current_changed)  # type: ignore[attr-defined]
+        self.package_list.set_ato_model(ato_model)
+        self.current_changed.connect(self.on_current_changed)
+        self.enable_buttons(False)
 
     @property
     def current_changed(self):
@@ -730,14 +776,8 @@ class QAirTaskingOrderPanel(QSplitter):
         ato_model = (
             self.game_model.red_ato_model if opfor else self.game_model.ato_model
         )
-        ato_model.layoutChanged.connect(self.package_panel.on_current_changed)
         self.ato_model = ato_model
-        self.package_panel.ato_model = ato_model
-        self.package_panel.package_list.ato_model = ato_model
-        self.package_panel.package_list.setModel(ato_model)
-        self.package_panel.enable_buttons(False)
+        self.package_panel.set_ato_model(ato_model)
         self.package_panel.current_changed.connect(self.on_package_change)
-        self.flight_panel.flight_list.set_package(None)
-        events = GameUpdateEvents().deselect_flight()
-        EventStream.put_nowait(events)
+        self.flight_panel.set_package(None)
         self.game_model.is_ownfor = not opfor
