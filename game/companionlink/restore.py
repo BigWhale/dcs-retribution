@@ -56,7 +56,7 @@ from dcs import Mission
 from dcs.mapping import Point
 from dcs.unitgroup import FlyingGroup, Group, StaticGroup, VehicleGroup
 
-from game.companionlink.damage import DamageEntry, life_to_restore
+from game.companionlink.damage import DamageEntry, damage_entry, life_to_restore
 from game.companionlink.livelosses import finish_flight
 from game.companionlink.liverecord import LiveTick
 from game.companionlink.liveunitmap import LiveUnitMap
@@ -267,8 +267,11 @@ class RestorePlacement:
             unit.position = Point(spot.x, spot.y, terrain)
             unit.heading = spot.heading
             self.placed += 1
-            if spot.life is not None:
-                self.damage.append(DamageEntry(str(unit.name), spot.life))
+            entry = (
+                None if spot.life is None else damage_entry(str(unit.name), spot.life)
+            )
+            if entry is not None:
+                self.damage.append(entry)
         first = group.units[0]
         if isinstance(group, StaticGroup):
             group.heading = first.heading

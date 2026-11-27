@@ -19,7 +19,7 @@ import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, cast
 
 import pytest
 
@@ -443,6 +443,17 @@ def test_first_cursor_saved(
     assert saves == [game]
 
 
+def end_launches(commands: FakeCommands) -> None:
+    """Fails the spawns the launch workers follow and waits for the workers
+    to end, so none outlives its test: once the fake is closed, a worker
+    would retry until its cap and report to a launcher deleted by then."""
+    with commands.lock:
+        commands.statuses = ["failed"]
+    wait_until(
+        lambda: not any(t.name.startswith("launch ") for t in threading.enumerate())
+    )
+
+
 @pytest.fixture
 def commands() -> Iterator[FakeCommands]:
     f = FakeCommands()
@@ -494,6 +505,7 @@ def test_sent_flight_losses_applied_before_confirmed(
         assert names[0] in game.live.dead
         assert squadron.owned_aircraft == owned - 1
     finally:
+        end_launches(commands)
         launcher.stop()
 
 
@@ -900,8 +912,7 @@ def test_spawn_id_recorded_when_asked(
         w.wait_for(lambda: saved_spawn() == 7)
         assert launcher.is_busy(flight) and not flight.launched
     finally:
-        with commands.lock:
-            commands.statuses = ["failed"]  # the worker ends
+        end_launches(commands)
         launcher.stop()
 
 
@@ -1082,8 +1093,7 @@ def test_autosave_on_quit_waits_for_launch(
         win.close()
         waited = time.monotonic() - started
     finally:
-        with commands.lock:
-            commands.statuses = ["failed"]  # the worker ends
+        end_launches(commands)
 
     assert waited >= 0.2
     assert path.exists()
@@ -1223,8 +1233,7 @@ def test_pickup_within_five_minutes(
         assert launched.launched and launched.live_group_name == "LIVE 1"
         assert not launcher.is_busy(launched)
     finally:
-        with commands.lock:
-            commands.statuses = ["failed"]  # the worker ends
+        end_launches(commands)
         launcher.stop()
 
 
@@ -1530,5 +1539,31 @@ def test_send_damage_refused(
     assert line.getMessage() == (
         "Damage: failed (the companion answered 409: mission changed: the hook "
         "is at boot b3 session 1) after 500 applied; 1 of 501 units not sent, "
+        "they stay at full life"
+    )
+
+
+class Broken:
+    """A command port whose client fails with something else than a
+    CommandError."""
+
+    def damage(self, *_args: Any) -> Any:
+        raise RuntimeError("boom")
+
+
+def test_send_damage_fails_otherwise(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO, logger="game.companionlink")
+    entries = [DamageEntry("Tank 1-1", 2.5), DamageEntry("Tank 2-1", 2.5)]
+
+    send_damage(cast(CompanionCommands, Broken()), "b2", 1, entries)
+
+    [line] = [
+        r
+        for r in caplog.records
+        if r.name == "game.companionlink" and r.getMessage().startswith("Damage: ")
+    ]
+    assert line.levelno == logging.WARNING
+    assert line.getMessage() == (
+        "Damage: failed (boom) after 0 applied; 2 of 2 units not sent, "
         "they stay at full life"
     )

@@ -8,7 +8,9 @@ followed, the list goes to the companion (`POST /v1/damage`;
 
 A ground unit is kept when the tick has it below 0.98 of its initial life; a
 static whenever the tick gives its life (statics have no initial life there);
-either only above life 1. Ships, aircraft and helicopters never.
+either only above life 1. Ships, aircraft and helicopters never; nor an
+entry the companion would refuse (a life above 1,000,000, a name over 128
+bytes), which would cost its whole chunk.
 """
 
 from __future__ import annotations
@@ -56,8 +58,10 @@ def test_restore_keeps_the_damage(
         if u["name"] in name_map.theater_objects
     )
     buildings = [s for s in statics if s["name"] in name_map.theater_objects]
-    damaged, nearly_full = ground[0], ground[1]
-    static, dead = buildings[0], buildings[-1]
+    damaged, nearly_full, long_named = ground[0], ground[1], ground[2]
+    static, dead, huge = buildings[0], buildings[-1], buildings[1]
+    # Its restored name is over 128 bytes.
+    name_map.theater_objects[long_named["name"]].theater_unit.name = "x" * 130
     apply_entries(
         own,
         [
@@ -78,9 +82,11 @@ def test_restore_keeps_the_damage(
         life={
             damaged["name"]: {"life": 2.0, "life0": 4.0},
             nearly_full["name"]: {"life": 3.96, "life0": 4.0},
+            long_named["name"]: {"life": 2.0, "life0": 4.0},
             ship["name"]: {"life": 1000.0, "life0": 2000.0},
             static["name"]: {"life": 400.0},
             dead["name"]: {"life": 300.0},
+            huge["name"]: {"life": 2_000_000.0},
         },
     )
     earlier = [DamageEntry("Earlier 1-1", 3.0)]
