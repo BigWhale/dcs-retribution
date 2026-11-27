@@ -5,9 +5,9 @@ The link fake (`FakeCompanion`) serves `GET /v1/hello`, `GET /v1/stream` and
 `GET /v1/events` from a real HTTP server on 127.0.0.1, one script per stream
 connection, with the field names of the companion's minute snapshots and of
 its event log. The command fake (`FakeCommands`) answers `POST /v1/spawn`,
-`GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn` and
-`POST /v1/mission/load` as the companion does (`docs/reference/campaign.md`,
-Command port).
+`GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn`, `POST /v1/damage`
+and `POST /v1/mission/load` as the companion does
+(`docs/reference/campaign.md`, Command port).
 
 A game is generated from a campaign shipped with Retribution, created as the
 new game wizard does: the flag first, then `begin_turn_0`.
@@ -327,8 +327,8 @@ COMMAND_TOKEN = "tok-c"
 
 
 class FakeCommands:
-    """The companion's command port: spawn requests and their records, and
-    mission loads."""
+    """The companion's command port: spawn requests and their records,
+    damage and mission loads."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -357,6 +357,14 @@ class FakeCommands:
         self.loads: list[str] = []
         #: The answer to every POST /v1/mission/load, or None for 202.
         self.load_refuse: Optional[tuple[int, str]] = None
+        #: The bodies of POST /v1/damage, in order.
+        self.damages: list[dict[str, Any]] = []
+        #: The names POST /v1/damage applies; the others are skipped `full`.
+        self.damageable: set[str] = set()
+        #: The answer to POST /v1/damage once `damage_ok` calls were
+        #: answered 200, or None for 200 always.
+        self.damage_refuse: Optional[tuple[int, str]] = None
+        self.damage_ok = 0
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
 
@@ -384,6 +392,9 @@ class FakeCommands:
                     return
                 if self.path == "/v1/mission/load":
                     self.load_mission(json.loads(raw))
+                    return
+                if self.path == "/v1/damage":
+                    self.damage(json.loads(raw))
                     return
                 if self.path != "/v1/spawn":
                     self.answer(404, {"error": "not found"})
@@ -466,6 +477,44 @@ class FakeCommands:
                     self.answer(refuse[0], {"error": refuse[1]})
                     return
                 self.answer(202, {"file": body.get("file"), "boot": "b1", "session": 1})
+
+            def damage(self, body: dict[str, Any]) -> None:
+                with fake.lock:
+                    fake.damages.append(body)
+                    refuse = fake.damage_refuse
+                    if len(fake.damages) <= fake.damage_ok:
+                        refuse = None
+                    damageable = set(fake.damageable)
+                if refuse is not None:
+                    self.answer(refuse[0], {"error": refuse[1]})
+                    return
+                entries: list[dict[str, Any]] = []
+                for e in body["entries"]:
+                    if e["name"] in damageable:
+                        life = e["life"]
+                        entries.append(
+                            {
+                                "name": e["name"],
+                                "before": life + 2.0,
+                                "aim": life,
+                                "power": 0.8,
+                                "after": life,
+                            }
+                        )
+                    else:
+                        entries.append({"name": e["name"], "skipped": "full"})
+                applied = sum(1 for e in entries if "skipped" not in e)
+                self.answer(
+                    200,
+                    {
+                        "boot": body["boot"],
+                        "session": body["session"],
+                        "modelTime": 31.4,
+                        "applied": applied,
+                        "skipped": len(entries) - applied,
+                        "entries": entries,
+                    },
+                )
 
             def despawn(self, body: dict[str, Any]) -> None:
                 with fake.lock:

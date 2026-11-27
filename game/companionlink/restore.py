@@ -21,7 +21,9 @@ marker:
    ships, convoys and cargo ships stand where the tick saw them, by their
    names in the name map; a convoy or cargo ship rejoins its route at the
    point nearest to it. A unit the game has alive that the tick does not
-   stays where it is generated; the dead are not generated. It is written
+   stays where it is generated; the dead are not generated. Each ground unit
+   and static placed keeps its restored name and the tick's life when it is
+   to be damaged again (`game.companionlink.damage`). It is written
    beside the path and moved onto it once whole. The flights' states and
    group ids are put back afterwards, written or failed.
 5. Only once the file is written: the resumed flights keep their shrunk
@@ -30,10 +32,12 @@ marker:
    the squadrons hold what the ATO holds, the new name map is kept, the
    campaign's time is the start, and the campaign's earlier missions are
    retired, so the mission replaced, if it still runs, is another mission:
-   not followed, nothing launched into it, its entries dropped.
+   not followed, nothing launched into it, its entries dropped. The damage
+   list is kept on the record (`damage`, memory only), sent once the
+   restored mission is followed.
 6. A failure before 5 puts the marker, the written name map, the planning
-   latch, the ground war and the rosters back and raises; the campaign is as
-   before.
+   latch, the damage list, the ground war and the rosters back and raises;
+   the campaign is as before.
 """
 
 from __future__ import annotations
@@ -45,13 +49,14 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional, Sequence, TYPE_CHECKING
+from typing import Any, NamedTuple, Optional, Sequence, TYPE_CHECKING
 from uuid import UUID
 
 from dcs import Mission
 from dcs.mapping import Point
 from dcs.unitgroup import FlyingGroup, Group, StaticGroup, VehicleGroup
 
+from game.companionlink.damage import DamageEntry, life_to_restore
 from game.companionlink.livelosses import finish_flight
 from game.companionlink.liverecord import LiveTick
 from game.companionlink.liveunitmap import LiveUnitMap
@@ -72,8 +77,16 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("game.companionlink")
 
-#: Where the tick saw a unit: x north, y east (map metres), heading degrees.
-Spot = tuple[float, float, float]
+
+class Spot(NamedTuple):
+    """Where the tick saw a unit: x north, y east (map metres), heading
+    degrees; and the life to bring it back down to (`life_to_restore`),
+    None for none."""
+
+    x: float
+    y: float
+    heading: float
+    life: Optional[float]
 
 
 class RestoreError(ValueError):
@@ -150,6 +163,9 @@ class RestorePlacement:
     unit the next of its unit type's and base's, an old group at a time; a
     convoy unit the next of its convoy's and unit type's. A tick unit the map
     does not know is ignored.
+
+    Each unit placed whose tick unit is to be damaged again keeps its name
+    and the tick's life in `damage`.
     """
 
     def __init__(
@@ -169,6 +185,8 @@ class RestorePlacement:
         #: Units the game has alive that the tick does not: left where
         #: generated.
         self.unplaced = 0
+        #: The units placed that are to be damaged again, in order.
+        self.damage: list[DamageEntry] = []
         name_map = game.live.name_map
         # Keyed by identity: the name map and the game hold the same objects.
         self._theater: dict[int, Spot] = {}
@@ -176,7 +194,7 @@ class RestorePlacement:
         self._convoy: dict[tuple[int, str], deque[Spot]] = {}
         front: dict[tuple[str, UUID], dict[str, list[Spot]]] = {}
         for u in tick.units:
-            spot = (u.x, u.y, u.heading)
+            spot = Spot(u.x, u.y, u.heading, life_to_restore(u))
             theater = name_map.theater_objects.get(u.name)
             front_unit = name_map.front_line_units.get(u.name)
             convoy = name_map.convoys.get(u.name)
@@ -244,12 +262,13 @@ class RestorePlacement:
             if spot is None:
                 self.unplaced += 1
                 continue
-            x, y, heading = spot
             # A new point: a generated unit may share its position with the
             # game's theater unit.
-            unit.position = Point(x, y, terrain)
-            unit.heading = heading
+            unit.position = Point(spot.x, spot.y, terrain)
+            unit.heading = spot.heading
             self.placed += 1
+            if spot.life is not None:
+                self.damage.append(DamageEntry(str(unit.name), spot.life))
         first = group.units[0]
         if isinstance(group, StaticGroup):
             group.heading = first.heading
@@ -273,6 +292,8 @@ class RestoreResult:
     resumed: int
     #: Those of them given their planned loadout (`Resume: …` logged).
     planned_loadout: int
+    #: The ground units and statics to be damaged again (`game.live.damage`).
+    damaged: int
 
 
 def write_restore(game: Game, path: Path) -> RestoreResult:
@@ -293,6 +314,7 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
     record = game.live
     marker, written_map = record.marker, record.written_map
     planning_open = record.planning_open
+    damage = record.damage
     planners = game.ground_planners
     flights = [
         f
@@ -340,6 +362,7 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
     except BaseException:
         record.marker, record.written_map = marker, written_map
         record.planning_open = planning_open
+        record.damage = damage
         game.ground_planners = planners
         for f, members in rosters:
             f.roster.members = members
@@ -363,6 +386,7 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
         for squadron in coalition.air_wing.iter_squadrons():
             squadron.return_all_but_held_by(held)
     record.written(name_map)
+    record.damage = list(placement.damage)
     game.conditions.start_time = start
     record.retire()
 
@@ -377,6 +401,7 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
         finished=len(launched.finished),
         resumed=sum(len(p.members) for p in plans),
         planned_loadout=sum(len(p.state.planned_loadout) for p in plans),
+        damaged=len(placement.damage),
     )
     log.info(
         "Restore: %s written, starting %s, from minute %d; %d units placed, "

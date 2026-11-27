@@ -1,12 +1,13 @@
 """The client of DCS Companion's command port, against a fake companion.
 
 The fake (`FakeCommands`, in conftest) answers `POST /v1/spawn`,
-`GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn` and
-`POST /v1/mission/load` from a real HTTP server on 127.0.0.1 as the companion
-does (`docs/reference/campaign.md`, Command port): `202 {"id":"s-1"}`, the
-mission's spawns under `spawns`, the spawn record under `spawn`, a despawn's
-`group` and `units`, a load's `202 {"file","boot","session"}`, errors as
-`{"error": "..."}` and a wrong token `401`.
+`GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn`, `POST /v1/damage`
+and `POST /v1/mission/load` from a real HTTP server on 127.0.0.1 as the
+companion does (`docs/reference/campaign.md`, Command port): `202 {"id":"s-1"}`,
+the mission's spawns under `spawns`, the spawn record under `spawn`, a
+despawn's `group` and `units`, a damage's `applied`, `skipped` and `entries`,
+a load's `202 {"file","boot","session"}`, errors as `{"error": "..."}` and a
+wrong token `401`.
 """
 
 from __future__ import annotations
@@ -21,12 +22,14 @@ import pytest
 from game.companionlink.commands import (
     CommandError,
     CompanionCommands,
+    DamageAnswer,
     SpawnFailed,
     SpawnPending,
     SpawnRequest,
     SpawnsView,
     despawn_and_spawn,
 )
+from game.companionlink.damage import DamageEntry
 from game.companionlink.linkstatus import LinkStatus
 from tests.conftest import COMMAND_TOKEN as TOKEN
 from tests.conftest import FakeCommands
@@ -264,6 +267,47 @@ def test_load_mission_refused(
     )
     assert TOKEN not in str(refused.value)
     assert TOKEN not in caplog.text
+
+
+def test_damage_round_trip(fake: FakeCommands) -> None:
+    fake.damageable = {"SAM 1-1"}
+
+    answer = CompanionCommands(fake.address, TOKEN).damage(
+        "b2", 3, [DamageEntry("SAM 1-1", 2.2), DamageEntry("Tank 2-1", 3.5)]
+    )
+
+    assert fake.damages == [
+        {
+            "boot": "b2",
+            "session": 3,
+            "entries": [
+                {"name": "SAM 1-1", "life": 2.2},
+                {"name": "Tank 2-1", "life": 3.5},
+            ],
+        }
+    ]
+    assert answer == DamageAnswer(
+        applied=1,
+        skipped=1,
+        entries=(
+            {"name": "SAM 1-1", "before": 4.2, "aim": 2.2, "power": 0.8, "after": 2.2},
+            {"name": "Tank 2-1", "skipped": "full"},
+        ),
+    )
+
+
+def test_damage_refused(fake: FakeCommands) -> None:
+    fake.damage_refuse = (409, "mission changed: the hook is at boot b3 session 1")
+
+    with pytest.raises(CommandError) as refused:
+        CompanionCommands(fake.address, TOKEN).damage(
+            "b2", 3, [DamageEntry("SAM 1-1", 2.2)]
+        )
+
+    assert refused.value.status == 409
+    assert refused.value.message == (
+        "mission changed: the hook is at boot b3 session 1"
+    )
 
 
 def test_reachable(fake: FakeCommands) -> None:

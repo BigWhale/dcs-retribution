@@ -387,6 +387,7 @@ def snapshot_of(
     moved: Mapping[str, tuple[float, float, float]] = {},
     in_air: frozenset[str] | set[str] = frozenset(),
     air: Mapping[str, Mapping[str, Any]] = {},
+    life: Mapping[str, Mapping[str, float]] = {},
     gone: frozenset[str] | set[str] = frozenset(),
     extra: Sequence[dict[str, Any]] = (),
     launched: Sequence[Flight] = (),
@@ -398,7 +399,8 @@ def snapshot_of(
     Each group's and static's unit stands where the mission put it, or at
     `moved[name]` (x, y, heading); a unit named in `in_air` flies, `air[name]`
     is merged into its unit (any of `x`, `y`, `alt`, `hdg`, `spd`, `fuel`,
-    `ammo`, `inAir`), one named in `gone` is missing. The `extra` groups are
+    `ammo`, `inAir`), `life[name]` into a group's unit or a static (`life`,
+    `life0`), one named in `gone` is missing. The `extra` groups are
     added as given. Launched flights are added as plane groups under their
     live names, at their departure, without the names counted dead or `gone`.
     """
@@ -412,6 +414,7 @@ def snapshot_of(
         if unit["name"] in moved:
             unit["x"], unit["y"], unit["hdg"] = moved[unit["name"]]
         unit.update(air.get(unit["name"], {}))
+        unit.update(life.get(unit["name"], {}))
         return unit
 
     state_groups = [

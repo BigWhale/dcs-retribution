@@ -4,7 +4,7 @@ The companion serves each snapshot as one JSON envelope: `minute`, `boot`,
 `session`, `modelTime`, `takenAt` and the hook's `campaign_state` answer in
 `state` (`meta`, `groups`, `statics`, `airbases`). Only what the map needs is
 kept: every unit of every group and every static that still exists, with its
-position, motion and side; the mission's absolute time (`meta.date` plus
+position, motion, side and life; the mission's absolute time (`meta.date` plus
 `meta.absTime`); and the ids and names the mission already uses, so a spawn can
 pick new ones.
 """
@@ -44,6 +44,11 @@ class LiveUnit:
     #: Planes and helicopters: (DCS weapon type, count) per weapon; None when
     #: the tick has none, which means the unit carries none.
     ammo: Optional[tuple[tuple[str, int], ...]] = None
+    #: The unit's life now; None when the snapshot has none.
+    life: Optional[float] = None
+    #: A group's unit: its initial life; None when the snapshot has none
+    #: (statics never have it).
+    life0: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -251,6 +256,8 @@ def _group_units(g: Any) -> list[LiveUnit]:
                     player=player if isinstance(player, str) and player else None,
                     fuel=_number(u.get("fuel")) if aircraft else None,
                     ammo=_ammo(u.get("ammo")) if aircraft else None,
+                    life=_number(u.get("life")),
+                    life0=_number(u.get("life0")),
                 )
             )
         except (KeyError, TypeError, ValueError) as e:
@@ -292,4 +299,5 @@ def _static(s: Any) -> Optional[LiveUnit]:
         speed=0.0,
         in_air=False,
         player=None,
+        life=_number(s.get("life")),
     )

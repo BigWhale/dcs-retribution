@@ -7,6 +7,9 @@ it is due, or `409` when a spawn of the mission still holds the name.
 `waiting`, `unknown` or `spawned`), `GET /v1/spawns/{id}` gives one spawn's
 record, whose `status` tells what became of it. `POST /v1/despawn` removes a group of the mission
 now (`200` with its `units`, `404` when there is no such group).
+`POST /v1/damage` brings a restored mission's ground units and statics back
+down to the life they had (`200` with what the hook did; `409` when the
+mission is not the one named).
 `POST /v1/mission/load` asks the server to load a mission from its `Missions/`
 (`202` with the mission it replaces; the load itself is not awaited). Errors come as `{"error": "..."}` with
 a fitting status; a wrong token is `401`.
@@ -26,6 +29,7 @@ from typing import Any, Optional, Sequence
 
 import httpx
 
+from game.companionlink.damage import DamageEntry
 from game.companionlink.linkstatus import LinkStatus
 
 log = logging.getLogger("game.companionlink")
@@ -69,6 +73,17 @@ class SpawnRequest:
         if self.at is not None:
             body["at"] = self.at
         return json.dumps(body, separators=(",", ":")).encode("utf-8")
+
+
+@dataclass(frozen=True)
+class DamageAnswer:
+    """`POST /v1/damage`: what the hook did, as it gave it."""
+
+    applied: int
+    skipped: int
+    #: One per entry sent, in order: `{"name", "before", "aim", "power",
+    #: "after"}`, or `{"name", "skipped"}` with why.
+    entries: tuple[dict[str, Any], ...]
 
 
 class CommandError(Exception):
@@ -221,6 +236,46 @@ class CompanionCommands:
                 )
             entries.append((int(found.group(1)), status))
         return SpawnsView(boot, session, float(model_time), tuple(entries))
+
+    def damage(
+        self, boot: str, session: int, entries: Sequence[DamageEntry]
+    ) -> DamageAnswer:
+        """Asks the companion to bring each entry's unit or static of the
+        mission (boot, session) down to its life (`POST /v1/damage`, at most
+        500 entries); what the hook did.
+
+        Any other answer than `200` (`400` bad body, `409` another mission,
+        `502` refused by the hook, `503` link down or mission changing, `504`
+        no answer in time: whether any blast went off is not known), no
+        answer, or a `200` that is not the hook's answer raises CommandError.
+        """
+        body = {
+            "boot": boot,
+            "session": session,
+            "entries": [{"name": e.name, "life": e.life} for e in entries],
+        }
+        resp = self._send(
+            "POST",
+            "/v1/damage",
+            content=json.dumps(body, separators=(",", ":")).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        if resp.status_code != 200:
+            raise self._refusal(resp)
+        answer = self._json(resp)
+        applied = answer.get("applied")
+        skipped = answer.get("skipped")
+        done = answer.get("entries")
+        if (
+            not isinstance(applied, int)
+            or isinstance(applied, bool)
+            or not isinstance(skipped, int)
+            or isinstance(skipped, bool)
+            or not isinstance(done, list)
+            or not all(isinstance(e, dict) for e in done)
+        ):
+            raise CommandError(resp.status_code, "the damage answer is not the hook's")
+        return DamageAnswer(applied, skipped, tuple(done))
 
     def load_mission(self, file: str) -> tuple[str, int]:
         """Asks the companion to load `file` from the server's `Missions/`;

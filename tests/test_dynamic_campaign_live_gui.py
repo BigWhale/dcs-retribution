@@ -4,7 +4,8 @@ The main window's link controller and `LiveLosses` run on an offscreen Qt
 application, the link reads a fake companion over HTTP (`FakeCompanion`), and
 the game is Begin Campaign's, generated headless. What is checked is what
 the window shows or sends: the companion status, the live state and the
-mission clock, the map's events, the ATO, the event log cursor and the log.
+mission clock, the map's events, the ATO, the event log cursor, the damage
+sent after a restore and the log.
 """
 
 from __future__ import annotations
@@ -29,7 +30,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
 from game import persistency  # noqa: E402
 from game.ato.flight import Flight  # noqa: E402
-from game.companionlink.commands import SpawnsView  # noqa: E402
+from game.companionlink.commands import CompanionCommands, SpawnsView  # noqa: E402
+from game.companionlink.damage import DamageEntry, send_damage  # noqa: E402
 from game.companionlink.eventlog import EventBatch  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
 from game.companionlink.liverecord import (  # noqa: E402
@@ -38,6 +40,7 @@ from game.companionlink.liverecord import (  # noqa: E402
     SavedAt,
 )
 from game.companionlink.liveunitmap import LiveUnitMap  # noqa: E402
+from game.companionlink.restore import write_restore  # noqa: E402
 from game.companionlink.snapshot import parse_snapshot  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.server import EventStream  # noqa: E402
@@ -78,6 +81,7 @@ from tests.conftest import (  # noqa: E402
     save_and_load,
     wait_until,
 )
+from tests.test_dynamic_campaign_restore import miz_objects, tick_of  # noqa: E402
 
 CAMPAIGN = Path("resources/campaigns/golan_heights_lite.yaml")
 DEADLINE = 5.0
@@ -1416,3 +1420,115 @@ def test_ato_buttons_open_with_first_snapshot(
     assert flights.edit_button.isEnabled()
     assert flights.clone_button.isEnabled()
     assert packages.edit_button.isEnabled() and packages.clone_button.isEnabled()
+
+
+def damage_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "game.companionlink" and r.getMessage().startswith("Damage: ")
+    ]
+
+
+def test_damage_sent_once_the_restored_mission_is_followed(
+    serve: Callable[..., FakeCompanion],
+    window: Callable[[FakeCompanion], Window],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Continue's restore keeps the damage; the replaced mission's snapshot
+    sends nothing, the restored mission's first one sends it once."""
+    caplog.set_level(logging.INFO, logger="game.companionlink")
+    use_commands(monkeypatch, commands)
+    start = tmp_path / "start.miz"
+    written = game.live.written_map
+    assert written is not None
+    groups, statics = miz_objects(start)
+    tank = next(
+        u
+        for g in groups
+        if g["cat"] == 2
+        for u in g["units"]
+        if u["name"] in written.theater_objects
+    )
+    building = next(s for s in statics if s["name"] in written.theater_objects)
+    tick_of(
+        game,
+        start,
+        life={
+            tank["name"]: {"life": 2.0, "life0": 4.0},
+            building["name"]: {"life": 400.0},
+        },
+    )
+    write_restore(game, tmp_path / "retribution_dynamic.miz")
+    sent = [{"name": e.name, "life": e.life} for e in game.live.damage]
+    assert len(sent) == 2
+    commands.damageable = {tank["name"]}
+    restored_gate, next_gate = threading.Event(), threading.Event()
+    fake = serve(
+        [
+            event("state", state(game, 40, boot="b1", own=False)),
+            restored_gate,
+            event("state", state(game, 1, boot="b2")),
+            next_gate,
+            event("state", state(game, 2, boot="b2")),
+        ]
+    )
+    w = window(fake)
+
+    w.wait_for(lambda: w.link.status_text() == FOLLOWED_NOT)
+    assert commands.damages == [], "the replaced mission is not followed"
+
+    restored_gate.set()
+    w.wait_for(lambda: len(damage_lines(caplog)) == 1)
+    assert commands.damages == [{"boot": "b2", "session": 1, "entries": sent}]
+    assert damage_lines(caplog) == ["Damage: 2 units sent, 1 applied, 1 skipped"]
+
+    next_gate.set()
+    w.wait_for(lambda: w.link.status_text() == "DCS Companion time: 2 minutes")
+    time.sleep(0.2)  # a worker started by the snapshot would have sent by now
+    assert len(commands.damages) == 1, "sent once"
+
+
+def test_send_damage_in_chunks(
+    commands: FakeCommands, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="game.companionlink")
+    entries = [DamageEntry(f"Tank {i}-1", 2.5) for i in range(501)]
+    commands.damageable = {e.name for e in entries[:300]}
+
+    send_damage(CompanionCommands(commands.address, COMMAND_TOKEN), "b2", 1, entries)
+
+    assert [len(b["entries"]) for b in commands.damages] == [500, 1]
+    assert [e["name"] for b in commands.damages for e in b["entries"]] == [
+        e.name for e in entries
+    ]
+    assert damage_lines(caplog) == ["Damage: 501 units sent, 300 applied, 201 skipped"]
+
+
+def test_send_damage_refused(
+    commands: FakeCommands, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="game.companionlink")
+    entries = [DamageEntry(f"Tank {i}-1", 2.5) for i in range(501)]
+    commands.damageable = {e.name for e in entries}
+    commands.damage_ok = 1
+    commands.damage_refuse = (409, "mission changed: the hook is at boot b3 session 1")
+
+    send_damage(CompanionCommands(commands.address, COMMAND_TOKEN), "b2", 1, entries)
+
+    assert len(commands.damages) == 2
+    [line] = [
+        r
+        for r in caplog.records
+        if r.name == "game.companionlink" and r.getMessage().startswith("Damage: ")
+    ]
+    assert line.levelno == logging.WARNING
+    assert line.getMessage() == (
+        "Damage: failed (the companion answered 409: mission changed: the hook "
+        "is at boot b3 session 1) after 500 applied; 1 of 501 units not sent, "
+        "they stay at full life"
+    )

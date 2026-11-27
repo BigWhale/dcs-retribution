@@ -17,6 +17,11 @@ event log's entries go to `events_received` either way; `LiveLosses` decides
 what to apply. When the game's verdicts change under the link (a restore
 retires the campaign's missions), `recheck` stops following at once.
 
+A followed snapshot takes the restore's damage list (`game.live.take_damage`),
+so the first snapshot of the restored mission sends it, once, with its `boot`
+and `session` (`POST /v1/damage`, on a worker thread the GUI thread never
+waits on; no retry).
+
 A loaded save (`start(game, pickup=True)`) runs the pick-up check at the first
 snapshot, before the save's verdicts decide anything: it asks the command port
 for the mission's spawns (`GET /v1/spawns`, on the GUI thread, cut short after
@@ -30,6 +35,7 @@ after the save it was picked up (`pickup_note`) while it is followed.
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from datetime import datetime, timedelta
 from typing import Optional
@@ -38,6 +44,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from game import Game
 from game.companionlink.commands import CommandError, CompanionCommands
+from game.companionlink.damage import send_damage
 from game.companionlink.eventlog import EventBatch
 from game.companionlink.link import CompanionLink
 from game.companionlink.linkstatus import LinkStatus
@@ -64,6 +71,9 @@ STALE_CHECK_MS = 10_000
 #: How long the pick-up check waits for the command port's spawns, in
 #: seconds; the GUI thread waits on it.
 PICKUP_TIMEOUT_S = 5.0
+#: How long a damage call waits for its answer, in seconds; the companion
+#: answers within 10 s.
+DAMAGE_TIMEOUT_S = 15.0
 
 #: What the live map is sent when the mission stops being followed.
 _EMPTY = LiveSnapshot(minute=0, boot="", session=0, model_time=0.0, units=(), size=0)
@@ -322,6 +332,7 @@ class CompanionLinkController(QObject):
             self._unfollow()
             return
         self._followed = True
+        self._send_damage(game, snapshot)
         game.live.keep(snapshot)
         LiveStateContext.set(snapshot)
         LiveStateContext.clock().update(snapshot, time.monotonic())
@@ -335,6 +346,24 @@ class CompanionLinkController(QObject):
         )
         EventStream.put_nowait(GameUpdateEvents().update_live_units(snapshot))
         self.snapshot_received.emit(snapshot)
+
+    def _send_damage(self, game: Game, snapshot: LiveSnapshot) -> None:
+        """Sends the restore's damage list, if any, to the snapshot's mission
+        on a worker thread; the list is taken, so it goes once."""
+        entries = game.live.take_damage()
+        if not entries:
+            return
+        commands = CompanionCommands(
+            liberation_install.companion_command_address(),
+            liberation_install.companion_command_token(),
+            timeout=DAMAGE_TIMEOUT_S,
+        )
+        threading.Thread(
+            target=send_damage,
+            args=(commands, snapshot.boot, snapshot.session, entries),
+            name=f"damage {snapshot.boot} {snapshot.session}",
+            daemon=True,
+        ).start()
 
     def _pick_up(self, game: Game, snapshot: LiveSnapshot) -> bool:
         """The pick-up check on the snapshot's mission; whether it decided.
