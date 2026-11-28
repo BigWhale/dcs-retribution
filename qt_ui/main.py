@@ -33,7 +33,6 @@ from qt_ui import (
     liberation_theme,
     uiconstants,
 )
-from qt_ui.dialogcentering import install_dialog_centering
 from qt_ui.uiflags import UiFlags
 from qt_ui.windows.GameUpdateSignal import GameUpdateSignal
 from qt_ui.windows.QLiberationWindow import QLiberationWindow
@@ -74,7 +73,6 @@ def run_ui(game: Optional[Game], ui_flags: UiFlags) -> None:
     )
 
     app = QApplication(sys.argv)
-    install_dialog_centering(app)
 
     # init the theme and load the stylesheet based on the theme index
     liberation_theme.init()
