@@ -44,6 +44,7 @@ from game.companionlink.restore import write_restore  # noqa: E402
 from game.companionlink.snapshot import parse_snapshot  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.server import EventStream  # noqa: E402
+from game.server.eventstream.models import GameUpdateEventsJs  # noqa: E402
 from game.sim import GameUpdateEvents  # noqa: E402
 from game.theater import Player  # noqa: E402
 from qt_ui import (  # noqa: E402
@@ -727,6 +728,12 @@ def test_spawn_confirmed_while_link_stale_launched(
         w.wait_for(lambda: not launcher.is_busy(flight))
 
         assert flight.launched is True
+        # The map is told, so it stops letting the route's pins be dragged.
+        assert any(
+            js.id == flight.id and js.launched
+            for e in w.map_events
+            for js in GameUpdateEventsJs.from_events(e, game).updated_flights
+        )
         assert not [r for r in caplog.records if "it launches again" in r.getMessage()]
         assert len(commands.requests) == 1
     finally:

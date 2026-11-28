@@ -29,6 +29,7 @@ test("layer has aircraft if non-empty", async () => {
             id: "foo",
             blue: true,
             sidc: "",
+            launched: false,
             position: {
               lat: 0,
               lng: 0,
@@ -38,6 +39,7 @@ test("layer has aircraft if non-empty", async () => {
             id: "bar",
             blue: false,
             sidc: "",
+            launched: false,
             position: {
               lat: 0,
               lng: 0,

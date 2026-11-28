@@ -450,6 +450,7 @@ export type Flight = {
   position?: LatLng;
   sidc: string;
   waypoints?: Waypoint[];
+  launched: boolean;
 };
 export type FrontLine = {
   id: string;

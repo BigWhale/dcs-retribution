@@ -22,6 +22,8 @@ class FlightJs(BaseModel):
     position: LeafletPoint | None
     sidc: str
     waypoints: list[FlightWaypointJs] | None
+    # In flight in the live mission (dynamic campaign): its route is fixed.
+    launched: bool
 
     class Config:
         title = "Flight"
@@ -51,6 +53,7 @@ class FlightJs(BaseModel):
             position=position,
             sidc=str(flight.sidc()),
             waypoints=waypoints,
+            launched=flight.launched,
         )
 
     @staticmethod

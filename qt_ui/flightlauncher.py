@@ -98,6 +98,8 @@ from game.companionlink.linkstatus import LinkStatus
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.parking import ParkingClaims, ParkingPlan, plan_parking
 from game.companionlink.snapshot import LiveSnapshot
+from game.server import EventStream
+from game.sim.gameupdateevents import GameUpdateEvents
 from game.theater.controlpoint import Airfield
 from qt_ui import liberation_install
 from qt_ui.companionlinkcontroller import CompanionLinkController
@@ -533,6 +535,8 @@ class FlightLauncher(QObject):
         flight.launched = True
         flight.live_group_name = self._sent_as.pop(flight, None)
         log.info("Launch: %s is in flight (spawn %s)", flight, spawn_id)
+        # The map locks the route's pins.
+        EventStream.put_nowait(GameUpdateEvents().update_flight(flight))
         self.launched.emit(flight)
 
     def _fail(self, flight: Flight, message: str) -> None:
