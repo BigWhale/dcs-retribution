@@ -1,0 +1,25 @@
+[
+ {
+  "aircraft": "F-16CM Fighting Falcon (Block 50)",
+  "pylons": {
+   "3": "LAU3_HE151",
+   "7": "LAU3_HE151"
+  },
+  "ammo": [
+   [
+    "weapons.nurs.HYDRA_70_M151",
+    38
+   ]
+  ],
+  "full": true
+ },
+ {
+  "aircraft": "F-16CM Fighting Falcon (Block 50)",
+  "pylons": {
+   "3": "LAU3_HE151",
+   "7": "LAU3_HE151"
+  },
+  "ammo": [],
+  "full": false
+ }
+]
