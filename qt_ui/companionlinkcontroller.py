@@ -28,8 +28,10 @@ for the mission's spawns (`GET /v1/spawns`, on the GUI thread, cut short after
 `PICKUP_TIMEOUT_S`) and lets `game.live.pick_up` decide. While the command port
 does not answer, or describes another mission than the snapshot, nothing is
 followed and the check runs again at the next snapshot. Once it decides, the
-snapshot goes on to `decide` as any other; a mission picked up shows how long
-after the save it was picked up (`pickup_note`) while it is followed.
+snapshot goes on to `decide` as any other; a mission picked up (the save's
+own, however long after the save) is followed at once and shows how long
+after the save it was picked up (`pickup_note`) while it is followed; any
+other mission is not, and no mission of the save is followed any more.
 """
 
 from __future__ import annotations
@@ -399,6 +401,9 @@ class CompanionLinkController(QObject):
             )
             return False
         if pickup.picked:
+            # Until the check after the replay exists, a picked-up mission is
+            # followed at once.
+            game.live.end_check(None)
             self._note = (
                 (snapshot.boot, snapshot.session),
                 picked_up_note(pickup.seconds),

@@ -21,6 +21,7 @@ import pickle
 import pickletools
 import subprocess
 import sys
+import uuid as uuidlib
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +49,7 @@ from game.companionlink.liverecord import (
     LiveRecord,
     MissionVerdict,
     PickUp,
+    PickUpKind,
     SavedAt,
     companion_status,
     picked_up_note,
@@ -598,8 +600,8 @@ def test_record_survives_save_and_load(
 
 
 # The pick-up: a loaded save follows the running mission only when it is the
-# save's own, has not run on more than five minutes and holds no spawn the
-# save does not know.
+# save's own, however long after the save; every other mission it knows is
+# dropped.
 
 STATUS_TIME = "DCS Companion time: 12 minutes"
 CONTINUE = "; Continue to load the campaign's mission"
@@ -708,9 +710,11 @@ def test_pickup_followed_at_save(
     with caplog.at_level(logging.INFO):
         picked = record.pick_up(a, view(a, 1290.0, (4, "spawned"), (5, "failed")))
 
-    assert picked == PickUp(True, True, 290.0, None)
+    assert picked == PickUp(True, PickUpKind.SAME, 290.0)
+    assert picked.picked
     assert not record.awaiting_pickup
     assert record.decide(a) is MissionVerdict.OWN
+    record.end_check(None)
     assert record.following_own_mission
     assert [e.seq for e in record.ready()] == [11, 12]
     assert "Pick-up: picked up boot boot-a session 1, 290 s after the save" in (
@@ -718,71 +722,107 @@ def test_pickup_followed_at_save(
     )
 
 
-def test_pickup_too_late(
+def test_pickup_half_an_hour_later(
     own_game: Game,
     mission_clock: Callable[[float], None],
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """No time limit: the save's mission, half an hour on, is picked up; its
+    entries since the save are handed out while the check runs, and nothing
+    is followed until the check ends."""
     game, a = loaded_followed_at(own_game, mission_clock, tmp_path / "a.retribution")
     record = game.live
     record.receive(EventBatch((entry(11, "boot-a", 1), entry(12, "boot-a", 1)), 12))
 
     with caplog.at_level(logging.INFO):
-        refused = record.pick_up(a, view(a, 1301.0, (4, "spawned")))
+        picked = record.pick_up(a, view(a, 2800.0, (4, "spawned")))
 
-    reason = "the server's mission is 5 minutes past this save"
-    assert refused == PickUp(True, False, 301.0, reason)
-    assert not record.awaiting_pickup
-    assert record.decide(a) is MissionVerdict.MOVED_ON
-    assert record.verdicts[("boot-a", 1)] == (MissionVerdict.MOVED_ON, record.marker)
-    assert not record.following_own_mission
+    assert picked == PickUp(True, PickUpKind.SAME, 1800.0)
+    assert record.checking
+    assert record.decide(a) is MissionVerdict.OWN
+    assert not record.following_own_mission, "checking"
+    timed = replace(a, abs_time=datetime(2015, 6, 1, 9, 0), packed=b"a")
+    assert not record.keep(timed), "no tick kept while checking"
+    assert [e.seq for e in record.ready()] == [11, 12]
+    assert "Pick-up: picked up boot boot-a session 1, 1800 s after the save" in (
+        caplog.text
+    )
+
+    record.end_check(None)
+    assert (record.checking, record.following_own_mission) == (False, True)
+
+
+def test_pickup_spawn_after_save_does_not_refuse(
+    own_game: Game, mission_clock: Callable[[float], None], tmp_path: Path
+) -> None:
+    """A spawn the save does not know no longer refuses the pick-up: the
+    check after the replay deals with it."""
+    game, a = loaded_followed_at(own_game, mission_clock, tmp_path / "a.retribution")
+
+    picked = game.live.pick_up(a, view(a, 1290.0, (4, "spawned"), (5, "spawned")))
+
+    assert picked.kind is PickUpKind.SAME
+
+
+def test_other_mission_running_drops_saved_mission(
+    own_game: Game,
+    mission_clock: Callable[[float], None],
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The 2026-11-28 case: the save is opened while a later mission runs
+    (a Continue of the same save); the save's own mission's entries after
+    the save are dropped, none applied."""
+    game, _ = loaded_followed_at(own_game, mission_clock, tmp_path / "a.retribution")
+    record = game.live
+    record.receive(
+        EventBatch(tuple(entry(s, "boot-a", 1) for s in (11, 12, 13, 14)), through=14)
+    )
+    b = snapshot("boot-a", 2, MARKER_PREFIX + "a-later-mission", minute=12)
+
+    with caplog.at_level(logging.INFO):
+        other = record.pick_up(b, view(b, 300.0))
+
+    assert other == PickUp(True, PickUpKind.DIFFERENT, 0.0)
+    assert not other.picked
     assert record.ready() == []
-    assert record.cursor == 12 and not record.has_held
-    assert record.moved_on_reason == reason
-    assert f"Pick-up: not picked up: {reason}" in caplog.text
-    own = replace(a, minute=12)
+    assert record.cursor == 14 and not record.has_held
+    assert record.verdict_of(("boot-a", 1)) is MissionVerdict.MOVED_ON
+    assert "Pick-up: another mission is running" in caplog.text
+    assert record.decide(b) is MissionVerdict.FOREIGN
+    assert not record.following_own_mission
     assert (
-        companion_status(
-            LinkStatus.RECEIVING, own, False, record.current_verdict, reason=reason
-        )
-        == f"Companion: {reason}{CONTINUE}"
+        companion_status(LinkStatus.RECEIVING, b, False, record.current_verdict)
+        == f"Companion: another mission is running{CONTINUE}"
     )
 
 
-def test_pickup_unknown_spawn(
+def test_pickup_loaded_again(
     own_game: Game, mission_clock: Callable[[float], None], tmp_path: Path
 ) -> None:
+    """The save's mission file loaded again from its start: a new session
+    with the followed marker; not picked up, the save's own mission dropped."""
     game, a = loaded_followed_at(own_game, mission_clock, tmp_path / "a.retribution")
+    record = game.live
+    again = replace(a, session=2)
 
-    refused = game.live.pick_up(a, view(a, 1290.0, (5, "spawned"), (6, "waiting")))
+    loaded_again = record.pick_up(again, view(again, 60.0))
 
-    assert refused == PickUp(
-        True,
-        False,
-        290.0,
-        "the server's mission has 2 flights this save never launched",
-    )
-    assert game.live.decide(a) is MissionVerdict.MOVED_ON
-
-    again = load(tmp_path / "a.retribution").live
-    one = again.pick_up(a, view(a, 1290.0, (3, "spawned"), (5, "despawned")))
-    assert one.reason == "the server's mission has 1 flight this save never launched"
+    assert loaded_again == PickUp(True, PickUpKind.LOADED_AGAIN, 0.0)
+    assert record.verdict_of(("boot-a", 1)) is MissionVerdict.MOVED_ON
+    assert record.decide(again) is MissionVerdict.OWN_AGAIN
+    assert not record.following_own_mission
 
 
-def test_pickup_too_late_and_unknown_spawn(
-    own_game: Game, mission_clock: Callable[[float], None], tmp_path: Path
-) -> None:
-    """Both too late and holding flights the save never launched: the
-    flights are named."""
-    game, a = loaded_followed_at(own_game, mission_clock, tmp_path / "a.retribution")
+def test_campaign_id_survives_save(own_game: Game, tmp_path: Path) -> None:
+    campaign = own_game.live.campaign
+    assert str(uuidlib.UUID(campaign)) == campaign
 
-    refused = game.live.pick_up(a, view(a, 1400.0, (5, "spawned")))
+    loaded = save_and_load(own_game, tmp_path / "c.retribution")
 
-    reason = "the server's mission has 1 flight this save never launched"
-    assert refused == PickUp(True, False, 400.0, reason)
-    assert game.live.moved_on_reason == reason
-    assert game.live.decide(a) is MissionVerdict.MOVED_ON
+    assert loaded.live.campaign == campaign
+    assert LiveRecord().campaign != campaign
 
 
 def test_pickup_written_not_followed(
@@ -790,7 +830,7 @@ def test_pickup_written_not_followed(
 ) -> None:
     """Retribution closed while Begin's or Continue's mission loaded: the
     mission carries the newest marker, never followed; its clock counts from
-    0."""
+    0, with no limit."""
     record = own_game.live
     assert record.marker is not None and record.map_marker != record.marker
     path = tmp_path / "w.retribution"
@@ -798,17 +838,15 @@ def test_pickup_written_not_followed(
     assert first.saved_at.mission is None
     n = snapshot("boot-n", 1, MARKER_PREFIX + record.marker)
 
-    assert first.pick_up(n, view(n, 200.0)) == PickUp(True, True, 200.0, None)
+    assert first.pick_up(n, view(n, 200.0)) == PickUp(True, PickUpKind.SAME, 200.0)
     assert first.decide(n) is MissionVerdict.OWN
+    first.end_check(None)
     assert first.following_own_mission
 
     second = load(path).live
-    refused = second.pick_up(n, view(n, 301.0))
-    assert refused.decided and not refused.picked
-    assert refused.reason == "the server's mission is 5 minutes past this save"
-    assert second.verdicts[("boot-n", 1)] == (MissionVerdict.MOVED_ON, record.marker)
-    assert second.decide(n) is MissionVerdict.MOVED_ON
-    assert not second.following_own_mission
+    picked = second.pick_up(n, view(n, 3000.0))
+    assert picked == PickUp(True, PickUpKind.SAME, 3000.0)
+    assert second.decide(n) is MissionVerdict.OWN
 
 
 def test_pickup_other_mission(
@@ -820,8 +858,7 @@ def test_pickup_other_mission(
 
     refused = record.pick_up(c, view(c, 10.0))
 
-    assert refused.decided and not refused.picked
-    assert refused.reason == "another mission is running"
+    assert refused == PickUp(True, PickUpKind.DIFFERENT, 0.0)
     assert not record.awaiting_pickup
     assert record.decide(c) is MissionVerdict.FOREIGN
     assert (
@@ -842,8 +879,9 @@ def test_pickup_view_of_another_mission_undecided(
 
     undecided = record.pick_up(a, view(b, 1010.0))
 
-    assert not undecided.decided
+    assert undecided == PickUp(False, None, 0.0)
     assert record.awaiting_pickup
+    assert record.verdict_of(("boot-a", 1)) is MissionVerdict.OWN
     assert record.ready() == [] and record.has_held
     assert record.pick_up(a, view(a, 1010.0)).picked
     assert record.decide(a) is MissionVerdict.OWN
@@ -867,30 +905,32 @@ def test_save_while_awaiting_keeps_saved_at(
     record = awaiting.live
     assert record.saved_at == stood
 
-    assert not record.pick_up(a, view(a, 1301.0)).picked
-    assert record.decide(a) is MissionVerdict.MOVED_ON
+    c = snapshot("boot-c", 1, "Uzi 1-1", minute=12)
+    assert record.pick_up(c, view(c, 10.0)).kind is PickUpKind.DIFFERENT
+    assert record.decide(c) is MissionVerdict.FOREIGN
     record.mark_saved(5.0)
     assert record.saved_at == stood
     # The refused game saved (save_game marks it too) and loaded again: it
-    # holds the mission MOVED_ON and still knows where it stood.
+    # holds the save's mission MOVED_ON and still knows where it stood.
     refused_save = save_and_load(awaiting, tmp_path / "c.retribution")
     again = refused_save.live
     assert again.saved_at == stood
     assert again.verdict_of(("boot-a", 1)) is MissionVerdict.MOVED_ON
 
-    refused = again.pick_up(a, view(a, 1400.0))
-    assert refused == PickUp(
-        True, False, 400.0, "the server's mission is 6 minutes past this save"
-    )
-    assert again.decide(a) is MissionVerdict.MOVED_ON
+    assert again.pick_up(c, view(c, 20.0)).kind is PickUpKind.DIFFERENT
+    # The save's mission running after all is picked up: its MOVED_ON is
+    # this earlier load's, not the save's answer.
+    later = load(tmp_path / "c.retribution").live
+    assert later.pick_up(a, view(a, 1400.0)) == PickUp(True, PickUpKind.SAME, 400.0)
+    assert later.decide(a) is MissionVerdict.OWN
 
 
 def test_entries_wait_for_pickup(
     own_game: Game, mission_clock: Callable[[float], None], tmp_path: Path
 ) -> None:
-    """Review Focus 1: the save's verdict for the running mission is OWN, but
-    nothing of it is applied before the pick-up passes; when it refuses, its
-    entries are dropped."""
+    """Review Focus 1: the save's verdict for its mission is OWN, but nothing
+    of it is applied before the pick-up decides; when another mission runs,
+    its entries are dropped."""
     game, a = loaded_followed_at(own_game, mission_clock, tmp_path / "a.retribution")
     record = game.live
     assert record.verdict_of(("boot-a", 1)) is MissionVerdict.OWN
@@ -904,7 +944,8 @@ def test_entries_wait_for_pickup(
     timed = replace(a, abs_time=datetime(2015, 6, 1, 9, 0), packed=b"a")
     assert not record.keep(timed)
 
-    assert not record.pick_up(a, view(a, 1301.0)).picked
+    c = snapshot("boot-c", 1, "Uzi 1-1", minute=12)
+    assert not record.pick_up(c, view(c, 10.0)).picked
 
     assert record.ready() == []
     assert record.cursor == 13 and not record.has_held
@@ -929,7 +970,7 @@ def test_slice_two_save_never_picks_up() -> None:
     assert loaded.saved_at == SavedAt(None, None, None)
     assert loaded.mission_file is None and loaded.moved_on_reason is None
     refused = loaded.pick_up(a, view(a, 10.0))
-    assert refused == PickUp(True, False, 0.0, "another mission is running")
+    assert refused.decided and not refused.picked
     loaded.decide(a)
     assert not loaded.following_own_mission
     assert (
@@ -958,6 +999,8 @@ def test_planning_locked_after_load(
     assert game.live.pick_up(a, view(a, 1010.0, (4, "spawned"))).picked
     assert planning_locked(game), "picked up, not followed yet"
     assert game.live.decide(a) is MissionVerdict.OWN
+    assert planning_locked(game), "the check runs"
+    game.live.end_check(None)
 
     assert not planning_locked(game)
 
@@ -966,16 +1009,17 @@ def test_planning_opens_with_own_mission_only(
     own_game: Game, mission_clock: Callable[[float], None], tmp_path: Path
 ) -> None:
     """Review Focus 5: the loaded save's first snapshot is another mission;
-    the lock holds until the campaign's own is followed, and a lost link
-    later does not lock it again."""
-    game, a = loaded_followed_at(own_game, mission_clock, tmp_path / "a.retribution")
+    the lock holds until the campaign's own is followed (Continue's), and a
+    lost link later does not lock it again."""
+    game, _ = loaded_followed_at(own_game, mission_clock, tmp_path / "a.retribution")
     record = game.live
     c = snapshot("boot-c", 1, "Uzi 1-1", minute=12)
     assert not record.pick_up(c, view(c, 10.0)).picked
     assert record.decide(c) is MissionVerdict.FOREIGN
     assert planning_locked(game)
 
-    assert record.decide(a) is MissionVerdict.OWN
+    n = snapshot("boot-n", 1, MARKER_PREFIX + record.new_marker())
+    assert record.decide(n) is MissionVerdict.OWN
     assert not planning_locked(game)
 
     record.lose()
@@ -1040,9 +1084,9 @@ def test_status_lines() -> None:
         "Picked up the running mission, 0 minutes after the save"
     )
     for reason in (
-        "the server's mission is 5 minutes past this save",
-        "the server's mission has 2 flights this save never launched",
-        "the server's mission has 1 flight this save never launched",
+        "the server's mission has 1 flights this save never planned",
+        "the server's mission lost 2 flights this save holds in the air, "
+        "with no record of them",
     ):
         assert (
             status(receiving, own, False, MOVED_ON, reason=reason)

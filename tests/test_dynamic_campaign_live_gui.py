@@ -1137,8 +1137,8 @@ def test_quit_normal_campaign_no_dynamic_autosave(
 
 
 # The pick-up: a loaded save follows the running mission only when it is the
-# save's own, has not run on more than five minutes and holds no spawn the
-# save does not know.
+# save's own, however long after the save; no other mission of the save is
+# followed any more.
 
 #: The status while the pick-up waits for the command port.
 AWAITING = "Companion: waiting for the command port to check the running mission"
@@ -1196,7 +1196,7 @@ def launcher_on(w: Window, game: Game) -> FlightLauncher:
     return launcher
 
 
-def test_pickup_within_five_minutes(
+def test_pickup_follows_saved_mission(
     serve: Callable[..., FakeCompanion],
     window: Callable[..., Window],
     followed_save: FollowedSave,
@@ -1251,19 +1251,22 @@ def test_pickup_within_five_minutes(
         launcher.stop()
 
 
-def test_pickup_refused_too_late(
+def test_pickup_other_mission_applies_nothing(
     serve: Callable[..., FakeCompanion],
     window: Callable[..., Window],
     followed_save: FollowedSave,
     commands: FakeCommands,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The save is opened while another mission runs: the save's own
+    mission's entries since the save are dropped, nothing is launched."""
     monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
     use_commands(monkeypatch, commands)
-    commands.spawns = [SpawnInfo(4, "LIVE 1", 2, "spawned", None, ())]
-    commands.spawns_mission = ("b1", 1, 1400.0)
+    commands.spawns = []
+    commands.spawns_mission = ("b2", 1, 180.0)
     loaded = followed_save.game
-    fake = serve([followed_save.running(3, 1400.0)])
+    other = state(loaded, 3, boot="b2", own=False, start=followed_save.start)
+    fake = serve([event("state", other)])
     with fake.lock:
         fake.entries.append(plane(1, "dead", "LIVE 1-1"))
 
@@ -1272,7 +1275,7 @@ def test_pickup_refused_too_late(
     try:
         w.wait_for(lambda: loaded.live.cursor == 1 and launcher.receiving)
         assert w.link.status_text() == (
-            "Companion: the server's mission is 6 minutes past this save; "
+            "Companion: another mission is running; "
             "Continue to load the campaign's mission"
         )
         assert w.link.pickup_note is None
@@ -1366,16 +1369,19 @@ def test_spawn_confirmed_into_moved_on_mission(
         launcher.launch_now(flight)
         w.wait_for(lambda: len(commands.requests) == 1)
 
-        # The check refuses the running mission: it has run on 400 s.
+        # The check refuses the running mission: a mismatch.
         running = LiveStateContext.get()
         assert running is not None
         game.live.mark_saved(60.0)
-        refused = game.live.pick_up(
+        picked = game.live.pick_up(
             running, SpawnsView(running.boot, running.session, 460.0, ())
         )
-        assert refused.decided and not refused.picked
+        assert picked.picked
+        game.live.end_check(
+            "the server's mission has 1 flights this save never planned"
+        )
         moved_gate.set()
-        w.wait_for(lambda: "past this save" in w.link.status_text())
+        w.wait_for(lambda: "never planned" in w.link.status_text())
         assert game.live.current_verdict is MissionVerdict.MOVED_ON
         with commands.lock:
             commands.statuses = ["spawned"]

@@ -16,11 +16,12 @@ The campaign's mission loaded again from its start (a new `boot`/`session`
 pair with a marker already followed: DCS restarted with the file) is not
 followed; the dead would live again in DCS.
 
-The record is saved with the game: the marker, the name map, the verdicts,
-the log cursor, the names already counted dead or seen landing, the tick (a
-save from before the tick loads with none), where the save stood
-(`saved_at`), the highest spawn asked, the reason a mission was not picked up
-and the newest mission file written. The current mission is not saved: a
+The record is saved with the game: its campaign's uuid (`campaign`, made
+with the record), the marker, the name map, the verdicts, the log cursor,
+the names already counted dead or seen landing, the tick (a save from before
+the tick loads with none), where the save stood (`saved_at`), the highest
+spawn asked, the reason a picked-up mission was held (a mismatch) and the
+newest mission file written. The current mission is not saved: a
 reloaded game follows none until a snapshot decides one, as after a lost
 link. Entries held for a mission not yet decided are not saved; the link
 reads them again from the cursor.
@@ -40,10 +41,16 @@ followed brings no damage back, and a save loaded later never sends it.
 A loaded game awaits a pick-up check (`pick_up`) before it follows anything:
 its saved verdicts may name a mission that has moved on without it. Until the
 check decides, no entry is handed out and no snapshot kept. The check picks
-the running mission up only when it is the save's own, at most `PICKUP_S`
-past the save in mission time, and holds no spawn the save does not know;
-otherwise that mission is not followed (`MOVED_ON`), and its entries are
-dropped.
+the running mission up when it is the save's own (`PickUpKind.SAME`: the
+mission followed at the save, or the one written last and never followed),
+however long after the save; the file of the save's mission loaded again
+from its start (`LOADED_AGAIN`) or anything else (`DIFFERENT`) is not picked
+up. Whatever it decides, every other mission the save knows, the save's own
+included, is not followed any more (`MOVED_ON`), so none of their entries is
+applied. A picked-up mission's entries since the save are handed out while
+its check runs (`checking`), but it is not followed (no launch, no tick,
+planning locked) until `end_check`, which follows it or, on a mismatch,
+makes it `MOVED_ON` too. `checking` is not saved.
 """
 
 from __future__ import annotations
@@ -73,9 +80,6 @@ MARKER_PREFIX = "dcs-companion-mission|"
 #: The most missions whose verdicts are kept: the newest, the current one
 #: always. An older mission's entries are far behind the cursor.
 VERDICTS_KEPT = 64
-#: How far past the save, in mission seconds, a loaded game still picks up
-#: the running mission.
-PICKUP_S = 300.0
 
 
 class MissionVerdict(Enum):
@@ -84,9 +88,8 @@ class MissionVerdict(Enum):
     #: with its file): units killed earlier are alive again in DCS. Not
     #: followed; Continue loads it as it stood.
     OWN_AGAIN = "own again"
-    #: The campaign's own mission, which a loaded save did not pick up: it has
-    #: gone on too long or launched flights the save does not know. Not
-    #: followed.
+    #: A mission the save knew that a loaded save's pick-up did not pick up
+    #: (another one ran, or the check found a mismatch). Not followed.
     MOVED_ON = "moved on"
     FOREIGN = "foreign"
 
@@ -114,6 +117,17 @@ class SavedAt:
     spawn: Optional[int]
 
 
+class PickUpKind(Enum):
+    """What the running mission is to a loaded save."""
+
+    #: The save's own mission: picked up.
+    SAME = "same"
+    #: The save's mission file loaded again from its start (a new session).
+    LOADED_AGAIN = "loaded again"
+    #: Any other mission.
+    DIFFERENT = "different"
+
+
 @dataclass(frozen=True)
 class PickUp:
     """What the pick-up check made of the running mission."""
@@ -121,13 +135,15 @@ class PickUp:
     #: Whether it decided: False when the companion's spawns describe another
     #: mission than the snapshot (the check waits for the next snapshot).
     decided: bool
-    #: Whether the running mission is picked up.
-    picked: bool
-    #: The running mission's model time past the save's.
+    #: What the running mission is; None when nothing was decided.
+    kind: Optional[PickUpKind]
+    #: The running mission's model time past the save's; 0 unless picked up.
     seconds: float
-    #: Why it was not picked up (the status line's words); None when it was,
-    #: or when nothing was decided.
-    reason: Optional[str]
+
+    @property
+    def picked(self) -> bool:
+        """Whether the running mission is picked up."""
+        return self.kind is PickUpKind.SAME
 
 
 @dataclass(frozen=True)
@@ -149,6 +165,8 @@ class LiveTick:
 
 class LiveRecord:
     def __init__(self) -> None:
+        #: The campaign's uuid, made with the record.
+        self.campaign = str(uuidlib.uuid4())
         #: The uuid of the mission written last.
         self.marker: Optional[str] = None
         #: The name map of the mission written last.
@@ -175,7 +193,8 @@ class LiveRecord:
         self.saved_at = SavedAt(None, None, None)
         #: The highest spawn id number asked for; None before the first.
         self.last_spawn: Optional[int] = None
-        #: Why the last mission refused by a pick-up was not picked up.
+        #: Why the running mission the pick-up check held was not followed
+        #: (a mismatch); None after any other decision.
         self.moved_on_reason: Optional[str] = None
         #: The file name of the newest mission written.
         self.mission_file: Optional[str] = None
@@ -189,6 +208,8 @@ class LiveRecord:
         self.damage: list[DamageEntry] = []
         # The pick-up of this load refused the running mission.
         self._pickup_refused = False
+        # The picked-up mission being checked.
+        self._checked: Optional[tuple[str, int]] = None
         self._pending: list[LogEntry] = []
         self._told_no_marker = False
 
@@ -199,6 +220,7 @@ class LiveRecord:
         del state["planning_open"]
         del state["damage"]
         del state["_pickup_refused"]
+        del state["_checked"]
         del state["_pending"]
         del state["_told_no_marker"]
         return state
@@ -216,14 +238,17 @@ class LiveRecord:
         self.planning_open = False
         self.damage = []
         self._pickup_refused = False
+        self._checked = None
         self._pending = []
         self._told_no_marker = False
 
     def new_marker(self) -> str:
         """A fresh uuid for the mission about to be written; planning closes
-        until that mission is followed, and no damage waits for it."""
+        until that mission is followed, no damage waits for it, and no
+        picked-up mission is checked any more."""
         self.marker = str(uuidlib.uuid4())
         self.written_map = None
+        self._checked = None
         self.planning_open = False
         self.damage = []
         return self.marker
@@ -301,10 +326,10 @@ class LiveRecord:
 
     def keep(self, snapshot: LiveSnapshot) -> bool:
         """Keeps the snapshot as the tick when its mission is followed under
-        the name map's uuid, no pick-up is awaited, it has its absolute time
-        and its envelope, and it is later in mission time than the tick held;
-        whether it did."""
-        if self.awaiting_pickup:
+        the name map's uuid, no pick-up is awaited or checked, it has its
+        absolute time and its envelope, and it is later in mission time than
+        the tick held; whether it did."""
+        if self.awaiting_pickup or self.checking:
             return False
         known = self.verdicts.get((snapshot.boot, snapshot.session))
         if known is None:
@@ -344,10 +369,10 @@ class LiveRecord:
     def mark_saved(self, model_time: Optional[float]) -> None:
         """The game is about to be saved, the mission clock at `model_time`
         (None without a sample): records where the save stands. Not while a
-        pick-up is awaited or after one refused the running mission in this
-        load: the save keeps where it stood, so loading it again gives the
-        same answer."""
-        if self.awaiting_pickup or self._pickup_refused:
+        pick-up is awaited or checked, or after one refused the running
+        mission in this load: the save keeps where it stood, so loading it
+        again gives the same answer."""
+        if self.awaiting_pickup or self.checking or self._pickup_refused:
             return
         following = self.following_own_mission
         self.saved_at = SavedAt(
@@ -360,82 +385,94 @@ class LiveRecord:
         """The pick-up check of a loaded game, on the running mission's
         snapshot and the companion's view of its spawns.
 
-        Picks the mission up when it is the save's own (followed at the save,
-        or written last and never followed, its clock then counting from 0),
-        at most `PICKUP_S` past the save's model time, and holds no spawn
-        over the save's highest, failed ones aside (when both fail, the
-        flights are the reason given). A view of another mission
-        than the snapshot's decides nothing. Once decided, the gate is off;
-        a refused mission of the campaign's is `MOVED_ON`, another mission is
-        left to `decide`.
+        `SAME` when the running mission is the save's own: the mission
+        followed at the save, under the name map's marker, its time past the
+        save's model time; or the mission written last and never followed,
+        its clock counting from 0. No time limit, and spawns the save does
+        not know are left to the check after the replay. `LOADED_AGAIN` when
+        it carries the name map's marker in another session, `DIFFERENT`
+        otherwise. A view of another mission than the snapshot's decides
+        nothing.
+
+        Once decided, the gate is off and every mission the save knows other
+        than a picked-up one is `MOVED_ON`, the save's own included, so
+        their held entries are dropped; a running mission it does not know
+        is left to `decide`. The save's own picked up is `OWN` again under
+        the name map's marker, the one written and never followed is left to
+        `decide`; either is checked (`checking`) until `end_check`.
         """
         pair = (snapshot.boot, snapshot.session)
         if (view.boot, view.session) != pair:
-            return PickUp(False, False, 0.0, None)
+            return PickUp(False, None, 0.0)
         saved = self.saved_at
-        known = self.verdicts.get(pair)
-        base: Optional[float] = None
-        if (
-            saved.mission == pair
-            and saved.model_time is not None
-            and known is not None
-            # MOVED_ON: refused in an earlier load and saved since.
-            and known[0] in (MissionVerdict.OWN, MissionVerdict.MOVED_ON)
-        ):
-            base = saved.model_time
-            uuid = known[1]
+        # It carries the marker of the mission the name map belongs to.
+        map_marked = (
+            self.map_marker is not None
+            and MARKER_PREFIX + self.map_marker in snapshot.names
+        )
+        kind: PickUpKind
+        seconds = 0.0
+        # The picked-up mission's verdict: OWN under the name map's marker,
+        # or (written, never followed) left to `decide`.
+        own: Optional[tuple[MissionVerdict, Optional[str]]] = None
+        if saved.mission == pair and map_marked:
+            kind = PickUpKind.SAME
+            seconds = view.model_time - (saved.model_time or 0.0)
+            own = (MissionVerdict.OWN, self.map_marker)
         elif (
             self.marker is not None
             and self.marker != self.map_marker
             and MARKER_PREFIX + self.marker in snapshot.names
         ):
-            base = 0.0
-            uuid = self.marker
-        elif known is not None and known[0].followed:
-            # The campaign's own, but the save cannot tell where it stood.
-            uuid = known[1]
+            kind = PickUpKind.SAME
+            seconds = view.model_time
+        elif map_marked:
+            kind = PickUpKind.LOADED_AGAIN
         else:
-            uuid = None
-        seconds = 0.0 if base is None else view.model_time - base
-        unknown = [
-            spawn.number
-            for spawn in view.spawns
-            if spawn.status != "failed"
-            and (saved.spawn is None or spawn.number > saved.spawn)
-        ]
-        reason: Optional[str] = None
-        if base is None:
-            reason = "another mission is running"
-        elif unknown:
-            # Named before the time: the flights say more about the save.
-            flights = "flight" if len(unknown) == 1 else "flights"
-            reason = (
-                f"the server's mission has {len(unknown)} {flights} "
-                "this save never launched"
-            )
-        elif seconds > PICKUP_S:
-            reason = f"the server's mission is {_minutes(seconds)} past this save"
+            kind = PickUpKind.DIFFERENT
         self.awaiting_pickup = False
-        if reason is None:
+        self.moved_on_reason = None
+        for mission, (_, uuid) in self.verdicts.items():
+            self.verdicts[mission] = (MissionVerdict.MOVED_ON, uuid)
+        if kind is PickUpKind.SAME:
+            if own is not None:
+                self.verdicts[pair] = own
+            else:
+                self.verdicts.pop(pair, None)
+            self._checked = pair
             log.info(
                 "Pick-up: picked up boot %s session %d, %.0f s after the save",
                 *pair,
                 seconds,
             )
-            return PickUp(True, True, seconds, None)
-        log.info("Pick-up: not picked up: %s", reason)
-        self._pickup_refused = True
-        if uuid is not None:
-            self.verdicts[pair] = (MissionVerdict.MOVED_ON, uuid)
-            self.moved_on_reason = reason
-            self._forget_old_verdicts()
-        return PickUp(True, False, seconds, reason)
+        else:
+            self._pickup_refused = True
+            if kind is PickUpKind.LOADED_AGAIN:
+                log.info("Pick-up: the campaign's mission was loaded again")
+            else:
+                log.info("Pick-up: another mission is running")
+        return PickUp(True, kind, seconds)
+
+    def end_check(self, mismatch: Optional[str]) -> None:
+        """The check of a picked-up mission ends: it is followed, or, with a
+        mismatch (the status line's words), `MOVED_ON` with that reason and
+        the save keeps where it stood."""
+        checked, self._checked = self._checked, None
+        if mismatch is not None:
+            self._pickup_refused = True
+            self.moved_on_reason = mismatch
+            known = self.verdicts.get(checked) if checked is not None else None
+            if checked is not None and known is not None:
+                self.verdicts[checked] = (MissionVerdict.MOVED_ON, known[1])
+        elif self.following_own_mission:
+            self.planning_open = True
 
     def end_pickup(self) -> None:
         """Continue loads the campaign's mission: no pick-up is awaited any
         more, and the next save records where it stands again. Decides
         nothing."""
         self.awaiting_pickup = False
+        self._checked = None
         self._pickup_refused = False
 
     def _forget_old_verdicts(self) -> None:
@@ -466,11 +503,22 @@ class LiveRecord:
         return self.verdict_of(self.current)
 
     @property
+    def checking(self) -> bool:
+        """A picked-up mission is checked: its entries are handed out, but it
+        is not followed until `end_check`. Not saved."""
+        return self._checked is not None
+
+    @property
     def following_own_mission(self) -> bool:
         """The current mission is the campaign's own, followed; never while a
-        pick-up is awaited."""
+        pick-up is awaited or checked."""
         verdict = self.current_verdict
-        return not self.awaiting_pickup and verdict is not None and verdict.followed
+        return (
+            not self.awaiting_pickup
+            and not self.checking
+            and verdict is not None
+            and verdict.followed
+        )
 
     @property
     def has_held(self) -> bool:

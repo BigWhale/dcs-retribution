@@ -275,6 +275,7 @@ def test_slice_one_save_loads_without_tick(game: Game, tmp_path: Path) -> None:
     picked = record.pick_up(own, SpawnsView("b1", 1, own.model_time, ()))
     assert picked.picked
     assert record.decide(own) is MissionVerdict.OWN
+    record.end_check(None)
     assert record.keep(own)
     assert record.tick is not None and record.tick.minute == 2
 
