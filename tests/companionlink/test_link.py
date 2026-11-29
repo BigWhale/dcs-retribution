@@ -14,7 +14,7 @@ import socket
 import threading
 import time
 import zlib
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterator, Optional
 
 import pytest
@@ -210,6 +210,7 @@ def test_snapshot_parsed(serve: Any, connect: Any) -> None:
     assert len(snap.units) == 5
     assert snap.unit_count == 4
     assert snap.abs_time == datetime(2005, 7, 1, 8, 20, 0, 500000)
+    assert snap.taken_at == datetime(2026, 11, 21, 19, 40, 12, 345000, timezone.utc)
     assert snap.max_group_id == 31
     assert snap.max_unit_id == 117  # statics count, gone ones too
     assert {"Uzi", "Uzi 1-1", "0116 | Tech combine object"} <= snap.names

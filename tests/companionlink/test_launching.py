@@ -17,7 +17,7 @@ from dcs.unitgroup import FlyingGroup
 
 from game.ato.flight import Flight
 from game.coalition import Coalition
-from game.companionlink.launching import due_flights
+from game.companionlink.launching import due_flights, overdue_flights
 from game.companionlink.liveunitmap import LiveUnitMap
 from game.transfers import TransferOrder
 from game.unitmap import UnitMap
@@ -84,6 +84,12 @@ def due(g: Any, now: datetime | None, receiving: bool = True, **sets: Any) -> An
     )
 
 
+def overdue(g: Any, now: datetime | None, **sets: Any) -> Any:
+    return overdue_flights(
+        g, now, sets.get("in_progress", set()), sets.get("failed", set())
+    )
+
+
 def test_due_at_start_time() -> None:
     """Start 14:00, takeoff 14:10: due at the start, not at the takeoff."""
     flight = FakeFlight("flight", "14:00")
@@ -108,16 +114,16 @@ def test_due_waits_for_receiving_link() -> None:
     second = FakeFlight("second", "08:02")
     g = game([[first, second]])
 
-    assert due(g, at("08:05"), receiving=False) == []
+    assert due(g, at("08:02"), receiving=False) == []
     assert due(g, None) == []
-    assert due(g, at("08:05"), receiving=True) == [first, second]
+    assert due(g, at("08:02"), receiving=True) == [first, second]
 
 
 def test_nothing_due_for_a_foreign_mission() -> None:
     flight = FakeFlight("flight", "08:00")
 
-    assert due(game([[flight]], following=False), at("08:05")) == []
-    assert due(game([[flight]], following=True), at("08:05")) == [flight]
+    assert due(game([[flight]], following=False), at("08:01")) == []
+    assert due(game([[flight]], following=True), at("08:01")) == [flight]
 
 
 def test_flight_in_progress_not_due_again() -> None:
@@ -142,7 +148,7 @@ def test_launched_never_due() -> None:
     second = FakeFlight("second", "08:00")
     g = game([[first, second]])
 
-    assert due(g, at("09:00")) == [second]
+    assert due(g, at("08:01")) == [second]
 
 
 def test_due_reads_current_ato() -> None:
@@ -158,7 +164,8 @@ def test_due_reads_current_ato() -> None:
 def test_normal_campaign_never_due() -> None:
     g = game([[FakeFlight("first", "08:00")]], dynamic=False)
 
-    assert due(g, at("09:00")) == []
+    assert due(g, at("08:01")) == []
+    assert overdue(g, at("09:00")) == []
 
 
 def test_flight_without_start_time_skipped() -> None:
@@ -167,6 +174,28 @@ def test_flight_without_start_time_skipped() -> None:
     g = game([[broken, good]])
 
     assert due(g, at("08:01")) == [good]
+
+
+def test_overdue_after_120_s() -> None:
+    """A flight is due for OVERDUE_S after its start, then overdue, unless
+    it is launched, being launched or failed."""
+    late = FakeFlight("late", "08:00")
+    late.flight_plan = SimpleNamespace(
+        startup_time=lambda: at("08:02") - timedelta(seconds=121)
+    )
+    just = FakeFlight("just", "08:00")
+    just.flight_plan = SimpleNamespace(
+        startup_time=lambda: at("08:02") - timedelta(seconds=119)
+    )
+    flying = FakeFlight("flying", "07:00", launched=True)
+    sending = FakeFlight("sending", "07:00")
+    failed = FakeFlight("failed", "07:00")
+    g = game([[late, just, flying, sending, failed]])
+    now = at("08:02")
+
+    assert overdue(g, now, in_progress={sending}, failed={failed}) == [late]
+    assert due(g, now, in_progress={sending}, failed={failed}) == [just]
+    assert overdue(g, None) == []
 
 
 def test_old_save_flight_not_launched() -> None:

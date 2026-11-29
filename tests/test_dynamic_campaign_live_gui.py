@@ -531,7 +531,9 @@ def test_spawn_confirmed_after_mission_turned_foreign(
     )
     commands.statuses = ["waiting"]  # accepted, not confirmed yet
     flight = plan_by_hand(game, 2)
-    start = flight.flight_plan.startup_time()  # due from the first snapshot
+    # The mission started 30 s before the flight: due from the first
+    # snapshot (minute 1) until after the last (minute 2), within OVERDUE_S.
+    start = flight.flight_plan.startup_time() - timedelta(seconds=30)
 
     foreign_gate, own_gate = threading.Event(), threading.Event()
     fake = serve(
@@ -1147,18 +1149,21 @@ AWAITING = "Companion: waiting for the command port to check the running mission
 class FollowedSave:
     """A save of the `game` fixture's game, made while it followed its mission
     `b1`/1 at model time 1000: `LIVE 1` launched into it as spawn `s-4`,
-    another flight planned and due, the event log's cursor at 0."""
+    another flight planned, due at the mission's minute 3, the event log's
+    cursor at 0."""
 
     def __init__(self, game: Game, path: Path) -> None:
         live = game.live
         planned = plan_by_hand(game, 2)
-        #: The mission's start: both flights are due from it.
-        self.start = planned.flight_plan.startup_time()
+        planned_start = planned.flight_plan.startup_time()
+        #: The mission's start, 90 s before the planned flight's: at minute 3
+        #: the flight is due, within OVERDUE_S of its start.
+        self.start = planned_start - timedelta(seconds=90)
         running = parse_snapshot(state(game, 16, start=self.start, model_time=1000.0))
         live.receive(EventBatch((), through=0))
         assert live.decide(running) is MissionVerdict.OWN
         flight = launched_flight(game)
-        assert flight.flight_plan.startup_time() <= self.start
+        assert flight.flight_plan.startup_time() <= planned_start
         live.spawn_asked(4)
         clock = LiveStateContext.clock()
         clock.update(running, 0.0)

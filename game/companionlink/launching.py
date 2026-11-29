@@ -3,19 +3,24 @@
 A dynamic campaign launches each flight of the blue and red ATO into the
 running mission at its flight plan's Start time, when it enters the mission
 and starts up (`FlightPlan.startup_time()`). The launcher asks every second; this module
-answers which flights are due, from the ATO as it stands at that moment.
+answers which flights are due, from the ATO as it stands at that moment. A
+flight whose start passed more than `OVERDUE_S` ago while nobody launched it is
+overdue instead: it is never launched, and the campaign deletes it.
 """
 
 from __future__ import annotations
 
 import logging
 import weakref
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Iterator
 
 if TYPE_CHECKING:
     from game import Game
     from game.ato.flight import Flight
+
+#: How long after its start a flight not launched is still due, in seconds.
+OVERDUE_S = 120.0
 
 #: Flights whose start time could not be computed, already logged once.
 _untimed: weakref.WeakSet[Flight] = weakref.WeakSet()
@@ -34,22 +39,54 @@ def due_flights(
     mission is the campaign's own (`game.live.following_own_mission`) and the
     mission's time is known. Otherwise every flight of both ATOs that is not
     launched, not being launched (`in_progress`) and not failed, whose start
-    time is `now` or earlier. A flight whose start time cannot be computed is
-    skipped.
+    time is `now` or earlier and at most `OVERDUE_S` before it. A flight whose
+    start time cannot be computed is skipped.
     """
     if not game.dynamic_campaign or not receiving or now is None:
         return []
     if not game.live.following_own_mission:
         return []
+    earliest = now - timedelta(seconds=OVERDUE_S)
     due: list[tuple[datetime, Flight]] = []
-    for flight in _flights(game):
-        if flight.launched or flight in in_progress or flight in failed:
-            continue
+    for flight in _waiting(game, in_progress, failed):
         start = _start(flight)
-        if start is not None and start <= now:
+        if start is not None and earliest <= start <= now:
             due.append((start, flight))
     due.sort(key=lambda entry: entry[0])
     return [flight for _, flight in due]
+
+
+def overdue_flights(
+    game: Game,
+    now: datetime | None,
+    in_progress: set[Flight],
+    failed: set[Flight],
+) -> list[Flight]:
+    """The flights whose start passed more than `OVERDUE_S` before `now`.
+
+    Every flight of both ATOs, in ATO order, that is not launched, not being
+    launched (`in_progress`) and not failed. None unless the campaign is
+    dynamic and the mission's time is known. A flight whose start time cannot
+    be computed is skipped.
+    """
+    if not game.dynamic_campaign or now is None:
+        return []
+    earliest = now - timedelta(seconds=OVERDUE_S)
+    overdue: list[Flight] = []
+    for flight in _waiting(game, in_progress, failed):
+        start = _start(flight)
+        if start is not None and start < earliest:
+            overdue.append(flight)
+    return overdue
+
+
+def _waiting(
+    game: Game, in_progress: set[Flight], failed: set[Flight]
+) -> Iterator[Flight]:
+    """The flights not launched, not being launched and not failed."""
+    for flight in _flights(game):
+        if not (flight.launched or flight in in_progress or flight in failed):
+            yield flight
 
 
 def _flights(game: Game) -> Iterator[Flight]:

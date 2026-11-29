@@ -5,8 +5,8 @@ The companion serves each snapshot as one JSON envelope: `minute`, `boot`,
 `state` (`meta`, `groups`, `statics`, `airbases`). Only what the map needs is
 kept: every unit of every group and every static that still exists, with its
 position, motion, side and life; the mission's absolute time (`meta.date` plus
-`meta.absTime`); and the ids and names the mission already uses, so a spawn can
-pick new ones.
+`meta.absTime`); when the companion took it (`takenAt`); and the ids and names
+the mission already uses, so a spawn can pick new ones.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import json
 import logging
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 log = logging.getLogger("game.companionlink")
@@ -67,6 +67,9 @@ class LiveSnapshot:
     max_unit_id: int = 0
     #: Every group, unit and static name (gone statics included).
     names: frozenset[str] = frozenset()
+    #: When the companion took it (`takenAt`, UTC); None when the envelope
+    #: lacks it or it is not a time.
+    taken_at: Optional[datetime] = None
     #: The envelope's bytes, zlib-compressed by the link on its thread; empty
     #: when the snapshot was not read by the link.
     packed: bytes = field(default=b"", repr=False, compare=False)
@@ -125,7 +128,24 @@ def parse_snapshot(data: str) -> LiveSnapshot:
         max_group_id=max_group_id,
         max_unit_id=max_unit_id,
         names=names,
+        taken_at=_utc(env.get("takenAt")),
     )
+
+
+def _utc(v: Any) -> Optional[datetime]:
+    """An ISO time such as `2026-11-21T19:40:12.345Z`, UTC; None for anything
+    else. A time without an offset is taken as UTC."""
+    if not isinstance(v, str):
+        return None
+    if v.endswith("Z"):
+        v = v[:-1] + "+00:00"
+    try:
+        t = datetime.fromisoformat(v)
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        return t.replace(tzinfo=timezone.utc)
+    return t.astimezone(timezone.utc)
 
 
 def _abs_time(meta: Any) -> Optional[datetime]:

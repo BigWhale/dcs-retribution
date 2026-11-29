@@ -384,7 +384,9 @@ def test_continue_while_followed_confirms(
     # The launcher checks only when told to.
     monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
     flight = plan_by_hand(game, 2)
-    start = flight.flight_plan.startup_time()  # due from the first snapshot
+    # The mission started 90 s before the flight: due at the first snapshot's
+    # minute 3, within OVERDUE_S of its start.
+    start = flight.flight_plan.startup_time() - timedelta(seconds=90)
     restored_at = (start + timedelta(minutes=3)).replace(second=0, microsecond=0)
     autosave = persistency.dynamic_autosave_path()
 
