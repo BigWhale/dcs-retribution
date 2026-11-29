@@ -239,6 +239,9 @@ class LiveRecord:
         self.dead: set[str] = set()
         #: Aircraft names last seen landing.
         self.landed: set[str] = set()
+        #: Airfields whose runway this mission destroyed (an airfield's
+        #: death): the launcher starts no flight on the ground there.
+        self.cratered: set[str] = set()
         #: The newest snapshot of the mission `name_map` belongs to.
         self.tick: Optional[LiveTick] = None
         #: Where the newest save stood.
@@ -420,6 +423,7 @@ class LiveRecord:
                 self.map_marker = uuid
                 self.dead.clear()
                 self.landed.clear()
+                self.cratered.clear()
                 # The old map's tick goes with it: the new mission's first
                 # snapshot that can be kept is the tick again.
                 self.tick = None

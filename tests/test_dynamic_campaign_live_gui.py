@@ -31,6 +31,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 from game import persistency  # noqa: E402
 from game.companionlink import saveindex  # noqa: E402
 from game.ato.flight import Flight  # noqa: E402
+from game.ato.starttype import StartType  # noqa: E402
 from game.companionlink.commands import (  # noqa: E402
     CompanionCommands,
     SpawnInfo,
@@ -512,6 +513,68 @@ def test_sent_flight_losses_applied_before_confirmed(
 
         assert names[0] in game.live.dead
         assert squadron.owned_aircraft == owned - 1
+    finally:
+        end_launches(commands)
+        launcher.stop()
+
+
+@pytest.mark.parametrize(
+    "start_type", [StartType.RUNWAY, StartType.COLD, StartType.WARM]
+)
+def test_ground_start_from_destroyed_runway_starts_in_the_air(
+    serve: Callable[..., FakeCompanion],
+    window: Callable[[FakeCompanion], Window],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    start_type: StartType,
+) -> None:
+    """As FROGMOUTH Strike on lake (2026-11-22): a runway start from a field
+    whose runway the mission had destroyed; DCS put all four aircraft on the
+    field's point in the air, and they collided."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(
+        liberation_install, "companion_command_address", lambda: commands.address
+    )
+    monkeypatch.setattr(
+        liberation_install, "companion_command_token", lambda: COMMAND_TOKEN
+    )
+    commands.statuses = ["waiting"]  # accepted, never confirmed
+
+    gate = threading.Event()
+    fake = serve([event("state", state(game, 1)), gate, event("events", "{}")])
+    w = window(fake)
+    launcher = FlightLauncher(w.link)
+    launcher.confirm_warn_s = launcher.confirm_cap_s = 1.0
+    launcher.set_game(game)
+    try:
+        w.wait_for(lambda: following(game) and launcher.receiving)
+        flight = plan_by_hand(game, 4)
+        flight.start_type = start_type
+        field = flight.departure.name
+        with fake.lock:
+            fake.entries.append(
+                entry(1, "dead", unit={"name": field, "type": field, "side": 2})
+            )
+        gate.set()
+        w.wait_for(lambda: game.live.cursor == 1)
+
+        launcher.launch_now(flight)
+        w.wait_for(lambda: len(commands.requests) == 1)
+
+        # An air start: DCS flies the wingmen in formation, apart (1219 m at
+        # every air start on lake), whatever the table's positions.
+        group = commands.requests[0][0]["group"]
+        first = next(iter(group["route"]["points"].values()))
+        assert first["type"] == "Turning Point"
+        assert "airdromeId" not in first
+        assert len(group["units"]) == 4
+        assert not any("parking" in u for u in group["units"].values())
+        assert (
+            f"{flight}: the runway at {field} was destroyed in this mission; "
+            "starting in the air"
+        ) in [r.getMessage() for r in caplog.records]
     finally:
         end_launches(commands)
         launcher.stop()

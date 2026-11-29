@@ -12,7 +12,10 @@ A unit is lost once: the names counted dead are kept in `game.live.dead`, in
 this batch and every later one, across saves. Names the map does not know
 (the marker, CTLD crates, a script's units) change nothing but the wrecks: as
 a turn's script records every dead unit, each death with a position and a
-type that is not a crash model leaves one, once per name. A launched flight
+type that is not a crash model leaves one, once per name. An airfield's death
+(its runway destroyed) damages no runway, which is a turn's; it is kept in
+`game.live.cratered` for this mission, so no flight starts on the ground there.
+A launched flight
 whose every unit is dead or landed is finished, and a flight not launched
 whose base was captured is stranded; both are returned for the caller to
 remove (the GUI through its models, `finish_flight` headless), then `settle`
@@ -97,6 +100,10 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
             lost = _lost(e, record)
             if lost is None:
                 continue
+            if lost.name in name_map.airfields:
+                # Its runway is destroyed: no ground start there in this
+                # mission. The game's runway damage is still a turn's.
+                record.cratered.add(lost.name)
             name = _known_name(name_map, lost, e.pos)
             if name is None:
                 # Not the campaign's, but its wreck is recorded as a turn's

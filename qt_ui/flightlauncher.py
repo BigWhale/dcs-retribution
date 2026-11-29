@@ -42,11 +42,14 @@ mission is followed hands them over (`overdue`), and the window deletes them.
 
 A flight starts as planned when it is a plane leaving an airfield: Cold, Warm,
 Runway or In flight; anything else (a helicopter, a FOB, a ship, off-map)
-starts in the air over its departure. A Cold or Warm flight takes the spots of
-parked spare planes of its type and side first, then free spots (`plan_parking`,
-on the GUI thread: it touches the theater's pydcs airport). The worker despawns
-those spares before it asks for the spawn; a despawn that fails (other than a
-group already gone) fails the launch before anything is spawned. Without
+starts in the air over its departure, and so does a flight from an airfield
+whose runway the running mission destroyed (`game.live.cratered`): DCS put a
+runway start's aircraft there all on the field's point in the air, where they
+collided. A Cold or Warm flight takes the spots of parked spare planes of its
+type and side first, then free spots (`plan_parking`, on the GUI thread: it
+touches the theater's pydcs airport). The worker despawns those spares before
+it asks for the spawn; a despawn that fails (other than a group already gone)
+fails the launch before anything is spawned. Without
 enough spots the flight starts in the air, with a warning in the log. The
 spots and spares are claimed (`ParkingClaims`) before the worker starts and
 held while the launch is on its way and a snapshot's age after, so a second
@@ -611,11 +614,22 @@ class FlightLauncher(QObject):
         """The start type the flight is generated with, and its spots.
 
         A plane leaving an airfield starts as planned, anything else in the
-        air. A Cold or Warm start gets its spots from the snapshot, or starts
-        in the air if there are too few. Not claimed yet.
+        air; so does a plane leaving an airfield whose runway the mission
+        destroyed. A Cold or Warm start gets its spots from the snapshot, or
+        starts in the air if there are too few. Not claimed yet.
         """
         departure = flight.departure
         if flight.unit_type.helicopter or not isinstance(departure, Airfield):
+            return StartType.IN_FLIGHT, None
+        if flight.start_type is StartType.IN_FLIGHT:
+            return StartType.IN_FLIGHT, None
+        if departure.name in game.live.cratered:
+            log.warning(
+                "%s: the runway at %s was destroyed in this mission; "
+                "starting in the air",
+                flight,
+                departure.name,
+            )
             return StartType.IN_FLIGHT, None
         start_type = flight.start_type
         if start_type not in (StartType.COLD, StartType.WARM):
