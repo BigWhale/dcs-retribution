@@ -4,13 +4,14 @@ import logging
 import os
 import pickle
 import shutil
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, TYPE_CHECKING, Any
 
 import dcs.terrain.falklands.airports
 
 import pydcs_extensions
+from game.companionlink import saveindex
 from game.companionlink.livestate import LiveStateContext
 from game.profiling import logged_duration
 from pydcs_extensions import (
@@ -451,6 +452,14 @@ def _mark_saved(game: Game) -> None:
         live.mark_saved(LiveStateContext.clock().model_time())
 
 
+def _index_save(game: Game, path: str) -> None:
+    """A dynamic campaign that has begun notes the save written to `path` in
+    the save index beside the saves."""
+    live = getattr(game, "live", None)  # None: a save from before the record
+    if game.dynamic_campaign and game.turn > 0 and live is not None:
+        saveindex.record_save(save_dir(), path, live, datetime.now(timezone.utc))
+
+
 def load_game(path: str) -> Optional[Game]:
     with open(path, "rb") as f:
         try:
@@ -471,10 +480,11 @@ def save_game(game: Game) -> bool:
                 pickle.dump(game, f)
                 _restore_static_data(game, data)
             shutil.copy(_temporary_save_file(), game.savepath)
-            return True
         except Exception:
             logging.exception("Could not save game")
             return False
+    _index_save(game, game.savepath)
+    return True
 
 
 def _restore_static_data(game: Game, data: dict[str, Any]) -> None:
@@ -523,8 +533,9 @@ def _autosave_dynamic(game: Game) -> bool:
             finally:
                 _restore_static_data(game, data)
         os.replace(temporary, path)
-        return True
     except Exception:
         logging.exception("Could not autosave the game to %s", path)
         temporary.unlink(missing_ok=True)
         return False
+    _index_save(game, str(path))
+    return True

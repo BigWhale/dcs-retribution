@@ -10,8 +10,10 @@ the turn pass. Each asks first: a dialog says the running mission ends.
 Every mission is written under its own dated name in DCS's `Missions/`
 (`persistency.dynamic_mission_path`), through a `.tmp` and a rename, under a
 new marker; the game's earlier missions are retired, so none of them is
-followed again. A failed write changes nothing but Begin's turn pass: the
-marker, the verdicts, the mission file and the time stay as they were.
+followed again. The save index beside the saves notes each mission written
+(`saveindex.record_mission`). A failed write changes nothing but Begin's turn
+pass: the marker, the verdicts, the mission file and the time stay as they
+were.
 
 Once written, the game no longer awaits a pick-up (`end_pickup`), the link
 runs, and the companion is asked to load the file (`POST /v1/mission/load`,
@@ -32,7 +34,7 @@ import logging
 import os
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional, cast
 
@@ -40,6 +42,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from game import Game, persistency
+from game.companionlink import saveindex
 from game.companionlink.commands import CommandError, CompanionCommands
 from game.companionlink.liverecord import LiveTick
 from game.companionlink.liveunitmap import LiveUnitMap
@@ -224,8 +227,8 @@ class CampaignMission(QObject):
         self, game: Game, path: Path, write: Callable[[Game, Path], object]
     ) -> bool:
         """Writes the mission with `write`; on success the game records the
-        file's name. On a failure, which leaves the game as it was, says so;
-        whether it was written."""
+        file's name and the save index notes the mission. On a failure, which
+        leaves the game as it was, says so; whether it was written."""
         try:
             write(game, path)
         except Exception as ex:
@@ -238,6 +241,9 @@ class CampaignMission(QObject):
             )
             return False
         game.live.mission_file = path.name
+        saveindex.record_mission(
+            persistency.save_dir(), game.live, path.name, datetime.now(timezone.utc)
+        )
         return True
 
     def _write_from_game(self, game: Game, path: Path) -> None:
