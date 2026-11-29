@@ -95,6 +95,7 @@ AUTOSAVE_LINE = re.compile(r"Autosave: (.+) in \d+ ms")
 #: The status while another mission runs.
 FOLLOWED_NOT = (
     "Companion: another mission is running; Continue to load the campaign's mission"
+    " (the running mission ends)"
 )
 
 
@@ -1235,9 +1236,10 @@ def test_pickup_follows_saved_mission(
             "Picked up the running mission, 3 minutes after the save"
         )
         assert loaded.live.cursor == 1
-        assert "Pick-up: picked up boot b1 session 1, 180 s after the save" in (
-            r.getMessage() for r in caplog.records
-        )
+        assert (
+            "Pick-up: picked up boot b1 session 1, 180 s after the save, "
+            "1 entries replayed, 0 spawns adopted, 0 overdue deleted"
+        ) in (r.getMessage() for r in caplog.records)
         assert len(commands.lists) == 1, "the check asks once"
 
         w.wait_for(lambda: launcher.receiving)
@@ -1279,10 +1281,7 @@ def test_pickup_other_mission_applies_nothing(
     launcher = launcher_on(w, loaded)
     try:
         w.wait_for(lambda: loaded.live.cursor == 1 and launcher.receiving)
-        assert w.link.status_text() == (
-            "Companion: another mission is running; "
-            "Continue to load the campaign's mission"
-        )
+        assert w.link.status_text() == FOLLOWED_NOT
         assert w.link.pickup_note is None
         assert not following(loaded) and not loaded.live.awaiting_pickup
         assert "LIVE 1-1" not in loaded.live.dead
@@ -1333,9 +1332,11 @@ def test_pickup_waits_for_command_port(
     commands.start(port)
     gate.set()
     w.wait_for(lambda: following(loaded) and "LIVE 1-1" in loaded.live.dead)
+    # At minute 4 the planned flight is past its start by more than OVERDUE_S.
     assert w.link.status_text() == (
         "DCS Companion time: 4 minutes\n"
-        "Picked up the running mission, 3 minutes after the save"
+        "Picked up the running mission, 3 minutes after the save\n"
+        "1 overdue flights deleted"
     )
     assert len(commands.lists) == 1
 

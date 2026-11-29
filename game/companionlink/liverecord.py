@@ -57,7 +57,8 @@ included, is not followed any more (`MOVED_ON`), so none of their entries is
 applied. A picked-up mission's entries since the save are handed out while
 its check runs (`checking`), but it is not followed (no launch, no tick,
 planning locked) until `end_check`, which follows it or, on a mismatch,
-makes it `MOVED_ON` too. `checking` is not saved.
+makes it `MOVED_ON` too. `checking` is not saved, nor how many entries were
+handed out while it ran (`replayed`).
 """
 
 from __future__ import annotations
@@ -220,6 +221,8 @@ class LiveRecord:
         self._pickup_refused = False
         # The picked-up mission being checked.
         self._checked: Optional[tuple[str, int]] = None
+        #: The entries handed out while the newest pick-up's check ran.
+        self.replayed = 0
         self._pending: list[LogEntry] = []
         self._told_no_marker = False
 
@@ -232,6 +235,7 @@ class LiveRecord:
         del state["damage"]
         del state["_pickup_refused"]
         del state["_checked"]
+        del state["replayed"]
         del state["_pending"]
         del state["_told_no_marker"]
         return state
@@ -246,6 +250,7 @@ class LiveRecord:
         self.damage = []
         self._pickup_refused = False
         self._checked = None
+        self.replayed = 0
         self._pending = []
         self._told_no_marker = False
 
@@ -465,8 +470,9 @@ class LiveRecord:
             else:
                 self.verdicts.pop(pair, None)
             self._checked = pair
+            self.replayed = 0
             log.info(
-                "Pick-up: picked up boot %s session %d, %.0f s after the save",
+                "Pick-up: checking boot %s session %d, %.0f s after the save",
                 *pair,
                 seconds,
             )
@@ -598,6 +604,8 @@ class LiveRecord:
                 out.append(e)
             taken += 1
         del self._pending[:taken]
+        if self._checked is not None:
+            self.replayed += len(out)
         return out
 
     def applied(self, seq: int) -> None:
@@ -611,14 +619,21 @@ def _minutes(seconds: float) -> str:
     return f"{n} {'minute' if n == 1 else 'minutes'}"
 
 
-def picked_up_note(seconds: float) -> str:
-    """The status's line under the mission time after a pick-up `seconds`
-    past the save."""
-    return f"Picked up the running mission, {_minutes(seconds)} after the save"
+def picked_up_note(seconds: float, overdue: int = 0) -> str:
+    """The status's lines under the mission time after a pick-up `seconds`
+    past the save that deleted `overdue` flights."""
+    note = f"Picked up the running mission, {_minutes(seconds)} after the save"
+    if overdue > 0:
+        note += f"\n{overdue} overdue flights deleted"
+    return note
 
 
 #: The tail of a status line whose mission is not followed.
 _CONTINUE = "; Continue to load the campaign's mission"
+#: The tail of a status line whose picked-up mission was held (a mismatch).
+_BRING_BACK = (
+    "; Continue to bring the server back to this save (the running mission is lost)"
+)
 
 
 def companion_status(
@@ -632,12 +647,15 @@ def companion_status(
     loading: Optional[str] = None,
     load_failed: Optional[str] = None,
     awaiting: bool = False,
+    matching: Optional[str] = None,
 ) -> str:
     """The companion's status in the top panel; `verdict` is the current
     mission's, None when undecided. `note` is a line under the mission time
     (`picked_up_note`); `reason` why a `MOVED_ON` mission was not picked up;
     `loading` the mission file a load waits for, `load_failed` the one that
-    did not load; `awaiting` while the pick-up waits for the command port."""
+    did not load; `awaiting` while the pick-up waits for the command port;
+    `matching` the file name of a save of the running mission, a second line
+    while it is not followed."""
     if status is LinkStatus.WAITING:
         return "Companion: not running"
     if status is LinkStatus.REFUSED:
@@ -655,15 +673,25 @@ def companion_status(
         return "Companion: waiting for the command port to check the running mission"
     if verdict is None:
         return "Companion: waiting for a mission on the server"
-    if verdict is MissionVerdict.OWN_AGAIN:
-        return (
-            "Companion: the campaign's mission was loaded again from its start; "
-            "Continue to load it as it stood"
-        )
-    if verdict is MissionVerdict.MOVED_ON and reason is not None:
-        return f"Companion: {reason}{_CONTINUE}"
     if not verdict.followed:
-        return f"Companion: another mission is running{_CONTINUE}"
+        if verdict is MissionVerdict.OWN_AGAIN:
+            text = (
+                "Companion: the campaign's mission was loaded again from its "
+                "start; Continue to load it as it stood"
+            )
+        elif verdict is MissionVerdict.MOVED_ON and reason is not None:
+            text = f"Companion: {reason}{_BRING_BACK}"
+        else:
+            text = (
+                f"Companion: another mission is running{_CONTINUE} "
+                "(the running mission ends)"
+            )
+        if matching is not None:
+            text += (
+                f"\nThe server's mission matches {matching}; "
+                "open it to carry on from there"
+            )
+        return text
     unit = "minute" if snapshot.minute == 1 else "minutes"
     text = f"DCS Companion time: {snapshot.minute} {unit}"
     if note is not None:

@@ -28,10 +28,24 @@ for the mission's spawns (`GET /v1/spawns`, on the GUI thread, cut short after
 `PICKUP_TIMEOUT_S`) and lets `game.live.pick_up` decide. While the command port
 does not answer, or describes another mission than the snapshot, nothing is
 followed and the check runs again at the next snapshot. Once it decides, the
-snapshot goes on to `decide` as any other; a mission picked up (the save's
-own, however long after the save) is followed at once and shows how long
-after the save it was picked up (`pickup_note`) while it is followed; any
-other mission is not, and no mission of the save is followed any more.
+snapshot goes on to `decide` as any other; no mission of the save is followed
+any more but a picked-up one.
+
+A mission picked up (the save's own, however long after the save) first has
+the spawns after the save adopted by the save's flights (`adopt_spawns`), then
+its entries since the save replayed (the verdict's change drains them), while
+the record checks it (`game.live.checking`: not followed, nothing launched).
+The mismatch check runs on the newest snapshot of that mission once no entry
+is held any more: at the deciding snapshot when the replay drained at once
+and every adopted spawn has its units, else at a later one, which asks the
+command port again and maps the units of adopted spawns spawned since. A
+spawn no flight was found for, or a flight in the air gone from the mission
+without a record (`vanished_flights`), holds the mission (`end_check` with
+the reason); otherwise it is followed, the flights overdue by then are
+deleted (`LiveLosses.delete_overdue`), and the status shows how long after
+the save it was picked up and how many were deleted (`pickup_note`) while it
+is followed. A mission not picked up, or held, shows the save of it the save
+index names, when newer than the one open (`matching`).
 """
 
 from __future__ import annotations
@@ -39,27 +53,42 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 
 from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
-from game import Game
-from game.companionlink.commands import CommandError, CompanionCommands
+from game import Game, persistency
+from game.companionlink import saveindex
+from game.companionlink.commands import (
+    CommandError,
+    CompanionCommands,
+    SpawnInfo,
+    SpawnsView,
+)
 from game.companionlink.damage import send_damage
 from game.companionlink.eventlog import EventBatch
+from game.companionlink.launching import overdue_flights
 from game.companionlink.link import CompanionLink
 from game.companionlink.linkstatus import LinkStatus
 from game.companionlink.liverecord import (
+    MARKER_PREFIX,
     MissionVerdict,
+    PickUpKind,
     companion_status,
     picked_up_note,
 )
 from game.companionlink.livestate import LiveStateContext
+from game.companionlink.pickup import adopt_spawns, vanished_flights
 from game.companionlink.snapshot import LiveSnapshot
 from game.server import EventStream
 from game.sim import GameUpdateEvents
 from qt_ui import liberation_install
+
+if TYPE_CHECKING:
+    from game.ato.flight import Flight
+    from qt_ui.livelosses import LiveLosses
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +108,21 @@ DAMAGE_TIMEOUT_S = 15.0
 
 #: What the live map is sent when the mission stops being followed.
 _EMPTY = LiveSnapshot(minute=0, boot="", session=0, model_time=0.0, units=(), size=0)
+
+
+@dataclass(frozen=True)
+class _Check:
+    """A picked-up mission waiting for its mismatch check."""
+
+    mission: tuple[str, int]
+    #: Its model time past the save's.
+    seconds: float
+    #: The flights the spawns after the save were adopted by.
+    adopted: tuple[Flight, ...]
+    #: The spawns after the save no flight was found for.
+    unmatched: tuple[SpawnInfo, ...]
+    #: The spawns as the decision saw them.
+    view: SpawnsView
 
 
 class CompanionLinkController(QObject):
@@ -120,6 +164,13 @@ class CompanionLinkController(QObject):
         self._awaiting_port = False
         # The mission picked up and its note.
         self._note: Optional[tuple[tuple[str, int], str]] = None
+        # The picked-up mission waiting for its mismatch check.
+        self._check: Optional[_Check] = None
+        # A mission not followed and the save of it the index names.
+        self._matching: Optional[tuple[tuple[str, int], str]] = None
+        #: The window's live losses, which delete the flights overdue at a
+        #: pick-up; `LiveLosses` sets it.
+        self.losses: Optional[LiveLosses] = None
         # The mission file a load waits for, and the one that did not load.
         self._loading: Optional[str] = None
         self._load_failed: Optional[str] = None
@@ -215,8 +266,9 @@ class CompanionLinkController(QObject):
 
     @property
     def pickup_note(self) -> Optional[str]:
-        """How long after the save the running mission was picked up; None
-        when it was not, or the mission followed has changed since."""
+        """How long after the save the running mission was picked up, and
+        how many overdue flights that deleted; None when it was not, or the
+        mission followed has changed since."""
         return self._note[1] if self._note is not None else None
 
     def set_loading(self, loading: Optional[str], failed: Optional[str]) -> None:
@@ -240,6 +292,7 @@ class CompanionLinkController(QObject):
             load_failed=self._load_failed,
             # Only while the gate is on: Continue ends it between snapshots.
             awaiting=self._awaiting_port and live is not None and live.awaiting_pickup,
+            matching=self._matching[1] if self._matching is not None else None,
         )
 
     def recheck(self) -> None:
@@ -259,6 +312,8 @@ class CompanionLinkController(QObject):
         self._verdict = None
         self._awaiting_port = False
         self._note = None
+        self._check = None
+        self._matching = None
 
     def _unfollow(self) -> None:
         """Stops following the live mission: the clock holds at its last time
@@ -317,6 +372,9 @@ class CompanionLinkController(QObject):
         mission = (snapshot.boot, snapshot.session)
         if self._note is not None and self._note[0] != mission:
             self._note = None
+        if self._matching is not None and self._matching[0] != mission:
+            self._matching = None
+        deciding = False
         if self._pickup and game.live.awaiting_pickup:
             if self._status is not LinkStatus.RECEIVING or not self._pick_up(
                 game, snapshot
@@ -324,10 +382,15 @@ class CompanionLinkController(QObject):
                 self._unfollow()
                 self.status_changed.emit(self._status)
                 return
+            deciding = True
         verdict = game.live.decide(snapshot)
-        if self._verdict != (mission, verdict):
-            self._verdict = (mission, verdict)
-            self.verdict_changed.emit(verdict)
+        # A new verdict drains the held entries (`LiveLosses`): the replay.
+        self._emit_verdict(mission, verdict)
+        if self._checks(game, mission, deciding):
+            self._end_check(game, snapshot, deciding)
+            verdict = game.live.decide(snapshot)
+            self._emit_verdict(mission, verdict)
+            self.status_changed.emit(self._status)
         if was_stale:
             self.status_changed.emit(self._status)
         if not verdict.followed or self._status is not LinkStatus.RECEIVING:
@@ -349,6 +412,11 @@ class CompanionLinkController(QObject):
         EventStream.put_nowait(GameUpdateEvents().update_live_units(snapshot))
         self.snapshot_received.emit(snapshot)
 
+    def _emit_verdict(self, mission: tuple[str, int], verdict: MissionVerdict) -> None:
+        if self._verdict != (mission, verdict):
+            self._verdict = (mission, verdict)
+            self.verdict_changed.emit(verdict)
+
     def _send_damage(self, game: Game, snapshot: LiveSnapshot) -> None:
         """Sends the restore's damage list, if any, to the snapshot's mission
         on a worker thread; the list is taken, so it goes once."""
@@ -367,11 +435,9 @@ class CompanionLinkController(QObject):
             daemon=True,
         ).start()
 
-    def _pick_up(self, game: Game, snapshot: LiveSnapshot) -> bool:
-        """The pick-up check on the snapshot's mission; whether it decided.
-
-        It does not while the command port cannot be asked (the status says
-        so) or describes another mission than the snapshot."""
+    def _spawns(self) -> Optional[SpawnsView]:
+        """The command port's spawns of the running mission; None while it
+        cannot be asked (logged once until it can again)."""
         commands = CompanionCommands(
             liberation_install.companion_command_address(),
             liberation_install.companion_command_token(),
@@ -387,8 +453,20 @@ class CompanionLinkController(QObject):
                     e,
                 )
             self._awaiting_port = True
-            return False
+            return None
         self._awaiting_port = False
+        return view
+
+    def _pick_up(self, game: Game, snapshot: LiveSnapshot) -> bool:
+        """The pick-up check on the snapshot's mission; whether it decided.
+
+        It does not while the command port cannot be asked (the status says
+        so) or describes another mission than the snapshot. A mission picked
+        up has the spawns after the save adopted and waits for its mismatch
+        check; another has the save of it the index names looked up."""
+        view = self._spawns()
+        if view is None:
+            return False
         pickup = game.live.pick_up(snapshot, view)
         if not pickup.decided:
             log.info(
@@ -400,15 +478,129 @@ class CompanionLinkController(QObject):
                 snapshot.session,
             )
             return False
-        if pickup.picked:
-            # Until the check after the replay exists, a picked-up mission is
-            # followed at once.
-            game.live.end_check(None)
-            self._note = (
-                (snapshot.boot, snapshot.session),
-                picked_up_note(pickup.seconds),
+        if self.losses is not None:
+            self.losses.overdue_deleted = 0
+        mission = (snapshot.boot, snapshot.session)
+        if pickup.kind is PickUpKind.SAME:
+            # Decided first: a mission written and never followed gets its
+            # name map, which the adopted flights' units join.
+            game.live.decide(snapshot)
+            adoption = adopt_spawns(game, view, game.live.saved_at.spawn)
+            self._check = _Check(
+                mission, pickup.seconds, adoption.adopted, adoption.unmatched, view
             )
+        else:
+            self._hold_matching(game, snapshot)
         return True
+
+    def _checks(self, game: Game, mission: tuple[str, int], deciding: bool) -> bool:
+        """Whether the picked-up mission's check runs at this snapshot of
+        `mission`: it is that mission's, no entry is held any more, and (at
+        the deciding snapshot) every adopted spawn has its units."""
+        check = self._check
+        if check is None or not game.live.checking:
+            self._check = None
+            return False
+        if check.mission != mission or game.live.has_held:
+            return False
+        if not deciding:
+            return True
+        name_map = game.live.name_map
+        return all(name_map.flight_units(f) for f in check.adopted)
+
+    def _end_check(self, game: Game, snapshot: LiveSnapshot, deciding: bool) -> None:
+        """The mismatch check on the snapshot: the mission is followed, its
+        overdue flights deleted, or it is held with the reason. A later
+        snapshot than the deciding one asks the command port again first and
+        maps the units of the adopted spawns spawned since; while it cannot,
+        the check waits for the next snapshot."""
+        check = self._check
+        assert check is not None
+        view = check.view
+        if not deciding:
+            fresh = self._spawns()
+            if fresh is None or (fresh.boot, fresh.session) != check.mission:
+                return
+            view = fresh
+            spawns = {spawn.name: spawn for spawn in view.spawns}
+            for flight in check.adopted:
+                spawn = spawns.get(str(flight.live_group_name))
+                if spawn is not None and spawn.status == "spawned" and spawn.units:
+                    game.live.name_map.add_launched(flight, spawn.units)
+        self._check = None
+        reason: Optional[str] = None
+        if check.unmatched:
+            reason = (
+                f"the server's mission has {len(check.unmatched)} flights this "
+                "save never planned"
+            )
+        else:
+            vanished = vanished_flights(game, snapshot, view)
+            if vanished:
+                reason = (
+                    f"the server's mission lost {len(vanished)} flights this save "
+                    "holds in the air, with no record of them"
+                )
+        game.live.end_check(reason)
+        if reason is not None:
+            log.info("Pick-up: mismatch: %s", reason)
+            self._hold_matching(game, snapshot)
+            return
+        overdue = self._delete_overdue(game, snapshot)
+        self._note = (check.mission, picked_up_note(check.seconds, overdue))
+        log.info(
+            "Pick-up: picked up boot %s session %d, %.0f s after the save, "
+            "%d entries replayed, %d spawns adopted, %d overdue deleted",
+            *check.mission,
+            check.seconds,
+            game.live.replayed,
+            len(check.adopted),
+            overdue,
+        )
+
+    def _delete_overdue(self, game: Game, snapshot: LiveSnapshot) -> int:
+        """Deletes the flights overdue at the snapshot's time, neither on
+        their way nor failed (the window's launcher); how many overdue
+        flights the pick-up deleted."""
+        losses = self.losses
+        if losses is None:
+            return 0
+        # Here, not at the top: the launcher's module imports this one.
+        from qt_ui.flightlauncher import FlightLauncher
+
+        launcher = FlightLauncher.current()
+        overdue = [
+            f
+            for f in overdue_flights(game, snapshot.abs_time, set(), set())
+            if launcher is None or not (launcher.is_busy(f) or launcher.has_failed(f))
+        ]
+        if overdue:
+            losses.delete_overdue(overdue)
+        return losses.overdue_deleted
+
+    def _hold_matching(self, game: Game, snapshot: LiveSnapshot) -> None:
+        """Looks up the save of the snapshot's mission the save index names
+        (by its marker), when newer than the save open now, for the status."""
+        marker = next(
+            (
+                name[len(MARKER_PREFIX) :]
+                for name in snapshot.names
+                if name.startswith(MARKER_PREFIX)
+            ),
+            None,
+        )
+        if marker is None:
+            return
+        folder = persistency.save_dir()
+        open_path = game.savepath or None
+        name = saveindex.matching_save(folder, marker, exclude=open_path)
+        if name is None:
+            return
+        open_wall = saveindex.saved_wall(folder, open_path) if open_path else None
+        found_wall = saveindex.saved_wall(folder, str(folder / name))
+        if open_wall is not None and found_wall is not None and found_wall <= open_wall:
+            return
+        self._matching = ((snapshot.boot, snapshot.session), name)
 
     def _check_mission_start(self, snapshot: LiveSnapshot) -> None:
         """Logs once per mission followed when its start is not the game's.

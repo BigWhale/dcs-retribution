@@ -512,7 +512,7 @@ def test_lost_mission_is_not_followed() -> None:
     assert (
         status(LinkStatus.RECEIVING, foreign, False, MissionVerdict.FOREIGN)
         == "Companion: another mission is running; "
-        "Continue to load the campaign's mission"
+        "Continue to load the campaign's mission (the running mission ends)"
     )
     assert (
         status(LinkStatus.RECEIVING, own, False, MissionVerdict.OWN)
@@ -605,6 +605,10 @@ def test_record_survives_save_and_load(
 
 STATUS_TIME = "DCS Companion time: 12 minutes"
 CONTINUE = "; Continue to load the campaign's mission"
+ANOTHER = f"Companion: another mission is running{CONTINUE} (the running mission ends)"
+BRING_BACK = (
+    "; Continue to bring the server back to this save (the running mission is lost)"
+)
 
 
 @pytest.fixture
@@ -717,7 +721,7 @@ def test_pickup_followed_at_save(
     record.end_check(None)
     assert record.following_own_mission
     assert [e.seq for e in record.ready()] == [11, 12]
-    assert "Pick-up: picked up boot boot-a session 1, 290 s after the save" in (
+    assert "Pick-up: checking boot boot-a session 1, 290 s after the save" in (
         caplog.text
     )
 
@@ -745,7 +749,8 @@ def test_pickup_half_an_hour_later(
     timed = replace(a, abs_time=datetime(2015, 6, 1, 9, 0), packed=b"a")
     assert not record.keep(timed), "no tick kept while checking"
     assert [e.seq for e in record.ready()] == [11, 12]
-    assert "Pick-up: picked up boot boot-a session 1, 1800 s after the save" in (
+    assert record.replayed == 2
+    assert "Pick-up: checking boot boot-a session 1, 1800 s after the save" in (
         caplog.text
     )
 
@@ -823,7 +828,7 @@ def test_other_mission_running_drops_saved_mission(
     assert not record.following_own_mission
     assert (
         companion_status(LinkStatus.RECEIVING, b, False, record.current_verdict)
-        == f"Companion: another mission is running{CONTINUE}"
+        == ANOTHER
     )
 
 
@@ -892,7 +897,7 @@ def test_pickup_other_mission(
     assert record.decide(c) is MissionVerdict.FOREIGN
     assert (
         companion_status(LinkStatus.RECEIVING, c, False, record.current_verdict)
-        == f"Companion: another mission is running{CONTINUE}"
+        == ANOTHER
     )
 
 
@@ -1078,6 +1083,12 @@ def test_status_lines() -> None:
     assert picked_up_note(59.0) == (
         "Picked up the running mission, 0 minutes after the save"
     )
+    assert (
+        status(receiving, own, False, OWN, note=picked_up_note(1800.0, 2))
+        == f"{STATUS_TIME}\nPicked up the running mission, 30 minutes after the "
+        "save\n2 overdue flights deleted"
+    )
+    newer = f"\nThe server's mission matches {file}; open it to carry on from there"
     for reason in (
         "the server's mission has 1 flights this save never planned",
         "the server's mission lost 2 flights this save holds in the air, "
@@ -1085,17 +1096,27 @@ def test_status_lines() -> None:
     ):
         assert (
             status(receiving, own, False, MOVED_ON, reason=reason)
-            == f"Companion: {reason}{CONTINUE}"
+            == f"Companion: {reason}{BRING_BACK}"
         )
+        assert (
+            status(receiving, own, False, MOVED_ON, reason=reason, matching=file)
+            == f"Companion: {reason}{BRING_BACK}{newer}"
+        )
+    assert status(receiving, own, False, MissionVerdict.FOREIGN) == ANOTHER
     assert (
-        status(receiving, own, False, MissionVerdict.FOREIGN)
-        == f"Companion: another mission is running{CONTINUE}"
+        status(receiving, own, False, MissionVerdict.FOREIGN, matching=file)
+        == f"{ANOTHER}{newer}"
     )
-    assert (
-        status(receiving, own, False, MissionVerdict.OWN_AGAIN)
-        == "Companion: the campaign's mission was loaded again from its start; "
+    again = (
+        "Companion: the campaign's mission was loaded again from its start; "
         "Continue to load it as it stood"
     )
+    assert status(receiving, own, False, MissionVerdict.OWN_AGAIN) == again
+    assert (
+        status(receiving, own, False, MissionVerdict.OWN_AGAIN, matching=file)
+        == f"{again}{newer}"
+    )
+    assert status(receiving, own, False, OWN, matching=file) == STATUS_TIME
     assert (
         status(receiving, own, False, None, awaiting=True)
         == "Companion: waiting for the command port to check the running mission"

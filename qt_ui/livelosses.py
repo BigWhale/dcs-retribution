@@ -18,7 +18,8 @@ until then it stays where it is. The map gets the batch's events once per
 batch.
 
 An overdue flight (not launched, its start more than `OVERDUE_S` ago) leaves
-the ATO the same way when the launcher hands it over (`delete_overdue`), its
+the ATO the same way when the launcher, or the link's controller at a pick-up
+(it is handed this object as its `losses`), hands it over (`delete_overdue`), its
 aircraft and pilots free again in its squadron; one log line per call that
 deletes. One open in a dialog is deleted when the dialog closes, unless it is
 launched, on its way or failed meanwhile, or no longer overdue (its start
@@ -74,6 +75,7 @@ class LiveLosses(QObject):
         self.overdue_deleted = 0
         link.events_received.connect(self._on_events)
         link.verdict_changed.connect(self._on_verdict)
+        link.losses = self
 
     def set_game(self, game_model: GameModel) -> None:
         """Follows the game on screen. Another game forgets the flights
