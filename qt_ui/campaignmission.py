@@ -5,7 +5,18 @@ Begin (turn 0) passes the turn and writes the campaign's starting mission.
 Continue (after) writes the campaign's mission again: from the tick with
 slice 2's restore (`write_restore`), or, without a tick (the campaign's
 mission never ran), from the game as it stands, as Begin writes it but without
-the turn pass. Each asks first: a dialog says the running mission ends.
+the turn pass. Each asks first: a dialog says the running mission ends, and
+Continue's, while a mission runs that is not followed (another one, a
+mismatch, the campaign's loaded again), that everything in it since the save
+is lost.
+
+Continue writes from everything known: once the user agreed, it takes in what
+the window has queued (a hello, entries; not the user's input) and waits while a crashed mission's
+replay drains (`game.live.replaying`), processing events, at most
+`REPLAY_WAIT_S`; then it writes anyway, with a warning. When the replay was
+never decided (the companion has not answered since the load), the entries of
+the save's mission since the save cannot be read: Continue writes without
+them, with a warning.
 
 Every mission is written under its own dated name in DCS's `Missions/`
 (`persistency.dynamic_mission_path`), through a `.tmp` and a rename, under a
@@ -38,7 +49,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional, cast
 
-from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import (
+    QCoreApplication,
+    QEventLoop,
+    QObject,
+    Qt,
+    QTimer,
+    Signal,
+    Slot,
+)
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from game import Game, persistency
@@ -64,9 +83,13 @@ LOAD_WAIT_S = 180.0
 LOAD_TIMEOUT_S = 12.0
 #: How often the wait looks at its clock, in milliseconds.
 WAIT_CHECK_MS = 1_000
+#: How long Continue waits for a crashed mission's replay, in seconds.
+REPLAY_WAIT_S = 10.0
 
 #: The end of every dialog that loads a mission.
 _DROPPED = "The mission running on the server ends; players go back to slot selection."
+#: The end of Continue's dialog while the running mission is not followed.
+_LOST = "The mission running on the server ends, and everything in it since this save is lost."
 
 
 class CampaignMission(QObject):
@@ -168,6 +191,7 @@ class CampaignMission(QObject):
         tick = game.live.tick
         if not self._confirm_continue(game, tick):
             return
+        self._wait_for_replay(game)
         path = persistency.dynamic_mission_path(datetime.now())
         with logged_duration("Continuing dynamic campaign"):
             if tick is not None:
@@ -201,11 +225,40 @@ class CampaignMission(QObject):
             if tick is None
             else f"as it stood at {restore_start(tick):%Y-%m-%d %H:%M}"
         )
+        verdict = game.live.current_verdict
+        lost = f" {_LOST}" if verdict is not None and not verdict.followed else ""
         return self._ask(
             "Continue the campaign?",
             f"Retribution writes the campaign's mission {when} and DCS Companion "
-            f"loads it on the server. {_DROPPED}",
+            f"loads it on the server. {_DROPPED}{lost}",
         )
+
+    def _wait_for_replay(self, game: Game) -> None:
+        """Takes in what the window has queued, then waits while a crashed
+        mission's replay drains, processing events, at most `REPLAY_WAIT_S`;
+        warns when it did not end, or was never decided."""
+        live = game.live
+        # Not the user's input: a second click must not start Continue again.
+        flags = QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+        QCoreApplication.processEvents(flags)
+        deadline = time.monotonic() + REPLAY_WAIT_S
+        while live.replaying:
+            if time.monotonic() >= deadline:
+                log.warning(
+                    "Continue: the crashed mission's replay did not end within "
+                    "%.0f s; writing without the rest of it",
+                    REPLAY_WAIT_S,
+                )
+                return
+            QCoreApplication.processEvents(flags, 50)
+            time.sleep(0.01)
+        mission = live.saved_at.mission
+        if live.replay_due and mission is not None:
+            log.warning(
+                "Continue: the entries of boot %s session %d since the save are "
+                "not applied; the pick-up has not run",
+                *mission,
+            )
 
     def _ask(self, title: str, text: str) -> bool:
         result = QMessageBox.question(

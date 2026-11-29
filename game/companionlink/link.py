@@ -4,7 +4,9 @@ The thread asks the companion's data port `GET /v1/hello`, then holds
 `GET /v1/stream` open (Server-Sent Events) and hands every `state` event to
 `on_snapshot` as a `LiveSnapshot`, its envelope compressed in `packed`.
 `mission` events are logged; `events` events read the event log (below); any
-other event is ignored.
+other event is ignored. Each hello also goes to `on_hello` as a `Hello` (the
+mission the companion last saw, whether its hook is linked, the log's
+`lastSeq`), before the log is read after it.
 
 With `on_events`, the link also reads the companion's event log: after each
 hello and on each `events` event of the stream it asks `GET /v1/events` from
@@ -35,7 +37,7 @@ import logging
 import socket
 import threading
 import zlib
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Iterator, Optional, TypeVar
 
 import httpx
@@ -59,6 +61,19 @@ EVENTS_PAGE = 5000
 T = TypeVar("T")
 
 
+@dataclass(frozen=True)
+class Hello:
+    """What the companion's `GET /v1/hello` says."""
+
+    #: The mission the companion last saw (`""` and 0 before its first link).
+    boot: str
+    session: int
+    #: Whether its hook link is up now.
+    linked: bool
+    #: The event log's last seq; None when the hello gave none.
+    last_seq: Optional[int]
+
+
 class _Failure(Exception):
     """A failed attempt: its kind (logged once), what to log, the new status."""
 
@@ -79,6 +94,7 @@ class CompanionLink(threading.Thread):
         read_timeout: float = 90.0,
         on_events: Optional[Callable[[EventBatch], None]] = None,
         events_after: Optional[int] = None,
+        on_hello: Optional[Callable[[Hello], None]] = None,
     ) -> None:
         super().__init__(name="CompanionLink", daemon=True)
         self._address = address.rstrip("/")
@@ -88,6 +104,7 @@ class CompanionLink(threading.Thread):
         self._retry = retry
         self._read_timeout = read_timeout
         self._on_events = on_events
+        self._on_hello = on_hello
         # The newest seq handed to on_events; None until the first hello.
         self._after: Optional[int] = events_after
         # The last hello's lastSeq, when it had one.
@@ -219,6 +236,22 @@ class CompanionLink(threading.Thread):
                 "protocol",
                 f"the companion speaks protocol {hello.get('protocol')}, "
                 f"this link {PROTOCOL}",
+            )
+        if self._on_hello is not None:
+            boot = hello.get("boot")
+            session = hello.get("session")
+            self._deliver(
+                self._on_hello,
+                Hello(
+                    boot=boot if isinstance(boot, str) else "",
+                    session=(
+                        session
+                        if isinstance(session, int) and not isinstance(session, bool)
+                        else 0
+                    ),
+                    linked=hello.get("linked") is True,
+                    last_seq=self._hello_last,
+                ),
             )
 
     def _hold(self, resp: httpx.Response) -> None:

@@ -10,6 +10,11 @@ mission later than it was read, or a later snapshot came); the mission is
 followed, or held with the reason in the status. What is checked is what the
 window shows and does: the status, the ATO, the name map, what is applied and
 launched, and the log.
+
+When the save's mission is not running (the companion's hello names another
+mission, or its hook is not linked), its entries since the save are replayed
+unless the save index says a later mission replaced it, and Continue writes
+from what they left.
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtWidgets import QMessageBox  # noqa: E402
+
 from game import persistency  # noqa: E402
 from game.companionlink import saveindex  # noqa: E402
 from game.companionlink.commands import SpawnInfo  # noqa: E402
@@ -38,6 +45,7 @@ from game.companionlink.liverecord import (  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.theater.theatergroundobject import SamGroundObject  # noqa: E402
 from qt_ui import flightlauncher  # noqa: E402
+from qt_ui.campaignmission import CampaignMission  # noqa: E402
 from tests.companionlink.test_pickup import generated_name  # noqa: E402
 from tests.conftest import (  # noqa: E402
     FakeCommands,
@@ -45,12 +53,19 @@ from tests.conftest import (  # noqa: E402
     Item,
     entry,
     event,
+    wait_until,
+)
+from tests.test_dynamic_campaign_begin_continue import (  # noqa: E402,F401
+    clock,
+    mission_of,
 )
 from tests.test_dynamic_campaign_live_gui import (  # noqa: E402,F401
+    Boxes,
     FollowedSave,
     Window,
     app,
     ato_flights,
+    boxes,
     commands,
     followed_save,
     following,
@@ -61,6 +76,7 @@ from tests.test_dynamic_campaign_live_gui import (  # noqa: E402,F401
     use_commands,
     window,
 )
+from tests.test_dynamic_campaign_restore import miz_objects  # noqa: E402
 
 #: When the snapshots of these tests were taken.
 TAKEN = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
@@ -75,11 +91,13 @@ def snapshot(
     taken_at: Optional[datetime] = None,
     marker: Optional[str] = None,
     groups: tuple[str, ...] = (),
+    session: int = 1,
 ) -> str:
-    """The `state` event of a snapshot (`state()`'s text), taken at
-    `taken_at`, its marker static that of `marker` when given, the air
+    """The `state` event of a snapshot (`state()`'s text) of `session`, taken
+    at `taken_at`, its marker static that of `marker` when given, the air
     groups `groups` in it."""
     data = json.loads(text)
+    data["session"] = session
     data["state"]["groups"] = [
         {"name": name, "id": i, "units": []} for i, name in enumerate(groups, 1)
     ]
@@ -591,3 +609,234 @@ def test_different_mission_names_matching_save(
         f"mission (the running mission ends){matches(newer)}"
     )
     assert not following(loaded)
+
+
+#: Continue's warning while the running mission is not followed.
+LOST = "The mission running on the server ends, and everything in it since this save is lost."
+
+
+def crash(fake: FakeCompanion, sam: str, seqs: tuple[int, ...] = (1, 2, 3)) -> None:
+    """The saved mission's entries after the save, of `seqs` in turn: the
+    save's flight in the air lands (both aircraft), the SAM unit `sam` is
+    killed."""
+    made = [
+        plane(1, "land", "LIVE 1-1"),
+        plane(2, "land", "LIVE 1-2"),
+        entry(3, "dead", unit={"name": sam, "side": 1, "category": "ground"}),
+    ]
+    with fake.lock:
+        fake.entries.extend(e for e in made if e["seq"] in seqs)
+
+
+def replaced(save: FollowedSave) -> None:
+    """The save index notes a later mission of the save's campaign: a
+    Continue after the save replaced its mission."""
+    record = LiveRecord()
+    record.campaign = save.game.live.campaign
+    record.marker = "a-later-mission"
+    saveindex.record_mission(
+        persistency.save_dir(),
+        record,
+        "later.miz",
+        datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
+
+
+def continued(w: Window, mission: CampaignMission, boxes: Boxes) -> set[str]:
+    """Continue, answered OK; the unit names of the mission it wrote."""
+    boxes.answer = QMessageBox.StandardButton.Ok
+    mission.continue_()
+    file = w.game.live.mission_file
+    assert file is not None
+    groups, _ = miz_objects(persistency.mission_path_for(file))
+    return {u["name"] for g in groups for u in g["units"]}
+
+
+def test_crashed_mission_replayed_before_continue(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    mission_of: Callable[[Window], CampaignMission],
+    followed_save: FollowedSave,
+    boxes: Boxes,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """DCS went down in the save's mission while the companion ran on: its
+    entries since the save are applied before Continue writes, even when
+    Continue is clicked before the window took them in."""
+    loaded = followed_save.game
+    sam = sam_unit(loaded)
+    fake = serve([])
+    fake.boot, fake.linked = "b2", False
+    crash(fake, sam)
+
+    w = opened(fake, loaded)
+    mission = mission_of(w)
+    # The hello and the entries are on their way to the window, not taken in.
+    wait_until(lambda: fake.streams == 1)
+    names = continued(w, mission, boxes)
+
+    assert sam in loaded.live.dead
+    assert followed_save.launched not in ato_flights(loaded)
+    assert sam not in names
+    written = loaded.live.written_map
+    assert written is not None
+    assert written.flight_units(followed_save.launched) == []
+    assert "Pick-up: crashed mission boot b1 session 1: 3 entries replayed" in (
+        pickup_lines(caplog)
+    )
+
+
+def test_crashed_mission_superseded_dropped(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    mission_of: Callable[[Window], CampaignMission],
+    followed_save: FollowedSave,
+    boxes: Boxes,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A later Continue replaced the save's mission: its entries since the
+    save are dropped, and Continue writes the SAM alive."""
+    loaded = followed_save.game
+    sam = sam_unit(loaded)
+    replaced(followed_save)
+    fake = serve([])
+    fake.boot, fake.linked = "b2", False
+    crash(fake, sam)
+
+    w = opened(fake, loaded)
+    mission = mission_of(w)
+    w.wait_for(lambda: loaded.live.cursor == 3)
+
+    assert sam not in loaded.live.dead
+    assert followed_save.launched in ato_flights(loaded)
+    assert (
+        "Pick-up: crashed mission boot b1 session 1 superseded, entries dropped"
+    ) in pickup_lines(caplog)
+    assert sam in continued(w, mission, boxes)
+    written = loaded.live.written_map
+    assert written is not None
+    assert written.flight_units(followed_save.launched) != []
+
+
+def test_crashed_mission_without_index_dropped(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    followed_save: FollowedSave,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """With no save index, whether the save's mission was replaced is not
+    known: its entries are dropped."""
+    loaded = followed_save.game
+    sam = sam_unit(loaded)
+    (persistency.save_dir() / saveindex.INDEX_NAME).unlink()
+    fake = serve([])
+    fake.boot, fake.linked = "b2", False
+    crash(fake, sam)
+
+    w = opened(fake, loaded)
+    w.wait_for(lambda: loaded.live.cursor == 3)
+
+    assert sam not in loaded.live.dead
+    assert followed_save.launched in ato_flights(loaded)
+    assert (
+        "Pick-up: crashed mission boot b1 session 1 superseded, entries dropped"
+    ) in pickup_lines(caplog)
+
+
+def test_loaded_again_replays_crashed_session(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """DCS restarted with the save's mission file: the session it crashed
+    in is replayed; the new session is not followed."""
+    loaded = followed_save.game
+    sam = sam_unit(loaded)
+    commands.spawns = []
+    commands.spawns_mission = ("b1", 2, 180.0)
+    text = state(loaded, 3, start=followed_save.start, model_time=180.0)
+    fake = serve([snapshot(text, TAKEN, session=2)])
+    fake.session = 2
+    crash(fake, sam)
+
+    w = opened(fake, loaded)
+    w.wait_for(lambda: "loaded again" in w.link.status_text())
+    w.wait_for(lambda: loaded.live.cursor == 3)
+
+    assert sam in loaded.live.dead
+    assert followed_save.launched not in ato_flights(loaded)
+    assert not following(loaded)
+    assert w.link.status_text() == (
+        "Companion: the campaign's mission was loaded again from its start; "
+        "Continue to load it as it stood"
+    )
+    assert "Pick-up: crashed mission boot b1 session 1: 3 entries replayed" in (
+        pickup_lines(caplog)
+    )
+
+
+def test_replay_survives_first_snapshot(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The replay started at the hello; the first snapshot, of another
+    mission, drops the save's missions, not the one replayed: its entries
+    read after it are applied too."""
+    loaded = followed_save.game
+    sam = sam_unit(loaded)
+    commands.spawns = []
+    commands.spawns_mission = ("b2", 1, 180.0)
+    other = state(loaded, 3, boot="b2", own=False, start=followed_save.start)
+    gate = threading.Event()
+    fake = serve([snapshot(other, TAKEN), gate, event("events", "{}")])
+    fake.boot = "b2"
+    crash(fake, sam, seqs=(1,))
+
+    w = opened(fake, loaded)
+    w.wait_for(lambda: "another mission" in w.link.status_text())
+    assert loaded.live.cursor == 1
+
+    crash(fake, sam, seqs=(2, 3))
+    gate.set()
+    w.wait_for(lambda: loaded.live.cursor == 3)
+
+    assert sam in loaded.live.dead
+    assert followed_save.launched not in ato_flights(loaded)
+    assert not following(loaded)
+    assert pickup_lines(caplog)[-2:] == [
+        "Pick-up: crashed mission boot b1 session 1: 1 entries replayed",
+        "Pick-up: another mission is running",
+    ]
+
+
+def test_continue_question_warns_running_mission_lost(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    mission_of: Callable[[Window], CampaignMission],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    boxes: Boxes,
+) -> None:
+    """Another mission runs: Continue's question says what in it is lost."""
+    loaded = followed_save.game
+    commands.spawns = []
+    commands.spawns_mission = ("b2", 1, 180.0)
+    other = state(loaded, 3, boot="b2", own=False, start=followed_save.start)
+    fake = serve([snapshot(other, TAKEN)])
+    fake.boot = "b2"
+
+    w = opened(fake, loaded)
+    mission = mission_of(w)
+    w.wait_for(lambda: "another mission" in w.link.status_text())
+
+    boxes.answer = QMessageBox.StandardButton.Cancel
+    mission.continue_()
+
+    [(method, title, text)] = boxes.shown
+    assert (method, title) == ("question", "Continue the campaign?")
+    assert text.endswith(f" {LOST}")

@@ -160,8 +160,9 @@ class FakeCompanion:
         self.refused = 0
         #: How many hellos, from the first, leave out `lastSeq`.
         self.hellos_without_last = 0
-        #: The hello's `linked` (the hook link is up) and `session`.
+        #: The hello's `linked` (the hook link is up), `boot` and `session`.
         self.linked = True
+        self.boot = "b1"
         self.session = 1
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
@@ -183,7 +184,7 @@ class FakeCompanion:
                 if url.path == "/v1/hello":
                     hello: dict[str, Any] = {
                         "protocol": 1,
-                        "boot": "b1",
+                        "boot": fake.boot,
                         "session": fake.session,
                         "modelTime": 5,
                         "linked": fake.linked,

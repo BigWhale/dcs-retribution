@@ -62,6 +62,15 @@ deleted (`LiveLosses.delete_overdue`), and the status shows how long after
 the save it was picked up and how many were deleted (`pickup_note`) while it
 is followed. A mission not picked up, or held, shows the save of it the save
 index names, when newer than the one open (`matching`).
+
+The companion's hello comes before the first snapshot of each connection.
+While a loaded save awaits its pick-up and the hello names another mission
+than the save's, or the hook is not linked, the save's mission ended without
+it: its entries since the save are replayed (`game.live.replay_crashed`),
+unless the save index says a later mission replaced it
+(`saveindex.superseded`), and `entries_released` lets `LiveLosses` hand out,
+or drop, any it already holds. The replay outlives the pick-up's decision at the
+first snapshot.
 """
 
 from __future__ import annotations
@@ -86,7 +95,7 @@ from game.companionlink.commands import (
 from game.companionlink.damage import send_damage
 from game.companionlink.eventlog import EventBatch
 from game.companionlink.launching import overdue_flights
-from game.companionlink.link import CompanionLink
+from game.companionlink.link import CompanionLink, Hello
 from game.companionlink.linkstatus import LinkStatus
 from game.companionlink.liverecord import (
     MARKER_PREFIX,
@@ -162,11 +171,16 @@ class CompanionLinkController(QObject):
     events_received = Signal(object)
     #: The MissionVerdict of a mission newly current, on the GUI thread.
     verdict_changed = Signal(object)
+    #: Held entries may be handed out or dropped now: the crashed mission's
+    #: replay began, or its entries are to be dropped.
+    entries_released = Signal()
 
-    # From the link's thread: (the link, the snapshot, status or batch).
+    # From the link's thread: (the link, the snapshot, status, batch or
+    # hello).
     _link_snapshot = Signal(object, object)
     _link_status = Signal(object, object)
     _link_events = Signal(object, object)
+    _link_hello = Signal(object, object)
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -213,6 +227,7 @@ class CompanionLinkController(QObject):
         self._link_snapshot.connect(self._on_link_snapshot, queued)  # type: ignore[arg-type]
         self._link_status.connect(self._on_link_status, queued)  # type: ignore[arg-type]
         self._link_events.connect(self._on_link_events, queued)  # type: ignore[arg-type]
+        self._link_hello.connect(self._on_link_hello, queued)  # type: ignore[arg-type]
 
     @property
     def active(self) -> bool:
@@ -263,6 +278,9 @@ class CompanionLinkController(QObject):
         def on_events(batch: EventBatch) -> None:
             self._link_events.emit(link, batch)
 
+        def on_hello(hello: Hello) -> None:
+            self._link_hello.emit(link, hello)
+
         link = CompanionLink(
             liberation_install.companion_address(),
             liberation_install.companion_token(),
@@ -270,6 +288,7 @@ class CompanionLinkController(QObject):
             on_status=on_status,
             on_events=on_events,
             events_after=game.live.cursor,
+            on_hello=on_hello,
         )
         self._link = link
         link.start()
@@ -391,6 +410,29 @@ class CompanionLinkController(QObject):
         if status is not LinkStatus.RECEIVING:
             self._lose()
         self.status_changed.emit(status)
+
+    @Slot(object, object)
+    def _on_link_hello(self, link: CompanionLink, hello: Hello) -> None:
+        """Replays the save's mission, or drops its entries when a later
+        mission replaced it, when the hello says it ended: another mission
+        is the companion's, or its hook is not linked. Only while a loaded
+        save awaits its pick-up, once per load."""
+        if link is not self._link or self._game is None:
+            return
+        game = self._game
+        live = game.live
+        if not live.replay_due:
+            return
+        if hello.linked and (hello.boot, hello.session) == live.saved_at.mission:
+            return
+        folder = persistency.save_dir()
+        path = game.savepath or None
+        wall = saveindex.saved_wall(folder, path) if path else None
+        live.replay_crashed(
+            saveindex.superseded(folder, live, wall), through=hello.last_seq
+        )
+        # Entries already held are replayed or dropped now.
+        self.entries_released.emit()
 
     @Slot(object, object)
     def _on_link_events(self, link: CompanionLink, batch: EventBatch) -> None:

@@ -6,7 +6,8 @@ mission is decided and releases only the campaign's own (`game.live.ready`).
 They are applied at most `CHUNK` at a time, each chunk a batch of its own
 (`apply_entries`, then `settle`), and the rest on the next turn of the Qt
 event loop, so a catch-up of thousands of entries never stalls the window.
-A new verdict may release held entries, so it drains too. The batch that
+A new verdict may release held entries, so it drains too, as does the
+crashed-mission check deciding (`entries_released`). The batch that
 gives the game its first cursor saves the game (autosave), so a reload does
 not start the cursor afresh past the mission's entries.
 
@@ -72,6 +73,7 @@ class LiveLosses(QObject):
         self._deferred: dict[QDialog, list[tuple[Flight, Reason]]] = {}
         link.events_received.connect(self._on_events)
         link.verdict_changed.connect(self._on_verdict)
+        link.entries_released.connect(self._drain)
         link.losses = self
 
     def set_game(self, game_model: GameModel) -> None:

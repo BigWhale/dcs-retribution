@@ -59,6 +59,18 @@ its check runs (`checking`), but it is not followed (no launch, no tick,
 planning locked) until `end_check`, which follows it or, on a mismatch,
 makes it `MOVED_ON` too. `checking` is not saved, nor how many entries were
 handed out while it ran (`replayed`).
+
+The save's own mission ended without it (`replay_crashed`, at the
+companion's hello while the pick-up is awaited, when the hello names another
+mission or the hook is not linked): unless a later mission of the campaign
+replaced it (the save index's `superseded`), it gets the replay-only verdict
+`REPLAY`, whose entries are handed out as a followed mission's, even while
+the pick-up is awaited, but whose snapshots are not kept and into which
+nothing is launched; `pick_up` leaves it as it is, `retire` makes it
+`FOREIGN`. Replaced, it is `MOVED_ON` and its entries are dropped, even
+while the pick-up is awaited. The replay's drain ends once the log was read
+up to the hello's `lastSeq` and no entry of it is held (`replaying` until
+then). None of this is saved.
 """
 
 from __future__ import annotations
@@ -99,6 +111,10 @@ class MissionVerdict(Enum):
     #: A mission the save knew that a loaded save's pick-up did not pick up
     #: (another one ran, or the check found a mismatch). Not followed.
     MOVED_ON = "moved on"
+    #: The save's own mission, ended without it and not replaced: its
+    #: entries are handed out, but it is not followed (no snapshot kept,
+    #: nothing launched).
+    REPLAY = "replay"
     FOREIGN = "foreign"
 
     @property
@@ -107,8 +123,25 @@ class MissionVerdict(Enum):
         its entries applied, flights launched into it."""
         return self in _FOLLOWED
 
+    @property
+    def handed_out(self) -> bool:
+        """Whether a mission of this verdict has its entries handed out."""
+        return self in _HANDED_OUT
+
 
 _FOLLOWED = (MissionVerdict.OWN,)
+_HANDED_OUT = (MissionVerdict.OWN, MissionVerdict.REPLAY)
+
+
+@dataclass
+class _Replay:
+    """The drain of a crashed mission's replay."""
+
+    mission: tuple[str, int]
+    #: The event log's last seq at the hello; None when it gave none.
+    through: Optional[int]
+    #: The entries handed out.
+    count: int = 0
 
 
 @dataclass(frozen=True)
@@ -223,6 +256,13 @@ class LiveRecord:
         self._checked: Optional[tuple[str, int]] = None
         #: The entries handed out while the newest pick-up's check ran.
         self.replayed = 0
+        # The save's mission the crashed-mission check of this load decided
+        # (replayed or dropped); None before.
+        self._crashed: Optional[tuple[str, int]] = None
+        # The crashed mission's replay while it drains.
+        self._replay: Optional[_Replay] = None
+        # The highest seq of the event log read (`receive`).
+        self._read_to: Optional[int] = None
         self._pending: list[LogEntry] = []
         self._told_no_marker = False
 
@@ -236,6 +276,9 @@ class LiveRecord:
         del state["_pickup_refused"]
         del state["_checked"]
         del state["replayed"]
+        del state["_crashed"]
+        del state["_replay"]
+        del state["_read_to"]
         del state["_pending"]
         del state["_told_no_marker"]
         return state
@@ -251,6 +294,9 @@ class LiveRecord:
         self._pickup_refused = False
         self._checked = None
         self.replayed = 0
+        self._crashed = None
+        self._replay = None
+        self._read_to = None
         self._pending = []
         self._told_no_marker = False
 
@@ -376,9 +422,11 @@ class LiveRecord:
         restored mission replaces them. Each becomes another mission (its
         uuid kept), so none is followed or launched into again and their
         entries are dropped; the restored mission's first snapshot is decided
-        the campaign's own by its new marker."""
+        the campaign's own by its new marker. A crashed mission replayed is
+        retired too: the restored mission was written from what it left."""
+        self._replay = None
         for pair, (verdict, uuid) in self.verdicts.items():
-            if verdict.followed:
+            if verdict.handed_out:
                 self.verdicts[pair] = (MissionVerdict.FOREIGN, uuid)
 
     def spawn_asked(self, number: int) -> None:
@@ -417,7 +465,8 @@ class LiveRecord:
 
         Once decided, the gate is off and every mission the save knows other
         than a picked-up one is `MOVED_ON`, the save's own included, so
-        their held entries are dropped; a running mission it does not know
+        their held entries are dropped, but for the crashed mission this
+        load replays (`replay_crashed`); a running mission it does not know
         is left to `decide`. The save's own picked up is `OWN` again under
         the name map's marker, the one written and never followed is left to
         `decide`; either is checked (`checking`) until `end_check`.
@@ -462,13 +511,18 @@ class LiveRecord:
             kind = PickUpKind.DIFFERENT
         self.awaiting_pickup = False
         self.moved_on_reason = None
-        for mission, (_, uuid) in self.verdicts.items():
+        for mission, (verdict, uuid) in self.verdicts.items():
+            if verdict is MissionVerdict.REPLAY and mission == self._crashed:
+                continue
             self.verdicts[mission] = (MissionVerdict.MOVED_ON, uuid)
         if kind is PickUpKind.SAME:
             if own is not None:
                 self.verdicts[pair] = own
             else:
                 self.verdicts.pop(pair, None)
+            if self._replay is not None and self._replay.mission == pair:
+                # The mission replayed runs after all: the pick-up follows it.
+                self._replay = None
             self._checked = pair
             self.replayed = 0
             log.info(
@@ -497,6 +551,67 @@ class LiveRecord:
                 self.verdicts[checked] = (MissionVerdict.MOVED_ON, known[1])
         else:
             self._note_followed()
+
+    @property
+    def replay_due(self) -> bool:
+        """The crashed-mission check of this load has not decided yet: a
+        loaded save awaits its pick-up and followed a mission at the save."""
+        return (
+            self.awaiting_pickup
+            and self._crashed is None
+            and self.saved_at.mission is not None
+        )
+
+    def replay_crashed(self, superseded: bool, through: Optional[int] = None) -> bool:
+        """The save's mission (`saved_at.mission`) ended without it: the
+        companion's hello names another mission, or its hook is not linked.
+        Not replaced by a later mission (`superseded` False), it is replayed
+        (`REPLAY`): its entries are handed out until the log, read up to
+        `through` (the hello's `lastSeq`), holds none of it any more;
+        replaced, it is `MOVED_ON` and its entries are dropped. Decided once
+        per load, only while `replay_due`; whether a replay started."""
+        mission = self.saved_at.mission
+        if not self.replay_due or mission is None:
+            return False
+        self._crashed = mission
+        known = self.verdicts.get(mission)
+        uuid = known[1] if known is not None else self.map_marker
+        if superseded:
+            self.verdicts[mission] = (MissionVerdict.MOVED_ON, uuid)
+            log.info(
+                "Pick-up: crashed mission boot %s session %d superseded, "
+                "entries dropped",
+                *mission,
+            )
+            return False
+        self.verdicts[mission] = (MissionVerdict.REPLAY, uuid)
+        self._replay = _Replay(mission, through)
+        self._end_replay_when_drained()
+        return True
+
+    @property
+    def replaying(self) -> bool:
+        """A crashed mission's replay drains: the log was not read up to the
+        hello's `lastSeq` yet, or an entry of it is held."""
+        return self._replay is not None
+
+    def _end_replay_when_drained(self) -> None:
+        """Ends the replay's drain, logging how many entries it handed out,
+        once the log was read up to its `through` and none of it is held."""
+        replay = self._replay
+        if replay is None:
+            return
+        read = [s for s in (self.cursor, self._read_to) if s is not None]
+        if replay.through is not None and (not read or max(read) < replay.through):
+            return
+        if any(e.mission == replay.mission for e in self._pending):
+            return
+        self._replay = None
+        log.info(
+            "Pick-up: crashed mission boot %s session %d: %d entries replayed",
+            *replay.mission,
+            replay.count,
+        )
 
     def end_pickup(self) -> None:
         """Continue loads the campaign's mission: no pick-up is awaited any
@@ -563,9 +678,12 @@ class LiveRecord:
         An empty batch starts the cursor at its `through` when there is none
         yet; entries at or below the cursor were dealt with already.
         """
+        if self._read_to is None or batch.through > self._read_to:
+            self._read_to = batch.through
         if not batch.entries:
             if self.cursor is None:
                 self.cursor = batch.through
+            self._end_replay_when_drained()
             return
         held = {e.seq for e in self._pending}
         for e in batch.entries:
@@ -573,10 +691,13 @@ class LiveRecord:
                 self._pending.append(e)
                 held.add(e.seq)
         self._pending.sort(key=lambda e: e.seq)
+        self._end_replay_when_drained()
 
     def ready(self, limit: Optional[int] = None) -> list[LogEntry]:
         """The held entries of the accepted mission, oldest first, at most
-        `limit` of them; none while a pick-up is awaited.
+        `limit` of them; while a pick-up is awaited, only those of the
+        crashed mission this load decided (replayed or dropped), stopping
+        at any other.
 
         Stops at the first entry of a mission not yet decided. Entries of a
         mission decided against, or of one of the campaign's earlier missions,
@@ -586,31 +707,34 @@ class LiveRecord:
         the cursor never passes an entry handed out and not applied yet.
         """
         out: list[LogEntry] = []
-        if self.awaiting_pickup:
-            return out
         taken = 0
         for e in self._pending:
             if limit is not None and len(out) >= limit:
+                break
+            if self.awaiting_pickup and e.mission != self._crashed:
                 break
             known = self.verdicts.get(e.mission)
             if known is None:
                 break
             verdict, uuid = known
-            if not verdict.followed or uuid != self.map_marker:
+            if not verdict.handed_out or uuid != self.map_marker:
                 if out:
                     break
                 self.applied(e.seq)
             else:
                 out.append(e)
+                if e.mission == self._checked:
+                    self.replayed += 1
+                if self._replay is not None and e.mission == self._replay.mission:
+                    self._replay.count += 1
             taken += 1
         del self._pending[:taken]
-        if self._checked is not None:
-            self.replayed += len(out)
         return out
 
     def applied(self, seq: int) -> None:
         """Entries up to `seq` are dealt with."""
         self.cursor = seq if self.cursor is None else max(self.cursor, seq)
+        self._end_replay_when_drained()
 
 
 def _minutes(seconds: float) -> str:
