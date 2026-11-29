@@ -227,11 +227,6 @@ class LiveRecord:
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         state.setdefault("tick", None)  # a save from before the tick
-        # A save from before the pick-up: it never picks up.
-        state.setdefault("saved_at", SavedAt(None, None, None))
-        state.setdefault("last_spawn", None)
-        state.setdefault("moved_on_reason", None)
-        state.setdefault("mission_file", None)
         self.__dict__.update(state)
         self.current = None
         self.awaiting_pickup = True

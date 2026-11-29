@@ -980,29 +980,6 @@ def test_entries_wait_for_pickup(
     assert record.cursor == 13 and not record.has_held
 
 
-def test_slice_two_save_picks_up_own_mission() -> None:
-    """A save from before the pick-up (slice 2) does not know where it stood;
-    the mission it holds followed is picked up, its time counted from 0 (no
-    tick)."""
-    record = LiveRecord()
-    marker = MARKER_PREFIX + record.new_marker()
-    record.written(LiveUnitMap())
-    a = snapshot("boot-a", 1, marker, minute=12)
-    assert record.decide(a) is MissionVerdict.OWN
-    for name in ("saved_at", "last_spawn", "moved_on_reason", "mission_file"):
-        del record.__dict__[name]
-
-    assert not record.awaiting_pickup, "a new record awaits nothing"
-
-    loaded = cast(LiveRecord, pickle.loads(pickle.dumps(record)))
-
-    assert loaded.awaiting_pickup
-    assert loaded.saved_at == SavedAt(None, None, None)
-    assert loaded.mission_file is None and loaded.moved_on_reason is None
-    assert loaded.pick_up(a, view(a, 10.0)) == PickUp(True, PickUpKind.SAME, 10.0)
-    assert loaded.decide(a) is MissionVerdict.OWN
-
-
 # The planning lock: after a dynamic save is loaded, no package or flight is
 # created or edited until a snapshot of the campaign's own mission is
 # followed; once open, it stays open for the session.
