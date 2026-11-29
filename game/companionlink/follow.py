@@ -141,17 +141,19 @@ def follow_snapshot(
     game: Game, before: dict[UUID, Movement], now: Optional[datetime]
 ) -> GameUpdateEvents:
     """The map updates after a kept snapshot: every TGO whose movement is not
-    what it was `before` (moved, moved on or back within `MOVED_M`), and the
-    control point of each that is one."""
+    what it was `before` (moved, moved on or back within `MOVED_M`), or its
+    control point instead when it is one (the map draws a carrier group as
+    its control point only)."""
     events = GameUpdateEvents()
     after = movements(game)
     for tgo_id in before.keys() | after.keys():
         if before.get(tgo_id) == after.get(tgo_id):
             continue
         tgo = game.db.tgos.get(tgo_id)
-        events.update_tgo(tgo)
         if tgo.is_control_point:
             events.update_control_point(tgo.control_point)
+        else:
+            events.update_tgo(tgo)
     for flight in follow_flights(game, after, now):
         events.update_flight(flight)
     return events

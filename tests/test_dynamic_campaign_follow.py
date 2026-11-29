@@ -106,7 +106,11 @@ def test_moved_groups_and_the_carrier_are_drawn_where_they_sailed(
 
     events = follow_snapshot(own, before, None)
 
-    assert ships in events.updated_tgos and lha in events.updated_control_points
+    assert (
+        ships in events.updated_tgos
+        and lha in events.updated_control_points
+        and lha.find_main_tgo() not in events.updated_tgos
+    )
     moves = movements(own)
     drawn: Any = TgoJs.for_tgo(ships, marker_movement(ships, moves)).position
     at = Point(

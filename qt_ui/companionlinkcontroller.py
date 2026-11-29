@@ -531,7 +531,11 @@ class CompanionLinkController(QObject):
         update_statuses(game, snapshot)
         LiveStateContext.set(snapshot)
         LiveStateContext.clock().update(snapshot, time.monotonic())
-        events = follow_snapshot(game, before, LiveStateContext.clock().now())
+        try:
+            events = follow_snapshot(game, before, LiveStateContext.clock().now())
+        except Exception:
+            log.exception("Follow: the snapshot was not followed")
+            events = GameUpdateEvents()
         self._check_mission_start(snapshot)
         log.info(
             "Companion snapshot: minute %d, %d units, %d statics, %d bytes",
