@@ -64,13 +64,18 @@ is followed. A mission not picked up, or held, shows the save of it the save
 index names, when newer than the one open (`matching`).
 
 The companion's hello comes before the first snapshot of each connection.
-While a loaded save awaits its pick-up and the hello names another mission
-than the save's, or the hook is not linked, the save's mission ended without
-it: its entries since the save are replayed (`game.live.replay_crashed`),
-unless the save index says a later mission replaced it
-(`saveindex.superseded`), and `entries_released` lets `LiveLosses` hand out,
-or drop, any it already holds. The replay outlives the pick-up's decision at the
-first snapshot.
+While a loaded save's crashed-mission check is open (`game.live.replay_due`)
+and the hello names another mission than the save's, the save's mission
+ended without it: its entries since the save are replayed
+(`game.live.replay_crashed`), unless the save index says a later mission
+replaced it (`saveindex.superseded`), and `entries_released` lets
+`LiveLosses` hand out, or drop, any it already holds. A hello that names the
+save's mission (its hook linked or not: a companion restarted names it before
+its hook link is up) or none defers the replay, as the mission may still run:
+it starts when the pick-up finds another mission running (or the save's file
+loaded again), or when Continue asks (`start_replay`); a pick-up of the
+save's mission replays its entries itself. The replay outlives the pick-up's
+decision at the first snapshot.
 """
 
 from __future__ import annotations
@@ -214,6 +219,8 @@ class CompanionLinkController(QObject):
         #: The window's live losses, which delete the flights overdue at a
         #: pick-up; `LiveLosses` sets it.
         self.losses: Optional[LiveLosses] = None
+        # The newest hello of the running link.
+        self._hello: Optional[Hello] = None
         # The mission file a load waits for, and the one that did not load.
         self._loading: Optional[str] = None
         self._load_failed: Optional[str] = None
@@ -303,6 +310,7 @@ class CompanionLinkController(QObject):
         self._snapshot = None
         self._status = LinkStatus.WAITING
         self._pickup = False
+        self._hello = None
         self._start_logged.clear()
         self._stale_timer.stop()
         self._forget_following()
@@ -414,23 +422,35 @@ class CompanionLinkController(QObject):
     @Slot(object, object)
     def _on_link_hello(self, link: CompanionLink, hello: Hello) -> None:
         """Replays the save's mission, or drops its entries when a later
-        mission replaced it, when the hello says it ended: another mission
-        is the companion's, or its hook is not linked. Only while a loaded
-        save awaits its pick-up, once per load."""
+        mission replaced it, when the hello names another mission. One that
+        names the save's mission or none defers it: it may still run."""
         if link is not self._link or self._game is None:
             return
-        game = self._game
+        self._hello = hello
+        mission = self._game.live.saved_at.mission
+        if hello.boot and (hello.boot, hello.session) != mission:
+            self._replay_crashed(self._game)
+
+    def start_replay(self) -> None:
+        """Continue writes: the crashed-mission check still open starts the
+        replay of the save's mission, once the companion has answered since
+        the link started (its event log can be read)."""
+        if self._game is not None and self._hello is not None:
+            self._replay_crashed(self._game)
+
+    def _replay_crashed(self, game: Game) -> None:
+        """Replays the save's mission, or drops its entries when the save
+        index says a later mission replaced it; only while the game's
+        crashed-mission check is open. The log is read up to the newest
+        hello's `lastSeq`."""
         live = game.live
         if not live.replay_due:
-            return
-        if hello.linked and (hello.boot, hello.session) == live.saved_at.mission:
             return
         folder = persistency.save_dir()
         path = game.savepath or None
         wall = saveindex.saved_wall(folder, path) if path else None
-        live.replay_crashed(
-            saveindex.superseded(folder, live, wall), through=hello.last_seq
-        )
+        through = self._hello.last_seq if self._hello is not None else None
+        live.replay_crashed(saveindex.superseded(folder, live, wall), through=through)
         # Entries already held are replayed or dropped now.
         self.entries_released.emit()
 
@@ -588,6 +608,9 @@ class CompanionLinkController(QObject):
             )
             self._settle(game, self._check)
         else:
+            # The save's mission is not running: replayed, before any entry of
+            # it is dropped.
+            self._replay_crashed(game)
             self._hold_matching(game, snapshot)
         return True
 

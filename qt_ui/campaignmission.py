@@ -7,16 +7,17 @@ slice 2's restore (`write_restore`), or, without a tick (the campaign's
 mission never ran), from the game as it stands, as Begin writes it but without
 the turn pass. Each asks first: a dialog says the running mission ends, and
 Continue's, while a mission runs that is not followed (another one, a
-mismatch, the campaign's loaded again), that everything in it since the save
-is lost.
+mismatch, the campaign's loaded again, one picked up and still checked),
+that everything in it since the save is lost.
 
 Continue writes from everything known: once the user agreed, it takes in what
-the window has queued (a hello, entries; not the user's input) and waits while a crashed mission's
-replay drains (`game.live.replaying`), processing events, at most
-`REPLAY_WAIT_S`; then it writes anyway, with a warning. When the replay was
-never decided (the companion has not answered since the load), the entries of
-the save's mission since the save cannot be read: Continue writes without
-them, with a warning.
+the window has queued (a hello, entries; not the user's input), starts the
+crashed mission's replay when it was deferred (`start_replay`: nothing showed
+whether the save's mission still runs) and waits while it drains
+(`game.live.replaying`), processing events, at most `REPLAY_WAIT_S`; then it
+writes anyway, with a warning. When the companion has not answered since the
+link started, the entries of the save's mission since the save cannot be
+read: Continue writes without them, with a warning.
 
 Every mission is written under its own dated name in DCS's `Missions/`
 (`persistency.dynamic_mission_path`), through a `.tmp` and a rename, under a
@@ -225,8 +226,10 @@ class CampaignMission(QObject):
             if tick is None
             else f"as it stood at {restore_start(tick):%Y-%m-%d %H:%M}"
         )
-        verdict = game.live.current_verdict
-        lost = f" {_LOST}" if verdict is not None and not verdict.followed else ""
+        live = game.live
+        verdict = live.current_verdict
+        running_lost = verdict is not None and (not verdict.followed or live.checking)
+        lost = f" {_LOST}" if running_lost else ""
         return self._ask(
             "Continue the campaign?",
             f"Retribution writes the campaign's mission {when} and DCS Companion "
@@ -234,13 +237,15 @@ class CampaignMission(QObject):
         )
 
     def _wait_for_replay(self, game: Game) -> None:
-        """Takes in what the window has queued, then waits while a crashed
-        mission's replay drains, processing events, at most `REPLAY_WAIT_S`;
-        warns when it did not end, or was never decided."""
+        """Takes in what the window has queued and starts a deferred replay of
+        the crashed mission, then waits while it drains, processing events,
+        at most `REPLAY_WAIT_S`; warns when it did not end, or could not
+        start."""
         live = game.live
         # Not the user's input: a second click must not start Continue again.
         flags = QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
         QCoreApplication.processEvents(flags)
+        self.companion_link.start_replay()
         deadline = time.monotonic() + REPLAY_WAIT_S
         while live.replaying:
             if time.monotonic() >= deadline:
@@ -256,7 +261,7 @@ class CampaignMission(QObject):
         if live.replay_due and mission is not None:
             log.warning(
                 "Continue: the entries of boot %s session %d since the save are "
-                "not applied; the pick-up has not run",
+                "not applied; the companion has not answered",
                 *mission,
             )
 

@@ -840,3 +840,77 @@ def test_continue_question_warns_running_mission_lost(
     [(method, title, text)] = boxes.shown
     assert (method, title) == ("question", "Continue the campaign?")
     assert text.endswith(f" {LOST}")
+
+
+def test_not_linked_hello_then_same_mission_picked_up(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The companion restarted: its hello names the save's mission before its
+    hook link is up, and the mission still runs. Nothing is replayed before
+    the pick-up: the flight launched after the save is adopted and its
+    landing applied, and the mission is followed, not held."""
+    loaded = followed_save.game
+    planned = followed_save.planned
+    name = generated_name(loaded, planned, 7)
+    units = (f"{name}-1", f"{name}-2")
+    commands.spawns = [
+        SpawnInfo(4, "LIVE 1", 2, "spawned", None, ()),
+        SpawnInfo(5, name, 2, "spawned", TAKEN - timedelta(minutes=1), units),
+    ]
+    commands.spawns_mission = ("b1", 1, 1180.0)
+    fake = serve([running(followed_save, 3, 1180.0, groups=("LIVE 1",))])
+    fake.linked = False
+    with fake.lock:
+        fake.entries.append(plane(1, "land", units[0]) | {"modelTime": 1100.0})
+        fake.entries.append(plane(2, "land", units[1]) | {"modelTime": 1150.0})
+        fake.entries.append(later(3, 1200.0))
+
+    w = opened(fake, loaded)
+    w.wait_for(lambda: following(loaded))
+
+    assert loaded.live.moved_on_reason is None
+    assert planned not in ato_flights(loaded), "adopted, landed and gone"
+    assert followed_save.launched in ato_flights(loaded)
+    assert loaded.live.cursor == 3
+    assert pickup_lines(caplog)[-1] == (
+        "Pick-up: picked up boot b1 session 1, 180 s after the save, "
+        "3 entries replayed, 1 spawns adopted, 0 overdue deleted"
+    )
+    assert not any("crashed mission" in line for line in pickup_lines(caplog))
+
+
+def test_not_linked_hello_replayed_at_continue(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    mission_of: Callable[[Window], CampaignMission],
+    followed_save: FollowedSave,
+    boxes: Boxes,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The hello names the save's mission, its hook not linked, and no
+    snapshot ever comes: the replay waits, then Continue runs it before it
+    writes."""
+    loaded = followed_save.game
+    sam = sam_unit(loaded)
+    fake = serve([])
+    fake.linked = False
+    crash(fake, sam)
+
+    w = opened(fake, loaded)
+    mission = mission_of(w)
+    w.wait_for(lambda: loaded.live.has_held)
+    w.pump()
+    assert sam not in loaded.live.dead and loaded.live.cursor == 0
+
+    names = continued(w, mission, boxes)
+
+    assert sam in loaded.live.dead
+    assert sam not in names
+    assert followed_save.launched not in ato_flights(loaded)
+    assert "Pick-up: crashed mission boot b1 session 1: 3 entries replayed" in (
+        pickup_lines(caplog)
+    )

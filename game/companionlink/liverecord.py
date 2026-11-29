@@ -60,17 +60,20 @@ planning locked) until `end_check`, which follows it or, on a mismatch,
 makes it `MOVED_ON` too. `checking` is not saved, nor how many entries were
 handed out while it ran (`replayed`).
 
-The save's own mission ended without it (`replay_crashed`, at the
-companion's hello while the pick-up is awaited, when the hello names another
-mission or the hook is not linked): unless a later mission of the campaign
-replaced it (the save index's `superseded`), it gets the replay-only verdict
-`REPLAY`, whose entries are handed out as a followed mission's, even while
-the pick-up is awaited, but whose snapshots are not kept and into which
+A loaded save that followed a mission at the save has its crashed-mission
+check open (`replay_due`) until it decides. The save's own mission ended
+without it (`replay_crashed`: the companion's hello or the pick-up shows
+another mission, or Continue is clicked first): unless a later mission of the
+campaign replaced it (the save index's `superseded`), it gets the replay-only
+verdict `REPLAY`, whose entries are handed out as a followed mission's, even
+while the pick-up is awaited, but whose snapshots are not kept and into which
 nothing is launched; `pick_up` leaves it as it is, `retire` makes it
 `FOREIGN`. Replaced, it is `MOVED_ON` and its entries are dropped, even
-while the pick-up is awaited. The replay's drain ends once the log was read
-up to the hello's `lastSeq` and no entry of it is held (`replaying` until
-then). None of this is saved.
+while the pick-up is awaited. A pick-up of the running mission (`SAME`)
+closes the check: the pick-up replays the save's mission itself. The
+replay's drain ends once the log was read up to the companion's `lastSeq`
+(unknown: once a batch was read after the replay began) and no entry of it
+is held (`replaying` until then). None of this is saved.
 """
 
 from __future__ import annotations
@@ -142,6 +145,8 @@ class _Replay:
     through: Optional[int]
     #: The entries handed out.
     count: int = 0
+    #: A batch of the log was read since the replay began.
+    read: bool = False
 
 
 @dataclass(frozen=True)
@@ -256,6 +261,9 @@ class LiveRecord:
         self._checked: Optional[tuple[str, int]] = None
         #: The entries handed out while the newest pick-up's check ran.
         self.replayed = 0
+        # The crashed-mission check is open: a loaded save that followed a
+        # mission at the save, not decided, replayed or picked up yet.
+        self._crash_open = False
         # The save's mission the crashed-mission check of this load decided
         # (replayed or dropped); None before.
         self._crashed: Optional[tuple[str, int]] = None
@@ -276,6 +284,7 @@ class LiveRecord:
         del state["_pickup_refused"]
         del state["_checked"]
         del state["replayed"]
+        del state["_crash_open"]
         del state["_crashed"]
         del state["_replay"]
         del state["_read_to"]
@@ -294,6 +303,7 @@ class LiveRecord:
         self._pickup_refused = False
         self._checked = None
         self.replayed = 0
+        self._crash_open = self.saved_at.mission is not None
         self._crashed = None
         self._replay = None
         self._read_to = None
@@ -423,7 +433,9 @@ class LiveRecord:
         uuid kept), so none is followed or launched into again and their
         entries are dropped; the restored mission's first snapshot is decided
         the campaign's own by its new marker. A crashed mission replayed is
-        retired too: the restored mission was written from what it left."""
+        retired too, and the crashed-mission check closes: the restored
+        mission was written from what it left."""
+        self._crash_open = False
         self._replay = None
         for pair, (verdict, uuid) in self.verdicts.items():
             if verdict.handed_out:
@@ -520,8 +532,11 @@ class LiveRecord:
                 self.verdicts[pair] = own
             else:
                 self.verdicts.pop(pair, None)
+            # The pick-up replays the save's mission itself.
+            self._crash_open = False
             if self._replay is not None and self._replay.mission == pair:
                 # The mission replayed runs after all: the pick-up follows it.
+                self._log_replayed(self._replay)
                 self._replay = None
             self._checked = pair
             self.replayed = 0
@@ -554,25 +569,24 @@ class LiveRecord:
 
     @property
     def replay_due(self) -> bool:
-        """The crashed-mission check of this load has not decided yet: a
-        loaded save awaits its pick-up and followed a mission at the save."""
-        return (
-            self.awaiting_pickup
-            and self._crashed is None
-            and self.saved_at.mission is not None
-        )
+        """The crashed-mission check of this load is open: a loaded save that
+        followed a mission at the save, its check not decided, the running
+        mission not picked up, no mission written since."""
+        return self._crash_open and self.saved_at.mission is not None
 
     def replay_crashed(self, superseded: bool, through: Optional[int] = None) -> bool:
         """The save's mission (`saved_at.mission`) ended without it: the
-        companion's hello names another mission, or its hook is not linked.
-        Not replaced by a later mission (`superseded` False), it is replayed
-        (`REPLAY`): its entries are handed out until the log, read up to
-        `through` (the hello's `lastSeq`), holds none of it any more;
+        companion's hello or the pick-up shows another mission, or Continue
+        writes before anything showed it running. Not replaced by a later
+        mission (`superseded` False), it is replayed (`REPLAY`): its entries
+        are handed out until the log, read up to `through` (the companion's
+        `lastSeq`; unknown: a batch read), holds none of it any more;
         replaced, it is `MOVED_ON` and its entries are dropped. Decided once
         per load, only while `replay_due`; whether a replay started."""
         mission = self.saved_at.mission
         if not self.replay_due or mission is None:
             return False
+        self._crash_open = False
         self._crashed = mission
         known = self.verdicts.get(mission)
         uuid = known[1] if known is not None else self.map_marker
@@ -592,21 +606,31 @@ class LiveRecord:
     @property
     def replaying(self) -> bool:
         """A crashed mission's replay drains: the log was not read up to the
-        hello's `lastSeq` yet, or an entry of it is held."""
+        companion's `lastSeq` yet (unknown: no batch read since it began), or
+        an entry of it is held."""
         return self._replay is not None
 
     def _end_replay_when_drained(self) -> None:
         """Ends the replay's drain, logging how many entries it handed out,
-        once the log was read up to its `through` and none of it is held."""
+        once the log was read up to its `through` (unknown: once a batch was
+        read since it began) and none of it is held."""
         replay = self._replay
         if replay is None:
             return
-        read = [s for s in (self.cursor, self._read_to) if s is not None]
-        if replay.through is not None and (not read or max(read) < replay.through):
-            return
+        if replay.through is None:
+            if not replay.read:
+                return
+        else:
+            read = [s for s in (self.cursor, self._read_to) if s is not None]
+            if not read or max(read) < replay.through:
+                return
         if any(e.mission == replay.mission for e in self._pending):
             return
         self._replay = None
+        self._log_replayed(replay)
+
+    @staticmethod
+    def _log_replayed(replay: _Replay) -> None:
         log.info(
             "Pick-up: crashed mission boot %s session %d: %d entries replayed",
             *replay.mission,
@@ -616,7 +640,8 @@ class LiveRecord:
     def end_pickup(self) -> None:
         """Continue loads the campaign's mission: no pick-up is awaited any
         more, and the next save records where it stands again. Decides
-        nothing."""
+        nothing; the crashed-mission check closes."""
+        self._crash_open = False
         self.awaiting_pickup = False
         self._checked = None
         self._pickup_refused = False
@@ -680,6 +705,8 @@ class LiveRecord:
         """
         if self._read_to is None or batch.through > self._read_to:
             self._read_to = batch.through
+        if self._replay is not None:
+            self._replay.read = True
         if not batch.entries:
             if self.cursor is None:
                 self.cursor = batch.through

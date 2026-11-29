@@ -17,7 +17,7 @@ import re
 import threading
 import time
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, cast
 
@@ -29,6 +29,7 @@ from PySide6.QtCore import QEvent, QSettings  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
 from game import persistency  # noqa: E402
+from game.companionlink import saveindex  # noqa: E402
 from game.ato.flight import Flight  # noqa: E402
 from game.companionlink.commands import (  # noqa: E402
     CompanionCommands,
@@ -39,6 +40,7 @@ from game.companionlink.damage import DamageEntry, send_damage  # noqa: E402
 from game.companionlink.eventlog import EventBatch  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
 from game.companionlink.liverecord import (  # noqa: E402
+    LiveRecord,
     MARKER_PREFIX,
     MissionVerdict,
     SavedAt,
@@ -1265,15 +1267,25 @@ def test_pickup_other_mission_applies_nothing(
     commands: FakeCommands,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The save is opened while another mission runs: the save's own
-    mission's entries since the save are dropped, nothing is launched."""
+    """The save is opened while another mission runs, after a later mission
+    of the campaign replaced the save's (the 2026-11-28 case): the save's
+    own mission's entries since the save are dropped, nothing is launched."""
     monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
     use_commands(monkeypatch, commands)
     commands.spawns = []
     commands.spawns_mission = ("b2", 1, 180.0)
     loaded = followed_save.game
+    later = LiveRecord()
+    later.campaign, later.marker = loaded.live.campaign, "a-later-mission"
+    saveindex.record_mission(
+        persistency.save_dir(),
+        later,
+        "later.miz",
+        datetime.now(timezone.utc) + timedelta(minutes=5),
+    )
     other = state(loaded, 3, boot="b2", own=False, start=followed_save.start)
     fake = serve([event("state", other)])
+    fake.boot = "b2"
     with fake.lock:
         fake.entries.append(plane(1, "dead", "LIVE 1-1"))
 
