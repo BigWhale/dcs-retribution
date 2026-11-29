@@ -5,7 +5,16 @@ from datetime import datetime
 from functools import partial
 from typing import Callable, Optional
 
-from PySide6.QtCore import QDate, QDateTime, QItemSelection, QTime, QTimer, Qt, Signal
+from PySide6.QtCore import (
+    QDate,
+    QDateTime,
+    QItemSelection,
+    QTime,
+    QTimer,
+    Qt,
+    Signal,
+    SignalInstance,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QDateTimeEdit,
@@ -204,17 +213,28 @@ class QPackageDialog(QDialog):
             self.asap_timer.start()
 
         # A dynamic campaign's flight in flight or on its way there can be
-        # neither deleted nor edited here, nor its package deleted.
+        # neither deleted nor edited here, nor its package deleted. A flight
+        # on its way locks the package's times.
+        self.launcher_slots: list[tuple[SignalInstance, Callable[..., None]]] = []
         launcher = FlightLauncher.current()
         if launcher is not None:
-            launcher.launch_started.connect(self.update_delete_buttons)
-            launcher.launched.connect(self.update_delete_buttons)
-            launcher.launch_failed.connect(self.update_delete_buttons)
+            slots: list[Callable[..., None]] = [self.update_delete_buttons]
             if self.dynamic:
-                # A flight on its way locks the package's times.
-                launcher.launch_started.connect(self.on_launch_changed)
-                launcher.launched.connect(self.on_launch_changed)
-                launcher.launch_failed.connect(self.on_launch_changed)
+                slots.append(self.on_launch_changed)
+            for signal in (
+                launcher.launch_started,
+                launcher.launched,
+                launcher.launch_failed,
+            ):
+                for slot in slots:
+                    signal.connect(slot)
+                    self.launcher_slots.append((signal, slot))
+            # A finished dialog is never shown again, but lives on (a new
+            # package dialog with its window): its list may hold a flight its
+            # package no longer has (the new package dialog's model is its
+            # own, told nothing of the ATO's changes).
+            # (PySide6 6.4's stub lacks the signal.)
+            self.finished.connect(self.unfollow_launcher)  # type: ignore[attr-defined]
 
     @property
     def game(self) -> Game:
@@ -322,6 +342,12 @@ class QPackageDialog(QDialog):
         package = self.package_model.package
         if package.auto_asap and package.all_flights_waiting_for_start():
             self.package_model.update_tot()
+
+    def unfollow_launcher(self, *_args: object) -> None:
+        """The dialog finished: the launcher's signals no longer reach it."""
+        for signal, slot in self.launcher_slots:
+            signal.disconnect(slot)
+        self.launcher_slots = []
 
     def on_launch_changed(self, flight: Flight, *_args: object) -> None:
         """A launch of this package's flight began or ended: its times locked
