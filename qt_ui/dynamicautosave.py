@@ -14,7 +14,11 @@ followed: after each launch (`autosave_now`; skipped while another flight is
 launching, the timer then trying `RETRY_S` later) and when the main window
 closes (`autosave_on_quit`; a launch on its way is waited for up to
 `QUIT_WAIT_S`, then the autosave is written anyway). So an accidental close
-finds an autosave the running mission has not moved past.
+finds an autosave the running mission has not moved past. The quit autosave
+is skipped when this load has followed no mission of the campaign
+(`game.live.followed_since_load`: its own mission never followed, no Begin or
+Continue): a save opened while nothing of the campaign runs, then closed,
+does not overwrite the autosave.
 """
 
 from __future__ import annotations
@@ -109,12 +113,19 @@ class DynamicAutosave(QObject):
 
     def autosave_on_quit(self, wait_s: Optional[float] = None) -> bool:
         """Autosaves a dynamic campaign that has begun as the window closes,
-        whatever mission is followed. A flight launching is waited for up to
-        `wait_s` (default `QUIT_WAIT_S`), the Qt events processed meanwhile
-        (but the user's input), then the autosave is written anyway. Whether
-        it was written."""
+        whatever mission is followed, once this load has followed one of the
+        campaign (`followed_since_load`; skipped and logged otherwise). A
+        flight launching is waited for up to `wait_s` (default
+        `QUIT_WAIT_S`), the Qt events processed meanwhile (but the user's
+        input), then the autosave is written anyway. Whether it was written."""
         game = self._begun()
         if game is None:
+            return False
+        if not game.live.followed_since_load:
+            log.info(
+                "Autosave: skipped on quit, this load followed no mission of "
+                "the campaign"
+            )
             return False
         limit = QUIT_WAIT_S if wait_s is None else wait_s
         end = time.monotonic() + limit

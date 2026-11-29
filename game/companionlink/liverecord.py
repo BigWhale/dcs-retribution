@@ -32,6 +32,13 @@ and whenever a new mission is about to be written (Begin, Continue), opened
 by the first snapshot of the campaign's own mission decided since. Once
 open it stays open for the session: a lost link does not close it. Not saved.
 
+Whether this load has followed the campaign's own mission or written a new
+one (`followed_since_load`): set when the campaign's own mission is followed
+(not while a picked-up mission is checked) or a new marker is made (Begin,
+Continue). The quit autosave is skipped without it, so a save opened while
+nothing of the campaign runs does not overwrite the autosave. Not saved: a
+loaded game starts without it.
+
 A restore keeps the ground units and statics of the restored mission to be
 damaged again (`damage`); the first snapshot of the campaign's own mission
 followed takes it (`take_damage`), so it is sent once. A new marker clears
@@ -203,6 +210,9 @@ class LiveRecord:
         #: The campaign's own mission has been followed since the load or
         #: since the newest mission was written: planning is open.
         self.planning_open = True
+        #: The campaign's own mission has been followed, or a new mission
+        #: written, since the load.
+        self.followed_since_load = False
         #: The restored mission's ground units and statics to be damaged
         #: again, sent once it is followed (`take_damage`).
         self.damage: list[DamageEntry] = []
@@ -218,6 +228,7 @@ class LiveRecord:
         del state["current"]
         del state["awaiting_pickup"]
         del state["planning_open"]
+        del state["followed_since_load"]
         del state["damage"]
         del state["_pickup_refused"]
         del state["_checked"]
@@ -231,6 +242,7 @@ class LiveRecord:
         self.current = None
         self.awaiting_pickup = True
         self.planning_open = False
+        self.followed_since_load = False
         self.damage = []
         self._pickup_refused = False
         self._checked = None
@@ -239,12 +251,14 @@ class LiveRecord:
 
     def new_marker(self) -> str:
         """A fresh uuid for the mission about to be written; planning closes
-        until that mission is followed, no damage waits for it, and no
-        picked-up mission is checked any more."""
+        until that mission is followed, no damage waits for it, no picked-up
+        mission is checked any more, and this load counts as having followed
+        the campaign (`followed_since_load`)."""
         self.marker = str(uuidlib.uuid4())
         self.written_map = None
         self._checked = None
         self.planning_open = False
+        self.followed_since_load = True
         self.damage = []
         return self.marker
 
@@ -262,9 +276,15 @@ class LiveRecord:
         one; a mission is decided once, by its first snapshot. Planning opens
         when the campaign's own mission is followed."""
         verdict = self._decide(snapshot)
+        self._note_followed()
+        return verdict
+
+    def _note_followed(self) -> None:
+        """Planning opens, and this load has followed the campaign, when its
+        own mission is followed."""
         if self.following_own_mission:
             self.planning_open = True
-        return verdict
+            self.followed_since_load = True
 
     def _decide(self, snapshot: LiveSnapshot) -> MissionVerdict:
         pair = (snapshot.boot, snapshot.session)
@@ -469,8 +489,8 @@ class LiveRecord:
             known = self.verdicts.get(checked) if checked is not None else None
             if checked is not None and known is not None:
                 self.verdicts[checked] = (MissionVerdict.MOVED_ON, known[1])
-        elif self.following_own_mission:
-            self.planning_open = True
+        else:
+            self._note_followed()
 
     def end_pickup(self) -> None:
         """Continue loads the campaign's mission: no pick-up is awaited any

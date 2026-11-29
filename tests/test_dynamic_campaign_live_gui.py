@@ -1451,6 +1451,81 @@ def test_ato_buttons_open_with_first_snapshot(
     assert packages.edit_button.isEnabled() and packages.clone_button.isEnabled()
 
 
+#: The line of a quit autosave skipped after a load that followed nothing.
+QUIT_SKIPPED = (
+    "Autosave: skipped on quit, this load followed no mission of the campaign"
+)
+
+
+def test_quit_autosave_skipped_when_nothing_followed(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    boxes: Boxes,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A save opened while another mission runs, then closed: the dynamic
+    autosave is left as it was."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
+    use_commands(monkeypatch, commands)
+    commands.spawns = []
+    commands.spawns_mission = ("b2", 1, 180.0)
+    loaded = followed_save.game
+    other = state(loaded, 3, boot="b2", own=False, start=followed_save.start)
+    path = persistency.dynamic_autosave_path()
+    path.write_bytes(b"the autosave the status named")
+    win = main_window(serve([event("state", other)]), loaded)
+    pumped_until(
+        app,
+        lambda: not loaded.live.awaiting_pickup
+        and win.companion_link.status_text() == FOLLOWED_NOT,
+    )
+
+    boxes.answer = QMessageBox.StandardButton.No
+    win.close()
+
+    assert [b[1] for b in boxes.shown] == ["Quit Retribution?"]
+    assert path.read_bytes() == b"the autosave the status named"
+    assert autosave_lines(caplog) == []
+    assert QUIT_SKIPPED in [r.getMessage() for r in caplog.records]
+
+
+def test_quit_autosave_after_following(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    boxes: Boxes,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A save whose mission is picked up, then closed: the dynamic autosave
+    is written."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
+    use_commands(monkeypatch, commands)
+    commands.spawns = [SpawnInfo(4, "LIVE 1", 2, "spawned", None, ())]
+    commands.spawns_mission = ("b1", 1, 1180.0)
+    loaded = followed_save.game
+    path = persistency.dynamic_autosave_path()
+    path.write_bytes(b"the autosave the status named")
+    win = main_window(serve([followed_save.running(3, 1180.0)]), loaded)
+    pumped_until(app, lambda: following(loaded))
+
+    boxes.answer = QMessageBox.StandardButton.No
+    win.close()
+
+    saved = persistency.load_game(str(path))
+    assert saved is not None and saved.live.marker == loaded.live.marker
+    assert len(autosave_lines(caplog)) == 1
+    assert QUIT_SKIPPED not in [r.getMessage() for r in caplog.records]
+
+
 def damage_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [
         r.getMessage()
