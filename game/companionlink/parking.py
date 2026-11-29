@@ -7,9 +7,11 @@ the type. The snapshot's `x`/`y` are map metres in pydcs's frame (`x` north,
 `y` east, DCS's `z`), so they are compared with `ParkingSlot.position` as they
 are.
 
-The snapshot can be a minute old, so the launcher keeps one `ParkingClaims` per
+The snapshot can be a minute old, and its records older still (the companion
+reads the mission in slices), so the launcher keeps one `ParkingClaims` per
 mission: a launch's slots and despawned groups are not used again while the
-launch is on its way, nor until a snapshot newer than its end shows the field.
+launch is on its way, nor until a snapshot read wholly after its end
+(`read_since`) shows the field.
 
 Only a dynamic campaign's launcher calls these.
 """
@@ -54,9 +56,10 @@ class ParkingClaims:
     """The spots and spares of the launches into one mission.
 
     A claim holds while its launch is on its way (however late the spawn is
-    confirmed), then for every snapshot taken before the model time it is
-    released with (at or after the snapshot's): such a snapshot cannot show the
-    launched flight on its slots nor the spares gone yet.
+    confirmed), then for every snapshot whose oldest read (`read_since`) is at
+    or before the model time it is released with: some record of such a
+    snapshot may be from before the release, so it cannot be trusted to show
+    the launched flight on its slots nor the spares gone yet.
     """
 
     def __init__(self) -> None:
@@ -76,13 +79,14 @@ class ParkingClaims:
 
     def release(self, holder: Hashable, model_time: float) -> None:
         """`holder`'s launch ended (spawned or failed): its claims hold on for
-        the snapshots taken up to `model_time`."""
+        the snapshots with records read up to `model_time`."""
         for c in self._claims:
             if c.holder == holder and c.model_time is None:
                 c.model_time = model_time
 
     def claimed_slots(self, airport_id: int, snapshot: LiveSnapshot) -> set[int]:
-        """The crossroad_idx of slots claimed at or after the snapshot."""
+        """The crossroad_idx of slots claimed at or after the snapshot's
+        oldest read."""
         out: set[int] = set()
         for c in self._held(snapshot):
             if c.airport_id == airport_id:
@@ -90,7 +94,7 @@ class ParkingClaims:
         return out
 
     def spent(self, snapshot: LiveSnapshot) -> set[str]:
-        """The groups despawned at or after the snapshot."""
+        """The groups despawned at or after the snapshot's oldest read."""
         out: set[str] = set()
         for c in self._held(snapshot):
             out |= c.despawn
@@ -100,7 +104,7 @@ class ParkingClaims:
         return (
             c
             for c in self._claims
-            if c.model_time is None or c.model_time >= snapshot.model_time
+            if c.model_time is None or c.model_time >= snapshot.read_since
         )
 
 

@@ -68,7 +68,13 @@ def static(name: str, slot: ParkingSlot) -> LiveUnit:
     )
 
 
-def snapshot(units: list[LiveUnit], model_time: float = 180.0) -> LiveSnapshot:
+def snapshot(
+    units: list[LiveUnit],
+    model_time: float = 180.0,
+    read_since: Optional[float] = None,
+) -> LiveSnapshot:
+    """A snapshot of the units; read in one go at `model_time` unless
+    `read_since` says its records go back further."""
     return LiveSnapshot(
         minute=3,
         boot="boot-1",
@@ -76,6 +82,7 @@ def snapshot(units: list[LiveUnit], model_time: float = 180.0) -> LiveSnapshot:
         model_time=model_time,
         units=tuple(units),
         size=0,
+        read_since=model_time if read_since is None else read_since,
     )
 
 
@@ -199,6 +206,43 @@ def test_claimed_spots_and_spent_spares_skipped(airport: Airport) -> None:
         airport, F_16C_50, 3, BLUE, snapshot(units, model_time=561.0), (), claims
     )
     assert later == first
+
+
+def test_claim_holds_until_read_since_passes_the_release(airport: Airport) -> None:
+    slots = free(airport)
+    spare = slots[10]
+    units = [unit("Spare A", spare)]
+    claims = ParkingClaims()
+    first = plan_parking(airport, F_16C_50, 1, BLUE, snapshot(units), (), claims)
+    assert first == ParkingPlan(
+        airport_id=airport.id, slots=[spare], despawn=["Spare A"]
+    )
+    claims.claim(first, "Uzi 1")
+    claims.release("Uzi 1", 2380.0)
+
+    # Newer by its model time, but some records were read before the release:
+    # the spare on its slot may be one of them.
+    mixed = plan_parking(
+        airport,
+        F_16C_50,
+        1,
+        BLUE,
+        snapshot(units, model_time=2400.0, read_since=2341.0),
+        (),
+        claims,
+    )
+    assert mixed == ParkingPlan(airport_id=airport.id, slots=[slots[0]], despawn=[])
+
+    fresh = plan_parking(
+        airport,
+        F_16C_50,
+        1,
+        BLUE,
+        snapshot(units, model_time=2400.0, read_since=2385.0),
+        (),
+        claims,
+    )
+    assert fresh == first
 
 
 def test_not_enough_spots_is_none(airport: Airport) -> None:

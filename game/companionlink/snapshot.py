@@ -1,11 +1,15 @@
 """A minute snapshot of the running mission, as DCS Companion streams it.
 
 The companion serves each snapshot as one JSON envelope: `minute`, `boot`,
-`session`, `modelTime`, `takenAt` and the hook's `campaign_state` answer in
-`state` (`meta`, `groups`, `statics`, `airbases`). Only what the map needs is
-kept: every unit of every group and every static that still exists, with its
-position, motion, side and life; the mission's absolute time (`meta.date` plus
-`meta.absTime`); when the companion took it (`takenAt`); and the ids and names
+`session`, `modelTime`, `readSince`, `takenAt` and the mission's state in
+`state` (`meta`, `groups`, `statics`, `airbases`). The state is not one moment:
+the companion reads the mission in slices, so a record can be up to about a
+minute older than `modelTime`. `readSince` is the model time every group,
+static and airbase was read at or after (`modelTime` on a snapshot read in one
+go). Only what the map needs is kept: every unit of every group and every
+static that still exists, with its position, motion, side and life; the
+mission's absolute time (`meta.date` plus `meta.absTime`); when the companion
+took it (`takenAt`) and its oldest read (`readSince`); and the ids and names
 the mission already uses, so a spawn can pick new ones.
 """
 
@@ -70,9 +74,17 @@ class LiveSnapshot:
     #: When the companion took it (`takenAt`, UTC); None when the envelope
     #: lacks it or it is not a time.
     taken_at: Optional[datetime] = None
+    #: Every group, static and airbase in it was read at or after this model
+    #: time (`readSince`); `model_time` when the envelope lacks it, or when
+    #: not given (a snapshot read in one go).
+    read_since: float = math.nan
     #: The envelope's bytes, zlib-compressed by the link on its thread; empty
     #: when the snapshot was not read by the link.
     packed: bytes = field(default=b"", repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if math.isnan(self.read_since):
+            object.__setattr__(self, "read_since", self.model_time)
 
     @property
     def unit_count(self) -> int:
@@ -97,6 +109,7 @@ def parse_snapshot(data: str) -> LiveSnapshot:
     model_time = _number(env.get("modelTime"))
     if model_time is None:
         raise ValueError("snapshot: missing modelTime")
+    read_since = _number(env.get("readSince"))
     state = env.get("state")
     if not isinstance(state, dict):
         raise ValueError("snapshot: missing state")
@@ -129,6 +142,7 @@ def parse_snapshot(data: str) -> LiveSnapshot:
         max_unit_id=max_unit_id,
         names=names,
         taken_at=_utc(env.get("takenAt")),
+        read_since=model_time if read_since is None else read_since,
     )
 
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import TYPE_CHECKING, Optional
 
 from game.companionlink.commands import SpawnInfo, SpawnsView
@@ -79,9 +80,11 @@ def vanished_flights(
 
     A flight is skipped when its group's newest spawn in `view` is not
     `spawned` (still waiting, unknown, or despawned), or became spawned after
-    the snapshot was taken, or at an unknown time: the snapshot may not show
-    it yet. A launched flight without a spawn (written into the mission file)
-    is checked.
+    the snapshot's oldest read, or at an unknown time: the snapshot may not
+    show it yet. The oldest read is `taken_at` less the snapshot's spread
+    (`model_time` − `read_since`), since its records are read in slices. A
+    launched flight without a spawn (written into the mission file) is
+    checked.
     """
     spawns = {spawn.name: spawn for spawn in view.spawns}
     vanished: list[Flight] = []
@@ -97,13 +100,12 @@ def vanished_flights(
 
 
 def _shown(spawn: SpawnInfo, snapshot: LiveSnapshot) -> bool:
-    """The spawn's group was in the mission when the snapshot was taken."""
-    return (
-        spawn.status == "spawned"
-        and spawn.done is not None
-        and snapshot.taken_at is not None
-        and spawn.done <= snapshot.taken_at
-    )
+    """The spawn's group was in the mission when the snapshot's oldest record
+    was read."""
+    if spawn.status != "spawned" or spawn.done is None or snapshot.taken_at is None:
+        return False
+    spread = timedelta(seconds=snapshot.model_time - snapshot.read_since)
+    return spawn.done <= snapshot.taken_at - spread
 
 
 def _names(name: str, flight: Flight, countries: CountryAssigner) -> bool:

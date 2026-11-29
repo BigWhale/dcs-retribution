@@ -66,16 +66,24 @@ def view(*spawns: SpawnInfo) -> SpawnsView:
     return SpawnsView("b1", 1, 600.0, tuple(spawns))
 
 
-def snapshot(*names: str) -> LiveSnapshot:
+def snapshot(
+    *names: str,
+    taken_at: datetime = TAKEN,
+    model_time: float = 600.0,
+    read_since: float | None = None,
+) -> LiveSnapshot:
+    """A snapshot of the names; read in one go at `model_time` unless
+    `read_since` says its records go back further."""
     return LiveSnapshot(
         minute=10,
         boot="b1",
         session=1,
-        model_time=600.0,
+        model_time=model_time,
         units=(),
         size=0,
         names=frozenset(names),
-        taken_at=TAKEN,
+        taken_at=taken_at,
+        read_since=model_time if read_since is None else read_since,
     )
 
 
@@ -162,3 +170,20 @@ def test_vanished_skips_pending_and_late_confirmed(game: Game) -> None:
     assert vanished == [gone, written]
     assert waiting not in vanished and late not in vanished
     assert despawned not in vanished and flying not in vanished
+
+
+def test_vanished_goes_by_the_oldest_read(game: Game) -> None:
+    taken = datetime(2026, 11, 29, 20, 50, tzinfo=timezone.utc)
+    unread = launched(game, "Unread|2|1|F-16C_50|")
+    gone = launched(game, "Gone|2|2|F-16C_50|")
+    spawns = view(
+        spawn(1, "Unread|2|1|F-16C_50|", done=taken - timedelta(seconds=30)),
+        spawn(2, "Gone|2|2|F-16C_50|", done=taken - timedelta(seconds=90)),
+    )
+    # Records read from model time 2340 on, a minute before it was taken.
+    mixed = snapshot(taken_at=taken, model_time=2400.0, read_since=2340.0)
+
+    vanished = vanished_flights(game, mixed, spawns)
+
+    assert vanished == [gone]
+    assert unread not in vanished
