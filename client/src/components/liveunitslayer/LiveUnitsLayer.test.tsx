@@ -26,6 +26,14 @@ jest.mock("react-leaflet", () => ({
   },
 }));
 
+// Clicking a launched flight's unit asks Qt, through the server, to select
+// that flight in the ATO.
+const mockSelectFlight = jest.fn();
+jest.mock("../../api/liberationApi", () => ({
+  ...jest.requireActual("../../api/liberationApi"),
+  useSelectFlightMutation: () => [mockSelectFlight],
+}));
+
 // A spy called with `new` does not give the real symbol's prototype, so it
 // builds the real symbol and returns it. Set before each test: the client's
 // jest config resets mock implementations between tests.
@@ -36,6 +44,7 @@ beforeEach(() => {
   mockLayerGroup.mockClear();
   mockMarker.mockClear();
   mockCircleMarker.mockClear();
+  mockSelectFlight.mockClear();
   symbolSpy.mockImplementation(
     (...args: ConstructorParameters<typeof RealSymbol>) =>
       new RealSymbol(...args),
@@ -213,4 +222,31 @@ test("the selected flight's units stand out", async () => {
     "Enfield 1-2": 0,
     "Tank 3": 0,
   });
+});
+
+test("clicking a launched flight's unit selects that flight", async () => {
+  renderUnits([
+    unit("Dodge 1-1", "plane", 2, "10030100001101070000", 90, 200, "f-2"),
+    unit("Dodge 1-2", "plane", 1, "10060100001101070000", 90, 200, "f-3"),
+    unit("Tank 4", "ground", 1, "10061000001231000000", 0, 0),
+  ]);
+  // The props each unit's marker was last drawn with.
+  const markers = Object.fromEntries(
+    mockMarker.mock.calls.map(([props]) => [
+      props.children.props.unit.name,
+      props,
+    ]),
+  );
+
+  markers["Dodge 1-1"].eventHandlers.click();
+  expect(mockSelectFlight).toHaveBeenCalledTimes(1);
+  expect(mockSelectFlight).toHaveBeenLastCalledWith({ flightId: "f-2" });
+
+  // OPFOR flights are selected as well: Qt switches the ATO to OPFOR.
+  markers["Dodge 1-2"].eventHandlers.click();
+  expect(mockSelectFlight).toHaveBeenLastCalledWith({ flightId: "f-3" });
+
+  // A unit that is no launched flight has nothing to select.
+  expect(markers["Tank 4"].eventHandlers).toBeUndefined();
+  expect(mockSelectFlight).toHaveBeenCalledTimes(2);
 });

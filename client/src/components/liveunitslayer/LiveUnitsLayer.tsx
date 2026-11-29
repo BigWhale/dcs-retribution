@@ -1,10 +1,10 @@
 import { selectSelectedFlightId } from "../../api/flightsSlice";
-import { LiveUnit } from "../../api/liberationApi";
+import { LiveUnit, useSelectFlightMutation } from "../../api/liberationApi";
 import { selectLiveUnits } from "../../api/liveUnitsSlice";
 import { useAppSelector } from "../../app/hooks";
-import { Icon, PathOptions, Point } from "leaflet";
+import { Icon, LeafletEventHandlerFnMap, PathOptions, Point } from "leaflet";
 import ms from "milsymbol";
-import { memo } from "react";
+import { memo, useCallback } from "react";
 import { CircleMarker, LayerGroup, Marker, Tooltip } from "react-leaflet";
 
 // Fill colours by DCS coalition: 2 blue, 1 red, 0 neutral. Bright enough to
@@ -133,6 +133,8 @@ interface LiveUnitMarkerProps {
   unit: LiveUnit;
   // The unit belongs to the flight selected in the ATO.
   standsOut: boolean;
+  // Selects a flight in the ATO; the same function on every render.
+  onSelectFlight: (flightId: string) => void;
 }
 
 function LiveUnitTooltip(props: LiveUnitTooltipProps) {
@@ -158,11 +160,20 @@ function LiveUnitTooltip(props: LiveUnitTooltipProps) {
 function LiveUnitMarker(props: LiveUnitMarkerProps) {
   const unit = props.unit;
   if (SYMBOL_CATEGORIES.includes(unit.category)) {
+    // Clicking a launched flight's unit selects that flight in the ATO (blue
+    // or OPFOR), as clicking its route line does; the selection comes back
+    // through the event stream and makes the flight's units stand out.
+    const flightId = unit.flight_id;
+    const eventHandlers: LeafletEventHandlerFnMap | undefined =
+      flightId != null
+        ? { click: () => props.onSelectFlight(flightId) }
+        : undefined;
     return (
       <Marker
         position={unit.position}
         icon={liveUnitIcon(unit, props.standsOut)}
         zIndexOffset={props.standsOut ? STANDING_OUT_Z_INDEX : 0}
+        eventHandlers={eventHandlers}
       >
         <LiveUnitTooltip unit={unit} />
       </Marker>
@@ -181,9 +192,11 @@ function LiveUnitMarker(props: LiveUnitMarkerProps) {
 
 // Each snapshot brings new objects for every unit; a unit whose drawn fields
 // did not change (a parked aircraft) is not rendered again. Selecting or
-// deselecting its flight changes its icon and z-index, so it is drawn again.
+// deselecting its flight changes its icon and z-index, so it is drawn again,
+// and so does a unit whose flight changed, so a click selects the right one.
 const sameDrawnUnit = (a: LiveUnitMarkerProps, b: LiveUnitMarkerProps) =>
   a.standsOut === b.standsOut &&
+  a.unit.flight_id === b.unit.flight_id &&
   a.unit.position.lat === b.unit.position.lat &&
   a.unit.position.lng === b.unit.position.lng &&
   a.unit.side === b.unit.side &&
@@ -204,6 +217,13 @@ interface LiveUnitsLayerProps {
 export default function LiveUnitsLayer(props: LiveUnitsLayerProps) {
   const units = useAppSelector(selectLiveUnits).units;
   const selectedFlightId = useAppSelector(selectSelectedFlightId);
+  const [selectFlight] = useSelectFlightMutation();
+  const onSelectFlight = useCallback(
+    (flightId: string) => {
+      selectFlight({ flightId: flightId });
+    },
+    [selectFlight],
+  );
   return (
     <LayerGroup>
       {Object.values(units)
@@ -212,6 +232,7 @@ export default function LiveUnitsLayer(props: LiveUnitsLayerProps) {
           <MemoLiveUnitMarker
             key={unit.name}
             unit={unit}
+            onSelectFlight={onSelectFlight}
             standsOut={
               selectedFlightId != null && unit.flight_id === selectedFlightId
             }
