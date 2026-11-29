@@ -27,10 +27,17 @@ export default function LiberationMap() {
   const map = useRef<Map>(null);
   const mapCenter = useAppSelector(selectMapCenter);
   useEffect(() => {
-    map.current?.setView(mapCenter, map.current?.getZoom() ?? 8, { animate: true, duration: 1 });
+    map.current?.setView(mapCenter, map.current?.getZoom() ?? 8, {
+      animate: true,
+      duration: 1,
+    });
   });
   return (
-    <MapContainer zoom={map.current?.getZoom() ?? 8} zoomControl={false} ref={map}>
+    <MapContainer
+      zoom={map.current?.getZoom() ?? 8}
+      zoomControl={false}
+      ref={map}
+    >
       <ScaleControl />
       <LeafletRuler />
       <LayersControl collapsed={false}>
@@ -50,16 +57,7 @@ export default function LiberationMap() {
           <AircraftLayer />
         </LayersControl.Overlay>
         <LayersControl.Overlay name="Live aircraft" checked>
-          <LiveUnitsLayer categories={["plane", "helicopter"]} />
-        </LayersControl.Overlay>
-        <LayersControl.Overlay name="Live ground units" checked>
-          <LiveUnitsLayer categories={["ground"]} />
-        </LayersControl.Overlay>
-        <LayersControl.Overlay name="Live ships" checked>
-          <LiveUnitsLayer categories={["ship"]} />
-        </LayersControl.Overlay>
-        <LayersControl.Overlay name="Live statics">
-          <LiveUnitsLayer categories={["static"]} />
+          <LiveUnitsLayer />
         </LayersControl.Overlay>
         <LayersControl.Overlay name="Active combat" checked>
           <CombatLayer />
@@ -67,16 +65,16 @@ export default function LiberationMap() {
         <LayersControl.Overlay name="Air defenses" checked>
           <TgosLayer categories={["aa"]} />
         </LayersControl.Overlay>
-        <LayersControl.Overlay name="LORAD" >
+        <LayersControl.Overlay name="LORAD">
           <TgosLayer categories={["aa"]} task={"LORAD"} />
         </LayersControl.Overlay>
-        <LayersControl.Overlay name="MERAD" >
+        <LayersControl.Overlay name="MERAD">
           <TgosLayer categories={["aa"]} task={"MERAD"} />
         </LayersControl.Overlay>
-        <LayersControl.Overlay name="SHORAD" >
+        <LayersControl.Overlay name="SHORAD">
           <TgosLayer categories={["aa"]} task={"SHORAD"} />
         </LayersControl.Overlay>
-        <LayersControl.Overlay name="AAA" >
+        <LayersControl.Overlay name="AAA">
           <TgosLayer categories={["aa"]} task={"AAA"} />
         </LayersControl.Overlay>
         <LayersControl.Overlay name="Factories" checked>

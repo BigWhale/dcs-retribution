@@ -1,13 +1,12 @@
 import { deselectFlight, selectFlight } from "../../api/flightsSlice";
 import { renderWithProviders } from "../../testutils";
-import LiveUnitsLayer, { BLUE_COLOR } from "./LiveUnitsLayer";
+import LiveUnitsLayer from "./LiveUnitsLayer";
 import { act } from "@testing-library/react";
 import ms from "milsymbol";
 import { PropsWithChildren } from "react";
 
 const mockLayerGroup = jest.fn();
 const mockMarker = jest.fn();
-const mockCircleMarker = jest.fn();
 jest.mock("react-leaflet", () => ({
   LayerGroup: (props: PropsWithChildren<any>) => {
     mockLayerGroup(props);
@@ -15,10 +14,6 @@ jest.mock("react-leaflet", () => ({
   },
   Marker: (props: PropsWithChildren<any>) => {
     mockMarker(props);
-    return <>{props.children}</>;
-  },
-  CircleMarker: (props: PropsWithChildren<any>) => {
-    mockCircleMarker(props);
     return <>{props.children}</>;
   },
   Tooltip: (props: PropsWithChildren<any>) => {
@@ -43,7 +38,6 @@ const symbolSpy = jest.spyOn(ms, "Symbol");
 beforeEach(() => {
   mockLayerGroup.mockClear();
   mockMarker.mockClear();
-  mockCircleMarker.mockClear();
   mockSelectFlight.mockClear();
   symbolSpy.mockImplementation(
     (...args: ConstructorParameters<typeof RealSymbol>) =>
@@ -81,17 +75,14 @@ const renderUnits = (
   units: ReturnType<typeof unit>[],
   selected: string | null = null,
 ) =>
-  renderWithProviders(
-    <LiveUnitsLayer categories={["plane", "ground", "static"]} />,
-    {
-      preloadedState: {
-        liveUnits: {
-          units: Object.fromEntries(units.map((u) => [u.name, u])),
-        },
-        flights: { flights: {}, selected: selected },
+  renderWithProviders(<LiveUnitsLayer />, {
+    preloadedState: {
+      liveUnits: {
+        units: Object.fromEntries(units.map((u) => [u.name, u])),
       },
+      flights: { flights: {}, selected: selected },
     },
-  );
+  });
 
 const symbolOptionsFor = (sidc: string) =>
   symbolSpy.mock.calls
@@ -99,48 +90,41 @@ const symbolOptionsFor = (sidc: string) =>
     .map(([, options]) => options as any);
 
 test("layer is empty by default", async () => {
-  renderWithProviders(<LiveUnitsLayer categories={["plane"]} />);
+  renderWithProviders(<LiveUnitsLayer />);
   expect(mockLayerGroup).toHaveBeenCalledTimes(1);
   expect(mockMarker).not.toHaveBeenCalled();
-  expect(mockCircleMarker).not.toHaveBeenCalled();
 });
 
 test("draws a symbol per unit with its code", async () => {
   renderUnits([
     unit("Uzi 1-1", "plane", 2, "10030100001101000000", 90, 200),
-    unit("Tank 1", "ground", 1, "10061000001201000000", 0, 0),
-    unit("Hangar 1", "static", 2, "10000000000000000000", 0, 0),
+    unit("Hind 1-1", "helicopter", 1, "10060100001102000000", 0, 0),
   ]);
   expect(mockMarker).toHaveBeenCalledTimes(2);
-  expect(mockCircleMarker).toHaveBeenCalledTimes(1);
-  expect(mockCircleMarker.mock.calls[0][0].pathOptions.fillColor).toBe(
-    BLUE_COLOR,
-  );
   const codes = symbolSpy.mock.calls.map(([code]) => code);
   expect(codes.sort()).toEqual(
-    ["10030100001101000000", "10061000001201000000"].sort(),
+    ["10030100001101000000", "10060100001102000000"].sort(),
   );
 });
 
 test("tail only on a moving unit", async () => {
   renderUnits([
     unit("Colt 1-1", "plane", 2, "10030100001101040000", 90, 200),
-    unit("Tank 2", "ground", 1, "10061000001211000000", 0, 0),
+    unit("Parked 2-1", "plane", 1, "10060100001101040000", 0, 0),
   ]);
   const [plane] = symbolOptionsFor("10030100001101040000");
   expect(plane.direction).toBe(90);
   expect(plane.speedLeader).toBeGreaterThan(0);
-  const [tank] = symbolOptionsFor("10061000001211000000");
-  expect(tank.direction).toBeUndefined();
-  expect(tank.speedLeader ?? 0).toBe(0);
+  const [parked] = symbolOptionsFor("10060100001101040000");
+  expect(parked.direction).toBeUndefined();
+  expect(parked.speedLeader ?? 0).toBe(0);
 });
 
 test("the selected flight's units stand out", async () => {
   const units = [
     unit("Enfield 1-1", "plane", 2, "10030100001101050000", 90, 200, "f-1"),
     unit("Enfield 1-2", "plane", 1, "10060100001101060000", 90, 200, "f-1"),
-    unit("Tank 3", "ground", 1, "10061000001221000000", 0, 0),
-    unit("Hangar 3", "static", 2, "10000000000000000000", 0, 0),
+    unit("Parked 3-1", "plane", 1, "10060100001101050000", 0, 0),
   ];
   const look = (sidc: string) =>
     symbolOptionsFor(sidc).map((options) => ({
@@ -187,13 +171,13 @@ test("the selected flight's units stand out", async () => {
   // Drawn first with no flight selected, so the icons that stand out below
   // cannot come from the cache.
   const { store } = renderUnits(units, null);
-  for (const u of units.slice(0, 3)) {
+  for (const u of units) {
     expect(look(u.sidc)).toEqual([plain]);
   }
   expect(zIndexOffsets()).toEqual({
     "Enfield 1-1": 0,
     "Enfield 1-2": 0,
-    "Tank 3": 0,
+    "Parked 3-1": 0,
   });
 
   symbolSpy.mockClear();
@@ -202,17 +186,12 @@ test("the selected flight's units stand out", async () => {
   });
   expect(look("10030100001101050000")).toEqual([standingOut]);
   expect(look("10060100001101060000")).toEqual([standingOut]);
-  expect(look("10061000001221000000")).toEqual([]);
+  expect(look("10060100001101050000")).toEqual([]);
   expect(zIndexOffsets()).toEqual({
     "Enfield 1-1": 100000,
     "Enfield 1-2": 100000,
-    "Tank 3": 0,
+    "Parked 3-1": 0,
   });
-  // Statics belong to no flight and keep their plain circle.
-  const [hangar] = mockCircleMarker.mock.calls.at(-1)!;
-  expect(hangar.pathOptions.fillColor).toBe(BLUE_COLOR);
-  expect(hangar.zIndexOffset).toBeUndefined();
-
   // Deselected, the flight's markers drop back among the others.
   act(() => {
     store.dispatch(deselectFlight());
@@ -220,7 +199,7 @@ test("the selected flight's units stand out", async () => {
   expect(zIndexOffsets()).toEqual({
     "Enfield 1-1": 0,
     "Enfield 1-2": 0,
-    "Tank 3": 0,
+    "Parked 3-1": 0,
   });
 });
 
@@ -228,7 +207,7 @@ test("clicking a launched flight's unit selects that flight", async () => {
   renderUnits([
     unit("Dodge 1-1", "plane", 2, "10030100001101070000", 90, 200, "f-2"),
     unit("Dodge 1-2", "plane", 1, "10060100001101070000", 90, 200, "f-3"),
-    unit("Tank 4", "ground", 1, "10061000001231000000", 0, 0),
+    unit("Parked 4-1", "plane", 1, "10060100001101080000", 0, 0),
   ]);
   // The props each unit's marker was last drawn with.
   const markers = Object.fromEntries(
@@ -247,6 +226,6 @@ test("clicking a launched flight's unit selects that flight", async () => {
   expect(mockSelectFlight).toHaveBeenLastCalledWith({ flightId: "f-3" });
 
   // A unit that is no launched flight has nothing to select.
-  expect(markers["Tank 4"].eventHandlers).toBeUndefined();
+  expect(markers["Parked 4-1"].eventHandlers).toBeUndefined();
   expect(mockSelectFlight).toHaveBeenCalledTimes(2);
 });

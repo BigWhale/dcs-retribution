@@ -17,7 +17,6 @@ from game.server.eventstream.models import GameUpdateEventsJs
 from game.server.liveunits.models import LiveUnitJs, live_unit_sidc
 from game.sidc import (
     AirEntity,
-    LandUnitEntity,
     StandardIdentity,
     SymbolSet,
 )
@@ -92,7 +91,6 @@ def test_launched_flight_units_carry_flight_id() -> None:
         _unit("plane", "F-16C_50", 2, name="Uzi 1-1", group=launched),
         _unit("plane", "F-16C_50", 2, name="Uzi 1-2", group=launched),
         _unit("plane", "F-16C_50", 2, name="Parked 1-1", group="Parked 1"),
-        _unit("static", "FARP", 2, name="FARP", group=""),
     )
     snapshot = LiveSnapshot(
         minute=1, boot="b", session=1, model_time=60.0, units=units, size=0
@@ -109,7 +107,7 @@ def test_launched_flight_units_carry_flight_id() -> None:
 
     js = LiveUnitJs.all_for(snapshot, game)
 
-    assert [u.flight_id for u in js] == [flight.id, flight.id, None, None]
+    assert [u.flight_id for u in js] == [flight.id, flight.id, None]
 
 
 def test_a_snapshot_that_does_not_convert_is_skipped(
@@ -194,17 +192,6 @@ def test_sidc_affiliation_and_dimension() -> None:
     assert hind.standard_identity == StandardIdentity.HOSTILE_FAKER
     assert (hind.symbol_set, hind.entity) == (SymbolSet.AIR, AirEntity.ROTARY_WING)
 
-    ship = live_unit_sidc(_unit("ship", "Dry-cargo ship-1", 0))
-    assert ship.standard_identity == StandardIdentity.UNKNOWN
-    assert ship.symbol_set == SymbolSet.SEA_SURFACE
-
-    tank = live_unit_sidc(_unit("ground", "T-72B", 1))
-    assert tank.standard_identity == StandardIdentity.HOSTILE_FAKER
-    assert (tank.symbol_set, tank.entity) == (
-        SymbolSet.LAND_UNIT,
-        LandUnitEntity.ARMOR_ARMORED_MECHANIZED_SELF_PROPELLED_TRACKED,
-    )
-
 
 def test_sidc_in_json() -> None:
     unit = _unit("plane", "F-16C_50", 2)
@@ -224,3 +211,24 @@ def test_sidc_in_json() -> None:
 def test_unknown_type_is_generic() -> None:
     sidc = live_unit_sidc(_unit("plane", "NoSuchJet", 2))
     assert (sidc.symbol_set, sidc.entity) == (SymbolSet.AIR, AirEntity.UNSPECIFIED)
+
+
+def test_only_aircraft_are_sent() -> None:
+    units = (
+        _unit("plane", "F-16C_50", 2, name="Uzi 1-1"),
+        _unit("helicopter", "Mi-24P", 1, name="Hind 1-1"),
+        _unit("ground", "T-72B", 1, name="Tank 1"),
+        _unit("ship", "PERRY", 2, name="Frigate 1"),
+        _unit("static", "FARP", 2, name="FARP", group=""),
+    )
+    snapshot = LiveSnapshot(
+        minute=1, boot="b", session=1, model_time=60.0, units=units, size=0
+    )
+    game: Any = SimpleNamespace(
+        theater=SimpleNamespace(terrain=PersianGulf()), coalitions=[]
+    )
+
+    assert [u.name for u in LiveUnitJs.all_for(snapshot, game)] == [
+        "Uzi 1-1",
+        "Hind 1-1",
+    ]

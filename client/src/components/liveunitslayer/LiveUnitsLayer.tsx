@@ -2,23 +2,10 @@ import { selectSelectedFlightId } from "../../api/flightsSlice";
 import { LiveUnit, useSelectFlightMutation } from "../../api/liberationApi";
 import { selectLiveUnits } from "../../api/liveUnitsSlice";
 import { useAppSelector } from "../../app/hooks";
-import { Icon, LeafletEventHandlerFnMap, PathOptions, Point } from "leaflet";
+import { Icon, LeafletEventHandlerFnMap, Point } from "leaflet";
 import ms from "milsymbol";
 import { memo, useCallback } from "react";
-import { CircleMarker, LayerGroup, Marker, Tooltip } from "react-leaflet";
-
-// Fill colours by DCS coalition: 2 blue, 1 red, 0 neutral. Bright enough to
-// read on the imagery base layers, with a dark outline for the topographic one.
-export const BLUE_COLOR = "#3399ff";
-export const RED_COLOR = "#ff3b3b";
-export const NEUTRAL_COLOR = "#ffd400";
-
-// A fixed pixel radius for statics: they stay visible zoomed out, and a ramp
-// full of them stays a readable cluster of small dots.
-const RADIUS = 4;
-
-// The units drawn as NATO symbols; the rest (statics) stay circles.
-const SYMBOL_CATEGORIES = ["plane", "helicopter", "ground", "ship"];
+import { LayerGroup, Marker, Tooltip } from "react-leaflet";
 
 // Symbol size in pixels, as the map draws flights.
 const SYMBOL_SIZE = 20;
@@ -27,7 +14,7 @@ const SYMBOL_SIZE = 20;
 export const MOVING_SPEED = 1;
 
 // The tail (milsymbol's speed leader) in pixels by speed in m/s: a few steps
-// from a vehicle on a road to a fast jet, so icons cache well.
+// from a taxiing aircraft to a fast jet, so icons cache well.
 const TAIL_STEPS: { above: number; length: number }[] = [
   { above: 175, length: 32 },
   { above: 75, length: 24 },
@@ -57,8 +44,7 @@ const byAffiliation = (color: string) => ({
 // The units of the flight selected in the ATO stand out: a thick yellow
 // outline (in the symbol's own units, where the frame is about 100 wide: 20
 // is a 4 px border at SYMBOL_SIZE), each side's fill darkened, and white
-// letters on it. Statics are circles and never stand out: they belong to no
-// flight. Built fresh for every symbol: milsymbol changes the colour objects
+// letters on it. Built fresh for every symbol: milsymbol changes the colour objects
 // it is given for civilian, joker and faker codes.
 const standingOut = () => ({
   outlineColor: "yellow",
@@ -106,22 +92,6 @@ export function liveUnitIcon(unit: LiveUnit, standsOut: boolean): Icon {
   return icon;
 }
 
-const pathOptionsFor = (fillColor: string): PathOptions => ({
-  color: "#101010",
-  weight: 1,
-  opacity: 0.8,
-  fillColor: fillColor,
-  fillOpacity: 0.9,
-});
-
-// One shared object per side, so a render does not hand every marker a new
-// pathOptions (react-leaflet calls setStyle when the reference changes).
-const PATH_OPTIONS: { [side: number]: PathOptions } = {
-  2: pathOptionsFor(BLUE_COLOR),
-  1: pathOptionsFor(RED_COLOR),
-  0: pathOptionsFor(NEUTRAL_COLOR),
-};
-
 const FEET_PER_METRE = 3.28084;
 const KNOTS_PER_MS = 1.943844;
 
@@ -159,34 +129,23 @@ function LiveUnitTooltip(props: LiveUnitTooltipProps) {
 
 function LiveUnitMarker(props: LiveUnitMarkerProps) {
   const unit = props.unit;
-  if (SYMBOL_CATEGORIES.includes(unit.category)) {
-    // Clicking a launched flight's unit selects that flight in the ATO (blue
-    // or OPFOR), as clicking its route line does; the selection comes back
-    // through the event stream and makes the flight's units stand out.
-    const flightId = unit.flight_id;
-    const eventHandlers: LeafletEventHandlerFnMap | undefined =
-      flightId != null
-        ? { click: () => props.onSelectFlight(flightId) }
-        : undefined;
-    return (
-      <Marker
-        position={unit.position}
-        icon={liveUnitIcon(unit, props.standsOut)}
-        zIndexOffset={props.standsOut ? STANDING_OUT_Z_INDEX : 0}
-        eventHandlers={eventHandlers}
-      >
-        <LiveUnitTooltip unit={unit} />
-      </Marker>
-    );
-  }
+  // Clicking a launched flight's unit selects that flight in the ATO (blue
+  // or OPFOR), as clicking its route line does; the selection comes back
+  // through the event stream and makes the flight's units stand out.
+  const flightId = unit.flight_id;
+  const eventHandlers: LeafletEventHandlerFnMap | undefined =
+    flightId != null
+      ? { click: () => props.onSelectFlight(flightId) }
+      : undefined;
   return (
-    <CircleMarker
-      center={unit.position}
-      radius={RADIUS}
-      pathOptions={PATH_OPTIONS[unit.side] ?? PATH_OPTIONS[0]}
+    <Marker
+      position={unit.position}
+      icon={liveUnitIcon(unit, props.standsOut)}
+      zIndexOffset={props.standsOut ? STANDING_OUT_Z_INDEX : 0}
+      eventHandlers={eventHandlers}
     >
       <LiveUnitTooltip unit={unit} />
-    </CircleMarker>
+    </Marker>
   );
 }
 
@@ -210,11 +169,8 @@ const sameDrawnUnit = (a: LiveUnitMarkerProps, b: LiveUnitMarkerProps) =>
 
 const MemoLiveUnitMarker = memo(LiveUnitMarker, sameDrawnUnit);
 
-interface LiveUnitsLayerProps {
-  categories: string[];
-}
-
-export default function LiveUnitsLayer(props: LiveUnitsLayerProps) {
+// The mission's planes and helicopters; the server sends no other units.
+export default function LiveUnitsLayer() {
   const units = useAppSelector(selectLiveUnits).units;
   const selectedFlightId = useAppSelector(selectSelectedFlightId);
   const [selectFlight] = useSelectFlightMutation();
@@ -226,18 +182,16 @@ export default function LiveUnitsLayer(props: LiveUnitsLayerProps) {
   );
   return (
     <LayerGroup>
-      {Object.values(units)
-        .filter((unit) => props.categories.includes(unit.category))
-        .map((unit) => (
-          <MemoLiveUnitMarker
-            key={unit.name}
-            unit={unit}
-            onSelectFlight={onSelectFlight}
-            standsOut={
-              selectedFlightId != null && unit.flight_id === selectedFlightId
-            }
-          />
-        ))}
+      {Object.values(units).map((unit) => (
+        <MemoLiveUnitMarker
+          key={unit.name}
+          unit={unit}
+          onSelectFlight={onSelectFlight}
+          standsOut={
+            selectedFlightId != null && unit.flight_id === selectedFlightId
+          }
+        />
+      ))}
     </LayerGroup>
   );
 }
