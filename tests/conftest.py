@@ -63,12 +63,17 @@ def saved_games(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 
 def new_game(
-    dynamic: bool, squadrons_start_full: bool, campaign_file: Path = CAMPAIGN
+    dynamic: bool,
+    squadrons_start_full: bool,
+    campaign_file: Path = CAMPAIGN,
+    player_faction: Optional[str] = None,
 ) -> Game:
+    """A new game of the campaign, the player's faction the campaign's
+    recommended one unless named."""
     campaign = Campaign.from_file(campaign_file)
     theater = campaign.load_theater(False)
     game = GameGenerator(
-        FACTIONS[campaign.recommended_player_faction],
+        FACTIONS[player_faction or campaign.recommended_player_faction],
         FACTIONS[campaign.recommended_enemy_faction],
         theater,
         campaign.load_air_wing_config(theater),

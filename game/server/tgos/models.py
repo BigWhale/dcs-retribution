@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from game.companionlink.follow import Movement, marker_movement, movements
 from game.data.groups import GroupTask
 from game.server.leaflet import LeafletPoint
 from game.theater.theatergroundobject import ShipGroundObject
@@ -34,7 +35,8 @@ class TgoJs(BaseModel):
         title = "Tgo"
 
     @staticmethod
-    def for_tgo(tgo: TheaterGroundObject) -> TgoJs:
+    def for_tgo(tgo: TheaterGroundObject, movement: Optional[Movement] = None) -> TgoJs:
+        """The TGO drawn at its planned position, moved by `movement`."""
         threat_ranges = [group.max_threat_range().meters for group in tgo.groups]
         detection_ranges = [group.max_detection_range().meters for group in tgo.groups]
         if tgo.control_point.captured.is_blue:
@@ -55,7 +57,9 @@ class TgoJs(BaseModel):
             control_point_name=tgo.control_point.name,
             category=tgo.category,
             blue=blue,
-            position=tgo.position.latlng(),
+            position=(
+                tgo.position if movement is None else movement.moved(tgo.position)
+            ).latlng(),
             units=[unit.display_name for unit in tgo.units],
             threat_ranges=threat_ranges,
             detection_ranges=detection_ranges,
@@ -69,8 +73,9 @@ class TgoJs(BaseModel):
     @staticmethod
     def all_in_game(game: Game) -> list[TgoJs]:
         tgos = []
+        moves = movements(game)
         for control_point in game.theater.controlpoints:
             for tgo in control_point.connected_objectives:
                 if not tgo.is_control_point:
-                    tgos.append(TgoJs.for_tgo(tgo))
+                    tgos.append(TgoJs.for_tgo(tgo, marker_movement(tgo, moves)))
         return tgos

@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import Optional, TYPE_CHECKING
 from uuid import UUID
 
 from pydantic import BaseModel
 
+from game.companionlink.follow import Movement, marker_movement, movements
 from game.server.leaflet import LeafletPoint
 
 if TYPE_CHECKING:
@@ -25,7 +26,10 @@ class ControlPointJs(BaseModel):
         title = "ControlPoint"
 
     @staticmethod
-    def for_control_point(control_point: ControlPoint) -> ControlPointJs:
+    def for_control_point(
+        control_point: ControlPoint, movement: Optional[Movement] = None
+    ) -> ControlPointJs:
+        """The control point drawn at its position, moved by `movement`."""
         destination = None
         if control_point.target_position is not None:
             destination = control_point.target_position.latlng()
@@ -37,7 +41,11 @@ class ControlPointJs(BaseModel):
             id=control_point.id,
             name=control_point.name,
             blue=blue,
-            position=control_point.position.latlng(),
+            position=(
+                control_point.position
+                if movement is None
+                else movement.moved(control_point.position)
+            ).latlng(),
             mobile=control_point.moveable and control_point.captured.is_blue,
             destination=destination,
             sidc=str(control_point.sidc()),
@@ -45,6 +53,8 @@ class ControlPointJs(BaseModel):
 
     @staticmethod
     def all_in_game(game: Game) -> list[ControlPointJs]:
+        moves = movements(game)
         return [
-            ControlPointJs.for_control_point(cp) for cp in game.theater.controlpoints
+            ControlPointJs.for_control_point(cp, marker_movement(cp, moves))
+            for cp in game.theater.controlpoints
         ]

@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from game.companionlink.follow import Movement, marker_movement, movements
 from game.server.combat.models import FrozenCombatJs
 from game.server.controlpoints.models import ControlPointJs
 from game.server.flights.models import FlightJs
@@ -88,7 +89,10 @@ class GameUpdateEventsJs(BaseModel):
         updated_supply_routes = []
         updated_front_lines = []
         live_units = None
+        moves: dict[UUID, Movement] = {}
         if game is not None:
+            if events.updated_tgos or events.updated_control_points:
+                moves = movements(game)
             new_combats = [
                 FrozenCombatJs.for_combat(c, game.theater) for c in events.new_combats
             ]
@@ -140,9 +144,12 @@ class GameUpdateEventsJs(BaseModel):
             deselected_flight=events.deselected_flight,
             updated_front_lines=updated_front_lines,
             deleted_front_lines=events.deleted_front_lines,
-            updated_tgos=[TgoJs.for_tgo(tgo) for tgo in events.updated_tgos],
+            updated_tgos=[
+                TgoJs.for_tgo(tgo, marker_movement(tgo, moves))
+                for tgo in events.updated_tgos
+            ],
             updated_control_points=[
-                ControlPointJs.for_control_point(cp)
+                ControlPointJs.for_control_point(cp, marker_movement(cp, moves))
                 for cp in events.updated_control_points
             ],
             updated_iads=updated_iads,

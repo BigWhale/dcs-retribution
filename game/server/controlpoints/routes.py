@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, status
 from starlette.responses import Response
 
 from game import Game
+from game.companionlink.follow import marker_movement, movements
 from game.theater.player import Player
 from .models import ControlPointJs
 from ..dependencies import GameContext
@@ -35,7 +36,7 @@ def get_control_point(
             status.HTTP_404_NOT_FOUND,
             detail=f"Game has no control point with ID {cp_id}",
         )
-    return ControlPointJs.for_control_point(cp)
+    return ControlPointJs.for_control_point(cp, marker_movement(cp, movements(game)))
 
 
 @router.get(

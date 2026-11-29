@@ -105,6 +105,7 @@ from game.companionlink.commands import (
 from game.companionlink.damage import send_damage
 from game.companionlink.eventlog import EventBatch
 from game.companionlink.flightstatus import update_statuses
+from game.companionlink.follow import follow_snapshot, movements
 from game.companionlink.launching import overdue_flights
 from game.companionlink.link import CompanionLink, Hello
 from game.companionlink.linkstatus import LinkStatus
@@ -525,10 +526,12 @@ class CompanionLinkController(QObject):
             return
         self._followed = True
         self._send_damage(game, snapshot)
+        before = movements(game)
         game.live.keep(snapshot)
         update_statuses(game, snapshot)
         LiveStateContext.set(snapshot)
         LiveStateContext.clock().update(snapshot, time.monotonic())
+        events = follow_snapshot(game, before, LiveStateContext.clock().now())
         self._check_mission_start(snapshot)
         log.info(
             "Companion snapshot: minute %d, %d units, %d statics, %d bytes",
@@ -537,7 +540,7 @@ class CompanionLinkController(QObject):
             len(snapshot.units) - snapshot.unit_count,
             snapshot.size,
         )
-        EventStream.put_nowait(GameUpdateEvents().update_live_units(snapshot))
+        EventStream.put_nowait(events.update_live_units(snapshot))
         self.snapshot_received.emit(snapshot)
 
     def _emit_verdict(self, mission: tuple[str, int], verdict: MissionVerdict) -> None:
