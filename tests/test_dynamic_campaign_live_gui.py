@@ -1751,3 +1751,113 @@ def test_overdue_flight_in_open_dialog_waits(
     assert overdue_lines(caplog) == [f"Overdue: deleted 1 flights: {flight}"]
     assert win.live_losses.overdue_deleted == 1
     assert commands.requests == []
+
+
+class OverdueInDialog:
+    """The main window following the campaign's mission, its clock 10 minutes
+    past a flight's start, the flight's edit-flight dialog open and the
+    launcher's check run once (the flight waits for the dialog); the mission
+    turns foreign when `foreign_gate` is set."""
+
+    def __init__(
+        self,
+        app: QApplication,
+        serve: Callable[..., FakeCompanion],
+        main_window: Callable[..., QLiberationWindow],
+        game: Game,
+        commands: FakeCommands,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
+        monkeypatch.setattr(Dialog, "edit_flight_dialog", None)
+        use_commands(monkeypatch, commands)
+        self.app = app
+        self.game = game
+        self.flight = plan_by_hand(game, 2)
+        start = self.flight.flight_plan.startup_time()
+        self.foreign_gate = threading.Event()
+        self.win = main_window(
+            serve(
+                [
+                    event("state", state(game, 10, start=start)),
+                    self.foreign_gate,
+                    event("state", state(game, 10, boot="b2", own=False)),
+                ]
+            ),
+            game,
+        )
+        self.launcher = self.win.flight_launcher
+        pumped_until(app, lambda: following(game) and self.launcher.receiving)
+        uiconstants.load_event_icons()  # the dialog's window icon
+        self.package_model: PackageModel = (
+            self.win.game_model.ato_model.package_models.acquire(self.flight.package)
+        )
+        Dialog.open_edit_flight_dialog(self.package_model, self.flight)
+        dialog = Dialog.edit_flight_dialog
+        assert dialog is not None and dialog.isVisible()
+        self.dialog = dialog
+        self.launcher.check()
+        app.processEvents()
+
+    def close_dialog(self) -> None:
+        self.dialog.reject()
+        self.app.processEvents()
+
+
+@pytest.fixture
+def overdue_in_dialog(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> OverdueInDialog:
+    caplog.set_level(logging.INFO)
+    return OverdueInDialog(app, serve, main_window, game, commands, monkeypatch)
+
+
+def test_overdue_flight_moved_in_dialog_kept(
+    overdue_in_dialog: OverdueInDialog, caplog: pytest.LogCaptureFixture
+) -> None:
+    o = overdue_in_dialog
+    now = LiveStateContext.clock().now()
+    assert now is not None
+    o.package_model.set_start(now)
+    assert o.flight.flight_plan.startup_time() >= now - timedelta(minutes=1)
+
+    o.close_dialog()
+
+    assert o.flight in ato_flights(o.game)
+    assert overdue_lines(caplog) == []
+    assert o.win.live_losses.overdue_deleted == 0
+
+
+def test_overdue_flight_failed_in_dialog_kept(
+    overdue_in_dialog: OverdueInDialog,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    o = overdue_in_dialog
+    commands.refuse = (400, "bad group")
+    o.launcher.launch_now(o.flight)
+    pumped_until(o.app, lambda: o.launcher.has_failed(o.flight))
+
+    o.close_dialog()
+
+    assert o.flight in ato_flights(o.game)
+    assert overdue_lines(caplog) == []
+
+
+def test_overdue_flight_kept_when_not_followed(
+    overdue_in_dialog: OverdueInDialog, caplog: pytest.LogCaptureFixture
+) -> None:
+    o = overdue_in_dialog
+    o.foreign_gate.set()
+    pumped_until(o.app, lambda: not following(o.game))
+
+    o.close_dialog()
+
+    assert o.flight in ato_flights(o.game)
+    assert overdue_lines(caplog) == []

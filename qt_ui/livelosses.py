@@ -21,8 +21,8 @@ An overdue flight (not launched, its start more than `OVERDUE_S` ago) leaves
 the ATO the same way when the launcher hands it over (`delete_overdue`), its
 aircraft and pilots free again in its squadron; one log line per call that
 deletes. One open in a dialog is deleted when the dialog closes, unless it is
-launched or on its way meanwhile, or no longer overdue (its start moved, or
-the campaign's mission is not followed any more).
+launched, on its way or failed meanwhile, or no longer overdue (its start
+moved, or the campaign's mission is not followed any more).
 """
 
 from __future__ import annotations
@@ -44,7 +44,7 @@ from game.server import EventStream
 from game.sim import GameUpdateEvents
 from qt_ui.companionlinkcontroller import CompanionLinkController
 from qt_ui.dialogs import Dialog
-from qt_ui.flightlauncher import flight_locked
+from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.models import GameModel, PackageModel
 
 log = logging.getLogger(__name__)
@@ -199,7 +199,7 @@ class LiveLosses(QObject):
     def _remove_deferred(self, dialog: QDialog) -> None:
         """The dialog closed: its flights waiting leave the ATO; a stranded
         one launched meanwhile flies on, and an overdue one launched or on its
-        way meanwhile, or no longer overdue, stays."""
+        way or failed meanwhile, or no longer overdue, stays."""
         deferred = self._deferred.pop(dialog, [])
         game = self._dynamic_game()
         if game is None:
@@ -265,8 +265,12 @@ class LiveLosses(QObject):
 
 def _still_overdue(game: Game, flight: Flight) -> bool:
     """Whether the flight is overdue at the mission clock's time, the
-    campaign's own mission followed, and neither launched nor on its way."""
+    campaign's own mission followed: neither launched, on its way nor failed
+    (the window's launcher)."""
     if not game.live.following_own_mission or flight_locked(flight):
+        return False
+    launcher = FlightLauncher.current()
+    if launcher is not None and launcher.has_failed(flight):
         return False
     now = LiveStateContext.clock().now()
     return any(f is flight for f in overdue_flights(game, now, set(), set()))

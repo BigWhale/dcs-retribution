@@ -254,6 +254,11 @@ class FlightLauncher(QObject):
         """Whether the flight is on its way to the live mission."""
         return flight in self._in_progress
 
+    def has_failed(self, flight: Flight) -> bool:
+        """Whether the flight's launch failed: it waits for Launch again, and
+        is never overdue."""
+        return flight in self._failed
+
     @property
     def launching(self) -> bool:
         """Whether any flight is on its way to the live mission."""
