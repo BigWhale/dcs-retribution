@@ -14,24 +14,34 @@ The model never moves: a moved group keeps its planned position and is only
 drawn at the planned spot plus its movement (`marker_movement`), a naval
 control point with its carrier group. Never change a `Point` in place: a
 waypoint may hold the very `Point` of a TGO's or control point's position.
+
+Flight plans do move (`follow_flights`): a flight not launched has its attack
+waypoints follow its package's target, and its takeoff, landing and divert
+waypoints the ship it departs from, lands at or diverts to, until a minute
+before its start.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional, TYPE_CHECKING
 from uuid import UUID
 
 from dcs.mapping import Point
 
+from game.ato.flightwaypointtype import FlightWaypointType
 from game.companionlink.liverecord import LiveTick
 from game.sim import GameUpdateEvents
 from game.theater import NavalControlPoint, TheaterGroundObject
 
 if TYPE_CHECKING:
     from game import Game
+    from game.ato.flight import Flight
+
+log = logging.getLogger(__name__)
 
 #: A group whose lead is this far or more from its planned spot has moved.
 MOVED_M: float = 200.0
@@ -40,6 +50,21 @@ FOLLOW_UNTIL_S: float = 60.0
 
 #: Snapshot categories a group's lead can be.
 _GROUND = frozenset({"ground", "ship"})
+
+#: The waypoint types each role's movement shifts.
+_ROLE_TYPES: dict[str, frozenset[FlightWaypointType]] = {
+    "target": frozenset(
+        {t for t in FlightWaypointType if t.name.startswith("INGRESS_")}
+        | {
+            FlightWaypointType.TARGET_POINT,
+            FlightWaypointType.TARGET_GROUP_LOC,
+            FlightWaypointType.TARGET_SHIP,
+        }
+    ),
+    "departure": frozenset({FlightWaypointType.TAKEOFF}),
+    "arrival": frozenset({FlightWaypointType.LANDING_POINT}),
+    "divert": frozenset({FlightWaypointType.DIVERT}),
+}
 
 
 @dataclass(frozen=True)
@@ -55,6 +80,10 @@ class Movement:
     def moved(self, point: Point) -> Point:
         """A new point: `point` moved by this movement."""
         return Point(point.x + self.x, point.y + self.y, point._terrain)
+
+
+#: No movement.
+_STILL = Movement(0.0, 0.0)
 
 
 # The newest tick seen and its movements.
@@ -123,4 +152,69 @@ def follow_snapshot(
         events.update_tgo(tgo)
         if tgo.is_control_point:
             events.update_control_point(tgo.control_point)
+    for flight in follow_flights(game, after, now):
+        events.update_flight(flight)
     return events
+
+
+def follow_flights(
+    game: Game, moves: dict[UUID, Movement], now: Optional[datetime]
+) -> list[Flight]:
+    """Shifts the waypoints of the flights not launched that start more than
+    `FOLLOW_UNTIL_S` after `now` by how far their groups moved since the
+    last shift, and returns the flights shifted. None while `now` is unknown,
+    the game is not a dynamic campaign or its own mission is not followed.
+
+    Each role (the package's target, the ship the flight departs from, lands
+    at or diverts to) shifts its own waypoint types by the difference between
+    the group's movement (none under `MOVED_M`) and the movement the plan
+    has (`FlightPlan.followed`), once that difference is `MOVED_M` or more:
+    a group back at its planned spot shifts the plan back. A flight whose
+    start time cannot be computed is skipped."""
+    if now is None or not game.dynamic_campaign:
+        return []
+    if not game.live.following_own_mission:
+        return []
+    until = now + timedelta(seconds=FOLLOW_UNTIL_S)
+    shifted: list[Flight] = []
+    for coalition in (game.blue, game.red):
+        for package in coalition.ato.packages:
+            for flight in package.flights:
+                if flight.launched:
+                    continue
+                try:
+                    start = flight.flight_plan.startup_time()
+                except Exception:
+                    continue
+                if start > until and _follow(flight, moves):
+                    shifted.append(flight)
+    return shifted
+
+
+def _follow(flight: Flight, moves: dict[UUID, Movement]) -> bool:
+    """Shifts `flight`'s waypoints role by role; whether any moved."""
+    plan = flight.flight_plan
+    groups = {
+        "target": flight.package.target,
+        "departure": flight.departure,
+        "arrival": flight.arrival,
+        "divert": flight.divert,
+    }
+    moved = False
+    for role, group in groups.items():
+        if group is None:
+            continue
+        wanted = marker_movement(group, moves) or _STILL
+        applied = plan.followed.get(role, _STILL)
+        dx, dy = wanted.x - applied.x, wanted.y - applied.y
+        metres = math.hypot(dx, dy)
+        if metres < MOVED_M:
+            continue
+        for waypoint in plan.iter_waypoints():
+            if waypoint.waypoint_type in _ROLE_TYPES[role]:
+                p = waypoint.position
+                waypoint.position = Point(p.x + dx, p.y + dy, p._terrain)
+        plan.followed[role] = wanted
+        log.info("Follow: %s shifted %.0f m toward %s", flight, metres, group.name)
+        moved = True
+    return moved

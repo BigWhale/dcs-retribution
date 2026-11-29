@@ -23,6 +23,7 @@ from ..starttype import StartType
 from ..traveltime import GroundSpeed
 
 if TYPE_CHECKING:
+    from game.companionlink.follow import Movement
     from game.theater import ControlPoint
     from ..flight import Flight
     from ..flightwaypoint import FlightWaypoint
@@ -58,10 +59,16 @@ class FlightPlan(ABC, Generic[LayoutT]):
         self.flight = flight
         self.layout = layout
         self.tot_offset = self.default_tot_offset()
+        #: A dynamic campaign's movement applied to the waypoints so far, by
+        #: role ("target", "departure", "arrival", "divert"); see
+        #: `game.companionlink.follow.follow_flights`.
+        self.followed: dict[str, Movement] = {}
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         if "tot_offset" not in state:
             state["tot_offset"] = self.default_tot_offset()
+        if "followed" not in state:
+            state["followed"] = {}
         self.__dict__.update(state)
 
     @property

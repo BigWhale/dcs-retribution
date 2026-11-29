@@ -199,6 +199,7 @@ class QFlightList(QListView):
             return
         self.package_model.add_flight(clone)
         clone.flight_plan.layout = deepcopy(flight.flight_plan.layout)
+        clone.flight_plan.followed = dict(flight.flight_plan.followed)
         EventStream.put_nowait(GameUpdateEvents().new_flight(clone))
 
     def cancel_or_abort_flight(self, index: QModelIndex) -> None:

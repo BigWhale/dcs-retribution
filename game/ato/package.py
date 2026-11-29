@@ -240,6 +240,7 @@ class Package(RadioFrequencyContainer):
         for f in package.flights:
             cf = Flight.clone_flight(f)
             cf.flight_plan.layout = deepcopy(f.flight_plan.layout)
+            cf.flight_plan.followed = dict(f.flight_plan.followed)
             cf.package = clone
             clone.add_flight(cf)
         return clone
