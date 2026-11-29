@@ -1018,6 +1018,63 @@ def test_front_line_from_the_tick(own: Game, start_miz: Path, tmp_path: Path) ->
     assert sum(placed_from.values()) == len(moved)
 
 
+def test_front_line_dead_in_the_tick(
+    own: Game, start_miz: Path, tmp_path: Path
+) -> None:
+    """A front-line unit counted dead that the tick still has (read before
+    it died) gives no spot: its type's survivors stand on their own."""
+    name_map = own.live.name_map
+    groups, _ = miz_objects(start_miz)
+    by_key: dict[tuple[str, Any], list[dict[str, Any]]] = {}
+    for g in groups:
+        for u in g["units"]:
+            unit = name_map.front_line_units.get(u["name"])
+            if unit is not None:
+                key = (unit.unit_type.variant_id, unit.origin.id)
+                by_key.setdefault(key, []).append(u)
+    key, units = next((k, us) for k, us in by_key.items() if len(us) >= 3)
+    dead = units[0]
+    origin = name_map.front_line_units[dead["name"]].origin
+    unit_type = name_map.front_line_units[dead["name"]].unit_type
+    before = origin.base.armor[unit_type]
+    apply_entries(
+        own,
+        [
+            LogEntry(
+                1,
+                "dead",
+                "b1",
+                1,
+                unit=LogRef(dead["name"], dead["type"], 1, "ground"),
+                pos=LogPos(dead["x"], dead["y"], 0.0),
+            )
+        ],
+    )
+    assert dead["name"] in own.live.dead
+    assert origin.base.armor[unit_type] == before - 1
+    # Every unit of the type somewhere of its own, the dead one first.
+    moved = {
+        u["name"]: (u["x"] + 400.0 + 25.0 * i, u["y"] - 300.0, 0.0)
+        for i, u in enumerate(units)
+    }
+    tick_of(own, start_miz, moved=moved)
+
+    result = write_restore(own, tmp_path / "retribution_dynamic.miz")
+
+    written = own.live.written_map
+    assert written is not None
+    restored = [
+        at(unit.position)
+        for name, (unit, _) in restored_units(read_miz(result.path)).items()
+        if (mapped := written.front_line_units.get(name)) is not None
+        and (mapped.unit_type.variant_id, mapped.origin.id) == key
+    ]
+    assert not any(near(xy, moved[dead["name"]][:2]) for xy in restored)
+    survivors = [moved[u["name"]][:2] for u in units[1:]]
+    for xy in survivors[: len(restored)]:
+        assert any(near(xy, r) for r in restored), "a survivor's spot left unused"
+
+
 def test_convoy_rejoins_its_route(sea: Game, sea_miz: Path, tmp_path: Path) -> None:
     own = copy(sea)
     [convoy] = list(own.red.transfers.convoys)

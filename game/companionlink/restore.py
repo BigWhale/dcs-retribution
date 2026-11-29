@@ -162,7 +162,9 @@ class RestorePlacement:
     unit (TGO unit, static or ship) and a cargo ship their own; a front-line
     unit the next of its unit type's and base's, an old group at a time; a
     convoy unit the next of its convoy's and unit type's. A tick unit the map
-    does not know is ignored.
+    does not know is ignored, and so is one counted dead: a ground unit is
+    read once a minute, so the tick can still have one that died after its
+    read, and its spot would go to one of its type that lives.
 
     Each unit placed whose tick unit is to be damaged again keeps its name
     and the tick's life in `damage`.
@@ -194,6 +196,8 @@ class RestorePlacement:
         self._convoy: dict[tuple[int, str], deque[Spot]] = {}
         front: dict[tuple[str, UUID], dict[str, list[Spot]]] = {}
         for u in tick.units:
+            if u.name in game.live.dead:
+                continue
             spot = Spot(u.x, u.y, u.heading, life_to_restore(u))
             theater = name_map.theater_objects.get(u.name)
             front_unit = name_map.front_line_units.get(u.name)
