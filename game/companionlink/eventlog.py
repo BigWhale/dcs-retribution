@@ -3,9 +3,10 @@
 Each entry is one thing that happened in a mission (a death, a kill, a
 landing, a spawn), numbered by `seq` from 1 across missions and restarts of
 the companion. Only what the campaign needs is kept: the entry's number, kind
-and mission, the units it names, and where and to whom it happened. Fields
-this side has no use for (`modelTime`, `time`, `hookN`, `weapon`, `spawn`,
-`reason`, `pos.lat`, `pos.lon`) are ignored.
+and mission, the units it names, where and to whom it happened, and its
+model time (a pick-up's check knows by it that the log has caught up with a
+snapshot). Fields this side has no use for (`time`, `hookN`, `weapon`,
+`spawn`, `reason`, `pos.lat`, `pos.lon`) are ignored.
 """
 
 from __future__ import annotations
@@ -47,6 +48,8 @@ class LogEntry:
     side: Optional[int] = None  # base_captured: the new side
     group: str = ""
     pos: Optional[LogPos] = None
+    #: The mission's model time when it happened; None when not given.
+    model_time: Optional[float] = None
 
     @property
     def mission(self) -> tuple[str, int]:
@@ -130,6 +133,7 @@ def _entry(item: Any) -> Optional[LogEntry]:
         side=_whole(item.get("side")),
         group=_text(item.get("group")),
         pos=_pos(item.get("pos")),
+        model_time=_number(item.get("modelTime")),
     )
 
 

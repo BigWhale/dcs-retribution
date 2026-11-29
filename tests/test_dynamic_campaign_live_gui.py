@@ -1436,7 +1436,11 @@ def test_ato_buttons_open_with_first_snapshot(
     loaded = save_and_load(game, tmp_path / "loaded.retribution")
     assert loaded.live.awaiting_pickup
     gate = threading.Event()
-    fake = serve([gate, event("state", state(loaded, 1))])
+    # Two snapshots: the pick-up's check runs on the first once the second
+    # came (no entry later than the first is read).
+    fake = serve(
+        [gate, event("state", state(loaded, 1)), event("state", state(loaded, 2))]
+    )
     win = main_window(fake, loaded)
     packages = win.ato_panel.package_panel
     flights = win.ato_panel.flight_panel
@@ -1520,7 +1524,10 @@ def test_quit_autosave_after_following(
     loaded = followed_save.game
     path = persistency.dynamic_autosave_path()
     path.write_bytes(b"the autosave the status named")
-    win = main_window(serve([followed_save.running(3, 1180.0)]), loaded)
+    fake = serve([followed_save.running(3, 1180.0)])
+    # An entry later than the snapshot: the pick-up's check may run on it.
+    fake.add(1)
+    win = main_window(fake, loaded)
     pumped_until(app, lambda: following(loaded))
 
     boxes.answer = QMessageBox.StandardButton.No
@@ -1707,7 +1714,6 @@ def test_overdue_flight_deleted_while_following(
     assert package not in game.blue.ato.packages
     assert squadron.untasked_aircraft == untasked + 2
     assert overdue_lines(caplog) == [f"Overdue: deleted 1 flights: {flight}"]
-    assert win.live_losses.overdue_deleted == 1
     assert commands.requests == []
 
 
@@ -1750,7 +1756,6 @@ def test_overdue_flight_in_open_dialog_waits(
     assert flight not in ato_flights(game)
     assert squadron.untasked_aircraft == untasked + 2
     assert overdue_lines(caplog) == [f"Overdue: deleted 1 flights: {flight}"]
-    assert win.live_losses.overdue_deleted == 1
     assert commands.requests == []
 
 
@@ -1832,7 +1837,6 @@ def test_overdue_flight_moved_in_dialog_kept(
 
     assert o.flight in ato_flights(o.game)
     assert overdue_lines(caplog) == []
-    assert o.win.live_losses.overdue_deleted == 0
 
 
 def test_overdue_flight_failed_in_dialog_kept(

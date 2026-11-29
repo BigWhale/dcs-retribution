@@ -70,9 +70,6 @@ class LiveLosses(QObject):
         # Flights waiting for their package or edit-flight dialog to close, by
         # dialog: the flight, and why it leaves.
         self._deferred: dict[QDialog, list[tuple[Flight, Reason]]] = {}
-        #: Overdue flights deleted; the link's controller resets it at a
-        #: pick-up.
-        self.overdue_deleted = 0
         link.events_received.connect(self._on_events)
         link.verdict_changed.connect(self._on_verdict)
         link.losses = self
@@ -92,18 +89,20 @@ class LiveLosses(QObject):
         return game
 
     @Slot(object)
-    def delete_overdue(self, flights: list[Flight]) -> None:
+    def delete_overdue(self, flights: list[Flight]) -> int:
         """The overdue flights leave the ATO, their aircraft and pilots free
-        again; one open in a dialog when that dialog closes."""
+        again; one open in a dialog when that dialog closes. How many left
+        now."""
         game = self._dynamic_game()
         if game is None:
-            return
+            return 0
         events = GameUpdateEvents()
         deleted = [f for f in flights if self._remove(f, "overdue", events)]
         if not deleted:
-            return
+            return 0
         self._settle(game, deleted, events)
-        self._count_overdue(deleted)
+        self._log_overdue(deleted)
+        return len(deleted)
 
     @Slot(object)
     def _on_events(self, batch: EventBatch) -> None:
@@ -222,7 +221,7 @@ class LiveLosses(QObject):
         if not removed:
             return
         self._settle(game, removed, events)
-        self._count_overdue(overdue)
+        self._log_overdue(overdue)
 
     def _settle(
         self, game: Game, removed: list[Flight], events: GameUpdateEvents
@@ -244,10 +243,9 @@ class LiveLosses(QObject):
         )
         EventStream.put_nowait(events)
 
-    def _count_overdue(self, deleted: list[Flight]) -> None:
+    def _log_overdue(self, deleted: list[Flight]) -> None:
         if not deleted:
             return
-        self.overdue_deleted += len(deleted)
         names = ", ".join(str(f) for f in deleted)
         log.info(f"Overdue: deleted {len(deleted)} flights: {names}")
 
