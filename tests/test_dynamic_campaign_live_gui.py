@@ -1667,3 +1667,87 @@ def test_send_damage_fails_otherwise(caplog: pytest.LogCaptureFixture) -> None:
         "Damage: failed (boom) after 0 applied; 2 of 2 units not sent, "
         "they stay at full life"
     )
+
+
+def overdue_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """The lines `Overdue: deleted N flights: ...`."""
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.getMessage().startswith("Overdue: deleted ")
+    ]
+
+
+def test_overdue_flight_deleted_while_following(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
+    use_commands(monkeypatch, commands)
+    flight = plan_by_hand(game, 2)
+    package, squadron = flight.package, flight.squadron
+    untasked = squadron.untasked_aircraft
+    # The mission's clock is 10 minutes past the flight's start.
+    start = flight.flight_plan.startup_time()
+    win = main_window(serve([event("state", state(game, 10, start=start))]), game)
+    launcher = win.flight_launcher
+    pumped_until(app, lambda: following(game) and launcher.receiving)
+
+    launcher.check()
+    app.processEvents()
+
+    assert flight not in ato_flights(game)
+    assert package not in game.blue.ato.packages
+    assert squadron.untasked_aircraft == untasked + 2
+    assert overdue_lines(caplog) == [f"Overdue: deleted 1 flights: {flight}"]
+    assert win.live_losses.overdue_deleted == 1
+    assert commands.requests == []
+
+
+def test_overdue_flight_in_open_dialog_waits(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
+    monkeypatch.setattr(Dialog, "edit_flight_dialog", None)
+    use_commands(monkeypatch, commands)
+    flight = plan_by_hand(game, 2)
+    squadron = flight.squadron
+    untasked = squadron.untasked_aircraft
+    start = flight.flight_plan.startup_time()
+    win = main_window(serve([event("state", state(game, 10, start=start))]), game)
+    launcher = win.flight_launcher
+    pumped_until(app, lambda: following(game) and launcher.receiving)
+    uiconstants.load_event_icons()  # the dialog's window icon
+    package_model: PackageModel = win.game_model.ato_model.package_models.acquire(
+        flight.package
+    )
+    Dialog.open_edit_flight_dialog(package_model, flight)
+    dialog = Dialog.edit_flight_dialog
+    assert dialog is not None and dialog.isVisible()
+
+    launcher.check()
+    launcher.check()  # found overdue again a tick later: still waits
+    app.processEvents()
+    assert flight in ato_flights(game)
+    assert overdue_lines(caplog) == []
+
+    dialog.reject()
+    app.processEvents()
+    assert flight not in ato_flights(game)
+    assert squadron.untasked_aircraft == untasked + 2
+    assert overdue_lines(caplog) == [f"Overdue: deleted 1 flights: {flight}"]
+    assert win.live_losses.overdue_deleted == 1
+    assert commands.requests == []

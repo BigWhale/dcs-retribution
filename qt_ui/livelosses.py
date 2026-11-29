@@ -16,13 +16,20 @@ the lists follow. A flight whose package is open in the package dialog, or
 which is open in the edit-flight dialog, is removed when that dialog closes;
 until then it stays where it is. The map gets the batch's events once per
 batch.
+
+An overdue flight (not launched, its start more than `OVERDUE_S` ago) leaves
+the ATO the same way when the launcher hands it over (`delete_overdue`), its
+aircraft and pilots free again in its squadron; one log line per call that
+deletes. One open in a dialog is deleted when the dialog closes, unless it is
+launched or on its way meanwhile, or no longer overdue (its start moved, or
+the campaign's mission is not followed any more).
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from typing import Optional
+from typing import Literal, Optional
 
 from PySide6.QtCore import QObject, QTimer, Slot
 from PySide6.QtWidgets import QDialog
@@ -30,11 +37,14 @@ from PySide6.QtWidgets import QDialog
 from game import Game, persistency
 from game.ato.flight import Flight
 from game.companionlink.eventlog import EventBatch
+from game.companionlink.launching import overdue_flights
 from game.companionlink.livelosses import LiveBatch, apply_entries, settle
+from game.companionlink.livestate import LiveStateContext
 from game.server import EventStream
 from game.sim import GameUpdateEvents
 from qt_ui.companionlinkcontroller import CompanionLinkController
 from qt_ui.dialogs import Dialog
+from qt_ui.flightlauncher import flight_locked
 from qt_ui.models import GameModel, PackageModel
 
 log = logging.getLogger(__name__)
@@ -43,6 +53,10 @@ log = logging.getLogger(__name__)
 CHUNK = 500
 #: A batch slower than this many milliseconds is also logged as a warning.
 SLOW_MS = 250
+
+#: Why a flight leaves the ATO: every unit dead or landed, its departure
+#: captured before it launched, or its start long passed.
+Reason = Literal["finished", "stranded", "overdue"]
 
 
 class LiveLosses(QObject):
@@ -53,8 +67,11 @@ class LiveLosses(QObject):
         self._game_model: Optional[GameModel] = None
         self._game: Optional[Game] = None
         # Flights waiting for their package or edit-flight dialog to close, by
-        # dialog: the flight, and whether it was stranded (not finished).
-        self._deferred: dict[QDialog, list[tuple[Flight, bool]]] = {}
+        # dialog: the flight, and why it leaves.
+        self._deferred: dict[QDialog, list[tuple[Flight, Reason]]] = {}
+        #: Overdue flights deleted; the link's controller resets it at a
+        #: pick-up.
+        self.overdue_deleted = 0
         link.events_received.connect(self._on_events)
         link.verdict_changed.connect(self._on_verdict)
 
@@ -71,6 +88,20 @@ class LiveLosses(QObject):
         if game is None or not game.dynamic_campaign:
             return None
         return game
+
+    @Slot(object)
+    def delete_overdue(self, flights: list[Flight]) -> None:
+        """The overdue flights leave the ATO, their aircraft and pilots free
+        again; one open in a dialog when that dialog closes."""
+        game = self._dynamic_game()
+        if game is None:
+            return
+        events = GameUpdateEvents()
+        deleted = [f for f in flights if self._remove(f, "overdue", events)]
+        if not deleted:
+            return
+        self._settle(game, deleted, events)
+        self._count_overdue(deleted)
 
     @Slot(object)
     def _on_events(self, batch: EventBatch) -> None:
@@ -137,19 +168,19 @@ class LiveLosses(QObject):
     def _remove_flights(self, game: Game, batch: LiveBatch) -> None:
         """The batch's finished and stranded flights leave the ATO."""
         for flight in batch.finished:
-            self._remove(flight, stranded=False, events=batch.events)
+            self._remove(flight, "finished", batch.events)
         for flight in batch.stranded:
             game.message(
                 f"{flight} not launched",
                 f"{flight.departure.name} was captured; the flight is removed from "
                 "its package.",
             )
-            self._remove(flight, stranded=True, events=batch.events)
+            self._remove(flight, "stranded", batch.events)
 
-    def _remove(self, flight: Flight, stranded: bool, events: GameUpdateEvents) -> None:
+    def _remove(self, flight: Flight, reason: Reason, events: GameUpdateEvents) -> bool:
         """Removes the flight through the ATO's models, or when the package
         dialog showing its package, or the edit-flight dialog showing it,
-        closes."""
+        closes. Whether it was removed now."""
         dialog = _dialog_showing(flight)
         if dialog is not None:
             if dialog not in self._deferred:
@@ -160,27 +191,42 @@ class LiveLosses(QObject):
                 )
             waiting = self._deferred[dialog]
             if not any(f is flight for f, _ in waiting):
-                waiting.append((flight, stranded))
-            return
+                waiting.append((flight, reason))
+            return False
         self._delete(flight, events)
+        return True
 
     def _remove_deferred(self, dialog: QDialog) -> None:
         """The dialog closed: its flights waiting leave the ATO; a stranded
-        one launched meanwhile flies on."""
+        one launched meanwhile flies on, and an overdue one launched or on its
+        way meanwhile, or no longer overdue, stays."""
         deferred = self._deferred.pop(dialog, [])
         game = self._dynamic_game()
         if game is None:
             return
         events = GameUpdateEvents()
         removed = []
-        for flight, stranded in deferred:
-            if stranded and flight.launched:
+        overdue = []
+        for flight, reason in deferred:
+            if reason == "stranded" and flight.launched:
+                continue
+            if reason == "overdue" and not _still_overdue(game, flight):
                 continue
             if any(f is flight for f in flight.package.flights):
                 self._delete(flight, events)
                 removed.append(flight)
+                if reason == "overdue":
+                    overdue.append(flight)
         if not removed:
             return
+        self._settle(game, removed, events)
+        self._count_overdue(overdue)
+
+    def _settle(
+        self, game: Game, removed: list[Flight], events: GameUpdateEvents
+    ) -> None:
+        """After flights left the ATO outside a batch: their squadrons free
+        what the ATO does not hold, and the map is told."""
         settle(
             game,
             LiveBatch(
@@ -196,6 +242,13 @@ class LiveLosses(QObject):
         )
         EventStream.put_nowait(events)
 
+    def _count_overdue(self, deleted: list[Flight]) -> None:
+        if not deleted:
+            return
+        self.overdue_deleted += len(deleted)
+        names = ", ".join(str(f) for f in deleted)
+        log.info(f"Overdue: deleted {len(deleted)} flights: {names}")
+
     def _delete(self, flight: Flight, events: GameUpdateEvents) -> None:
         """Removes the flight from its package, and the package from its ATO
         when it is left empty, through the Qt models."""
@@ -208,6 +261,15 @@ class LiveLosses(QObject):
         events.delete_flight(flight)
         if not package.flights and package in ato_model.ato.packages:
             ato_model.cancel_or_abort_package(package)
+
+
+def _still_overdue(game: Game, flight: Flight) -> bool:
+    """Whether the flight is overdue at the mission clock's time, the
+    campaign's own mission followed, and neither launched nor on its way."""
+    if not game.live.following_own_mission or flight_locked(flight):
+        return False
+    now = LiveStateContext.clock().now()
+    return any(f is flight for f in overdue_flights(game, now, set(), set()))
 
 
 def _dialog_showing(flight: Flight) -> Optional[QDialog]:

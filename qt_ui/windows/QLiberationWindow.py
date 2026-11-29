@@ -94,6 +94,8 @@ class QLiberationWindow(QMainWindow):
         self.flight_launcher = FlightLauncher(self.companion_link, self)
         self.flight_launcher.launch_failed.connect(self.on_launch_failed)
         self.live_losses = LiveLosses(self.companion_link, self)
+        # A dynamic campaign's overdue flights are deleted, not launched late.
+        self.flight_launcher.overdue.connect(self.live_losses.delete_overdue)
         self.dynamic_autosave = DynamicAutosave(
             self.companion_link, lambda: self.flight_launcher.launching, self
         )

@@ -36,6 +36,10 @@ still appear in the mission.
 
 At most one flight is launched per tick: each is generated on the GUI thread.
 
+A flight whose start passed more than `OVERDUE_S` ago while nobody launched it
+is never launched: each tick that finds such flights while the campaign's own
+mission is followed hands them over (`overdue`), and the window deletes them.
+
 A flight starts as planned when it is a plane leaving an airfield: Cold, Warm,
 Runway or In flight; anything else (a helicopter, a FOB, a ship, off-map)
 starts in the air over its departure. A Cold or Warm flight takes the spots of
@@ -93,7 +97,7 @@ from game.companionlink.flightspawn import (
     prepare_spawn,
     unit_names,
 )
-from game.companionlink.launching import due_flights
+from game.companionlink.launching import due_flights, overdue_flights
 from game.companionlink.linkstatus import LinkStatus
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.parking import ParkingClaims, ParkingPlan, plan_parking
@@ -159,6 +163,9 @@ class FlightLauncher(QObject):
     launch_started = Signal(object)
     #: Whether flights can be launched now (the link is receiving).
     receiving_changed = Signal(bool)
+    #: The flights found overdue at a tick (a `list[Flight]`, never empty),
+    #: while the campaign's own mission is followed; they are not launched.
+    overdue = Signal(object)
 
     #: The launcher of the main window, for UI that cannot be handed one.
     _current: Optional[FlightLauncher] = None
@@ -265,12 +272,17 @@ class FlightLauncher(QObject):
 
     @Slot()
     def check(self) -> None:
-        """Launches the first flight that is due at the mission clock's time."""
+        """Hands over the flights overdue at the mission clock's time, then
+        launches the first flight that is due."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
         receiving = self._status is LinkStatus.RECEIVING
         now = LiveStateContext.clock().now()
+        if game.live.following_own_mission:
+            overdue = overdue_flights(game, now, self._in_progress, self._failed)
+            if overdue:
+                self.overdue.emit(overdue)
         due = due_flights(game, now, receiving, self._in_progress, self._failed)
         # One a tick: each is generated on the GUI thread, and many may be due
         # at once (a reopened save). The others are due again next tick.
