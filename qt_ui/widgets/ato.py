@@ -140,7 +140,7 @@ class QFlightList(QListView):
             model.deleted.connect(self.disconnect_model)
             self.selectionModel().setCurrentIndex(
                 model.index(0, 0, QModelIndex()),
-                QItemSelectionModel.SelectionFlag.Select,
+                QItemSelectionModel.SelectionFlag.ClearAndSelect,
             )
 
     def disconnect_model(self) -> None:
@@ -493,7 +493,8 @@ class QPackageList(QListView):
         # the player saving a new package, so selecting it helps them view/edit
         # it faster.
         self.selectionModel().setCurrentIndex(
-            self.model().index(first, 0), QItemSelectionModel.SelectionFlag.Select
+            self.model().index(first, 0),
+            QItemSelectionModel.SelectionFlag.ClearAndSelect,
         )
 
     def on_double_click(self, index: QModelIndex) -> None:

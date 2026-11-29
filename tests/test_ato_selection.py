@@ -16,6 +16,9 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QListView  # noqa: E402
 
 from game.ato.flight import Flight  # noqa: E402
+from game.ato.flighttype import FlightType  # noqa: E402
+from game.ato.package import Package  # noqa: E402
+from game.ato.starttype import StartType  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.server import EventStream  # noqa: E402
 from game.sim import GameUpdateEvents  # noqa: E402
@@ -244,3 +247,45 @@ def test_context_menu_on_blank_area_is_ignored(
             QContextMenuEvent.Reason.Mouse, blank, view.mapToGlobal(blank)
         )
         view.contextMenuEvent(event)
+
+
+def test_new_package_replaces_selection_and_selects_its_first_flight(
+    app: QApplication,
+    ato_harness: tuple[QAirTaskingOrderPanel, list[GameUpdateEvents]],
+) -> None:
+    panel, _events = ato_harness
+    pkg_list = panel.package_panel.package_list
+    flt_list = panel.flight_panel.flight_list
+    game = panel.game_model.game
+    assert game is not None
+
+    first_pkg = pkg_list.model().index(0, 0)
+    QTest.mouseClick(
+        pkg_list.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=pkg_list.visualRect(first_pkg).center(),
+    )
+    app.processEvents()
+    assert pkg_list.selectedIndexes() == [first_pkg]
+
+    # A new package of two flights, saved as the package dialog saves it.
+    squadron = next(
+        s for s in game.blue.air_wing.iter_squadrons() if s.untasked_aircraft >= 4
+    )
+    package = Package(squadron.location, game.db.flights, auto_asap=True)
+    flights = [
+        Flight(package, squadron, 2, FlightType.BARCAP, StartType.COLD, None)
+        for _ in range(2)
+    ]
+    for flight in flights:
+        package.add_flight(flight)
+        flight.recreate_flight_plan()
+    package.set_tot_asap(game.conditions.start_time)
+    panel.ato_model.add_package(package)
+    app.processEvents()
+
+    new_row = pkg_list.model().rowCount() - 1
+    assert [i.row() for i in pkg_list.selectedIndexes()] == [new_row]
+    assert pkg_list.selected_item is package
+    assert [i.row() for i in flt_list.selectedIndexes()] == [0]
+    assert flt_list.selected_item is flights[0]
