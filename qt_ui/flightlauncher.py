@@ -40,16 +40,22 @@ A flight whose start passed more than `OVERDUE_S` ago while nobody launched it
 is never launched: each tick that finds such flights while the campaign's own
 mission is followed hands them over (`overdue`), and the window deletes them.
 
+A plane leaving an airfield whose runway the running mission destroyed
+(`game.live.cratered`) is held (`flightstatus.held`), whatever its start type:
+it is not launched, neither due nor overdue (DCS put a runway start's aircraft
+there all on the field's point in the air, where they collided). Each tick
+logs a held flight whose start has passed, once per flight and mission, and
+hands it over (`held`) for the ATO to show it unable to take off. Launch now
+refuses a held flight with the reason (`launch_failed`), without failing it:
+after Continue the runway is whole again, and it is overdue like any other.
+
 A flight starts as planned when it is a plane leaving an airfield: Cold, Warm,
 Runway or In flight; anything else (a helicopter, a FOB, a ship, off-map)
-starts in the air over its departure, and so does a flight from an airfield
-whose runway the running mission destroyed (`game.live.cratered`): DCS put a
-runway start's aircraft there all on the field's point in the air, where they
-collided. A Cold or Warm flight takes the spots of parked spare planes of its
-type and side first, then free spots (`plan_parking`, on the GUI thread: it
-touches the theater's pydcs airport). The worker despawns those spares before
-it asks for the spawn; a despawn that fails (other than a group already gone)
-fails the launch before anything is spawned. Without
+starts in the air over its departure. A Cold or Warm flight takes the spots of
+parked spare planes of its type and side first, then free spots (`plan_parking`,
+on the GUI thread: it touches the theater's pydcs airport). The worker despawns
+those spares before it asks for the spawn; a despawn that fails (other than a
+group already gone) fails the launch before anything is spawned. Without
 enough spots the flight starts in the air, with a warning in the log. The
 spots and spares are claimed (`ParkingClaims`) before the worker starts and
 held while the launch is on its way and a snapshot's age after, so a second
@@ -77,6 +83,7 @@ import re
 import threading
 import time
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Optional
 
 from dcs.terrain.terrain import ParkingSlot
@@ -100,6 +107,7 @@ from game.companionlink.flightspawn import (
     prepare_spawn,
     unit_names,
 )
+from game.companionlink import flightstatus
 from game.companionlink.launching import due_flights, overdue_flights
 from game.companionlink.linkstatus import LinkStatus
 from game.companionlink.livestate import LiveStateContext
@@ -169,6 +177,9 @@ class FlightLauncher(QObject):
     #: The flights found overdue at a tick (a `list[Flight]`, never empty),
     #: while the campaign's own mission is followed; they are not launched.
     overdue = Signal(object)
+    #: A Flight held at a runway the mission destroyed, the first tick past
+    #: its start in a mission; it is not launched.
+    held = Signal(object)
 
     #: The launcher of the main window, for UI that cannot be handed one.
     _current: Optional[FlightLauncher] = None
@@ -206,6 +217,9 @@ class FlightLauncher(QObject):
         self._ids = IdAllocator()
         self._sent_names: set[str] = set()
         self._parking = ParkingClaims()
+        # The held flights logged, each with the mission (boot, session) it
+        # was held in.
+        self._told_held: set[tuple[tuple[str, int], Flight]] = set()
         # Whether the held names could not be had at the last ask (logged).
         self._held_failed = False
         self._timer = QTimer(self)
@@ -271,17 +285,28 @@ class FlightLauncher(QObject):
         """Launches the flight now, through the same path as the check.
 
         A flight that failed before is tried again; one on its way already,
-        or launched, is left alone.
+        or launched, is left alone. A held flight is refused with the reason
+        (`launch_failed`), and not failed.
         """
         if flight in self._in_progress or flight.launched:
+            return
+        game = self._game
+        if game is not None and flightstatus.held(game, flight):
+            message = (
+                f"{flight} was not launched: the runway at "
+                f"{flight.departure.name} was destroyed in this mission"
+            )
+            log.warning("Launch: %s", message)
+            self.launch_failed.emit(flight, message)
             return
         self._failed.discard(flight)
         self._launch(flight)
 
     @Slot()
     def check(self) -> None:
-        """Hands over the flights overdue at the mission clock's time, then
-        launches the first flight that is due."""
+        """Hands over the flights overdue at the mission clock's time and
+        those held past their start, then launches the first flight that is
+        due."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -291,11 +316,36 @@ class FlightLauncher(QObject):
             overdue = overdue_flights(game, now, self._in_progress, self._failed)
             if overdue:
                 self.overdue.emit(overdue)
+            self._hand_over_held(game, now)
         due = due_flights(game, now, receiving, self._in_progress, self._failed)
         # One a tick: each is generated on the GUI thread, and many may be due
         # at once (a reopened save). The others are due again next tick.
         if due:
             self._launch(due[0])
+
+    def _hand_over_held(self, game: Game, now: Optional[datetime]) -> None:
+        """Logs and hands over (`held`) each held flight whose start is at or
+        before `now`, once per flight in the snapshot's mission."""
+        snapshot = LiveStateContext.get()
+        if snapshot is None:
+            return
+        mission = (snapshot.boot, snapshot.session)
+        for ato in (game.blue.ato, game.red.ato):
+            for package in ato.packages:
+                for flight in package.flights:
+                    status = flightstatus.status_of(game, flight, now)
+                    if status is not flightstatus.FlightStatus.UNABLE_TO_TAKE_OFF:
+                        continue
+                    if (mission, flight) in self._told_held:
+                        continue
+                    self._told_held.add((mission, flight))
+                    log.warning(
+                        "Launch: %s held: the runway at %s was destroyed in "
+                        "this mission",
+                        flight,
+                        flight.departure.name,
+                    )
+                    self.held.emit(flight)
 
     def _launch(self, flight: Flight) -> None:
         game = self._game
@@ -583,6 +633,7 @@ class FlightLauncher(QObject):
         self._ids = IdAllocator()
         self._sent_names = set()
         self._parking = ParkingClaims()
+        self._told_held = set()
 
     def _held_names(self) -> frozenset[str]:
         """The names the companion holds in its mission, or none when it
@@ -614,22 +665,12 @@ class FlightLauncher(QObject):
         """The start type the flight is generated with, and its spots.
 
         A plane leaving an airfield starts as planned, anything else in the
-        air; so does a plane leaving an airfield whose runway the mission
-        destroyed. A Cold or Warm start gets its spots from the snapshot, or
-        starts in the air if there are too few. Not claimed yet.
+        air. A Cold or Warm start gets its spots from the snapshot, or starts
+        in the air if there are too few. Not claimed yet. (A held flight is
+        never launched.)
         """
         departure = flight.departure
         if flight.unit_type.helicopter or not isinstance(departure, Airfield):
-            return StartType.IN_FLIGHT, None
-        if flight.start_type is StartType.IN_FLIGHT:
-            return StartType.IN_FLIGHT, None
-        if departure.name in game.live.cratered:
-            log.warning(
-                "%s: the runway at %s was destroyed in this mission; "
-                "starting in the air",
-                flight,
-                departure.name,
-            )
             return StartType.IN_FLIGHT, None
         start_type = flight.start_type
         if start_type not in (StartType.COLD, StartType.WARM):

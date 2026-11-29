@@ -31,6 +31,8 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 from game import persistency  # noqa: E402
 from game.companionlink import saveindex  # noqa: E402
 from game.ato.flight import Flight  # noqa: E402
+from game.ato.flighttype import FlightType  # noqa: E402
+from game.ato.package import Package  # noqa: E402
 from game.ato.starttype import StartType  # noqa: E402
 from game.companionlink.commands import (  # noqa: E402
     CompanionCommands,
@@ -54,6 +56,7 @@ from game.server import EventStream  # noqa: E402
 from game.server.eventstream.models import GameUpdateEventsJs  # noqa: E402
 from game.sim import GameUpdateEvents  # noqa: E402
 from game.theater import Player  # noqa: E402
+from game.theater.controlpoint import Airfield  # noqa: E402
 from qt_ui import (  # noqa: E402
     companionlinkcontroller,
     dynamicautosave,
@@ -72,6 +75,7 @@ from qt_ui.models import GameModel, PackageModel  # noqa: E402
 from qt_ui.simcontroller import SimController  # noqa: E402
 from qt_ui.uiflags import UiFlags  # noqa: E402
 from qt_ui.widgets.QTopPanel import QTopPanel  # noqa: E402
+from qt_ui.widgets.ato import FlightDelegate  # noqa: E402
 from qt_ui.windows.GameUpdateSignal import GameUpdateSignal  # noqa: E402
 from qt_ui.windows.QLiberationWindow import QLiberationWindow  # noqa: E402
 import qt_ui.windows.QLiberationWindow as liberation_window  # noqa: E402
@@ -518,66 +522,217 @@ def test_sent_flight_losses_applied_before_confirmed(
         launcher.stop()
 
 
-@pytest.mark.parametrize(
-    "start_type", [StartType.RUNWAY, StartType.COLD, StartType.WARM]
-)
-def test_ground_start_from_destroyed_runway_starts_in_the_air(
+def ato_text(w: Window, flight: Flight) -> str:
+    """The ATO's third line for the flight, as its flight list draws it."""
+    model = PackageModel(flight.package, w.game_model)
+    row = flight.package.flights.index(flight)
+    delegate = FlightDelegate(flight.package, w.game_model)
+    return delegate.text_for(model.index(row, 0), 2, 0)
+
+
+def before_start(flight: Flight) -> datetime:
+    """The start of a mission whose clock is ten minutes before the flight's
+    start at its minute 0: `state(game, m, start=before_start(flight))`."""
+    return flight.flight_plan.startup_time() - timedelta(minutes=10)
+
+
+def held_line(flight: Flight) -> str:
+    return (
+        f"Launch: {flight} held: the runway at {flight.departure.name} was "
+        "destroyed in this mission"
+    )
+
+
+def messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.getMessage() for r in caplog.records]
+
+
+@pytest.fixture
+def at_destroyed_runway(
     serve: Callable[..., FakeCompanion],
     window: Callable[[FakeCompanion], Window],
     game: Game,
     commands: FakeCommands,
     monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Callable[[Flight, list[Item]], tuple[Window, FlightLauncher]]]:
+    """Opens the window and a launcher on the campaign's mission, its first
+    snapshot nine minutes before `flight`'s start, then destroys the runway of
+    the flight's departure (the airfield's `dead` entry, applied). `script` is
+    the rest of the stream: the first items are put in front of it, in place,
+    so its last items can still be set. Launches go to the fake command port,
+    accepted and never confirmed."""
+    use_commands(monkeypatch, commands)
+    commands.statuses = ["waiting"]
+    launchers: list[FlightLauncher] = []
+
+    def open_at(flight: Flight, script: list[Item]) -> tuple[Window, FlightLauncher]:
+        field = flight.departure.name
+        dead = threading.Event()
+        script[0:0] = [
+            event("state", state(game, 1, start=before_start(flight))),
+            dead,
+            event("events", "{}"),
+        ]
+        fake = serve(script)
+        w = window(fake)
+        launcher = launcher_on(w, game)
+        launchers.append(launcher)
+        w.wait_for(lambda: following(game) and launcher.receiving)
+        with fake.lock:
+            fake.entries.append(
+                entry(1, "dead", unit={"name": field, "type": field, "side": 2})
+            )
+        dead.set()
+        w.wait_for(lambda: game.live.cursor == 1)
+        return w, launcher
+
+    yield open_at
+    end_launches(commands)
+    for launcher in launchers:
+        launcher.stop()
+
+
+@pytest.mark.parametrize(
+    "start_type",
+    [StartType.RUNWAY, StartType.COLD, StartType.WARM, StartType.IN_FLIGHT],
+)
+def test_flight_held_at_destroyed_runway(
+    at_destroyed_runway: Callable[..., tuple[Window, FlightLauncher]],
+    game: Game,
+    commands: FakeCommands,
     caplog: pytest.LogCaptureFixture,
     start_type: StartType,
 ) -> None:
     """As FROGMOUTH Strike on lake (2026-11-22): a runway start from a field
     whose runway the mission had destroyed; DCS put all four aircraft on the
-    field's point in the air, and they collided."""
+    field's point in the air, and they collided. A closed runway is closed:
+    the flight is not spawned, and it stays past the overdue time."""
     caplog.set_level(logging.INFO)
-    monkeypatch.setattr(
-        liberation_install, "companion_command_address", lambda: commands.address
+    flight = plan_by_hand(game, 4)
+    flight.start_type = start_type
+    later = threading.Event()
+    # Three minutes past the flight's start: past the overdue time.
+    w, launcher = at_destroyed_runway(
+        flight, [later, event("state", state(game, 13, start=before_start(flight)))]
     )
-    monkeypatch.setattr(
-        liberation_install, "companion_command_token", lambda: COMMAND_TOKEN
+    held: list[Flight] = []
+    overdue: list[list[Flight]] = []
+    launcher.held.connect(held.append)
+    launcher.overdue.connect(overdue.append)
+
+    later.set()
+    w.wait_for(lambda: held_line(flight) in messages(caplog))
+    launcher.check()  # later ticks find it held again
+    launcher.check()
+    w.pump()
+
+    assert messages(caplog).count(held_line(flight)) == 1
+    assert held == [flight]
+    assert overdue == []
+    assert commands.requests == []
+    assert flight in ato_flights(game)
+    assert ato_text(w, flight) == "Unable to take off"
+
+
+def test_launch_now_refuses_held_flight(
+    at_destroyed_runway: Callable[..., tuple[Window, FlightLauncher]],
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    flight = plan_by_hand(game, 4)
+    field = flight.departure.name
+    w, launcher = at_destroyed_runway(flight, [])
+    failed: list[tuple[Flight, str]] = []
+    launcher.launch_failed.connect(lambda f, message: failed.append((f, message)))
+
+    launcher.launch_now(flight)
+    w.pump()
+
+    said = (
+        f"{flight} was not launched: the runway at {field} was destroyed in "
+        "this mission"
     )
-    commands.statuses = ["waiting"]  # accepted, never confirmed
+    assert failed == [(flight, said)]
+    assert f"Launch: {said}" in [
+        r.getMessage() for r in caplog.records if r.levelno == logging.WARNING
+    ]
+    # Not failed: after Continue it is overdue like any other flight.
+    assert launcher.has_failed(flight) is False
+    assert not launcher.is_busy(flight) and not flight.launched
+    assert commands.requests == []
 
-    gate = threading.Event()
-    fake = serve([event("state", state(game, 1)), gate, event("events", "{}")])
-    w = window(fake)
-    launcher = FlightLauncher(w.link)
-    launcher.confirm_warn_s = launcher.confirm_cap_s = 1.0
-    launcher.set_game(game)
-    try:
-        w.wait_for(lambda: following(game) and launcher.receiving)
-        flight = plan_by_hand(game, 4)
-        flight.start_type = start_type
-        field = flight.departure.name
-        with fake.lock:
-            fake.entries.append(
-                entry(1, "dead", unit={"name": field, "type": field, "side": 2})
-            )
-        gate.set()
-        w.wait_for(lambda: game.live.cursor == 1)
 
-        launcher.launch_now(flight)
-        w.wait_for(lambda: len(commands.requests) == 1)
+def test_helicopter_launches_from_destroyed_runway(
+    at_destroyed_runway: Callable[..., tuple[Window, FlightLauncher]],
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Helicopters are never held. The campaign's are all at FOBs, so one
+    squadron moves to the planes' airfield first; a CAS at the front line (a
+    helicopter flies no BARCAP)."""
+    caplog.set_level(logging.INFO)
+    squadrons = list(game.blue.air_wing.iter_squadrons())
+    airfield = next(s.location for s in squadrons if isinstance(s.location, Airfield))
+    squadron = next(
+        s for s in squadrons if s.aircraft.helicopter and s.untasked_aircraft >= 2
+    )
+    squadron.relocate_to(airfield)
+    package = Package(next(game.theater.conflicts()), game.db.flights, auto_asap=True)
+    flight = Flight(package, squadron, 2, FlightType.CAS, StartType.COLD, None)
+    package.add_flight(flight)
+    flight.recreate_flight_plan()
+    package.set_tot_asap(game.conditions.start_time)
+    game.blue.ato.add_package(package)
+    assert flight.departure is airfield
+    due = threading.Event()
+    # A minute past the flight's start: due.
+    w, launcher = at_destroyed_runway(
+        flight, [due, event("state", state(game, 11, start=before_start(flight)))]
+    )
 
-        # An air start: DCS flies the wingmen in formation, apart (1219 m at
-        # every air start on lake), whatever the table's positions.
-        group = commands.requests[0][0]["group"]
-        first = next(iter(group["route"]["points"].values()))
-        assert first["type"] == "Turning Point"
-        assert "airdromeId" not in first
-        assert len(group["units"]) == 4
-        assert not any("parking" in u for u in group["units"].values())
-        assert (
-            f"{flight}: the runway at {field} was destroyed in this mission; "
-            "starting in the air"
-        ) in [r.getMessage() for r in caplog.records]
-    finally:
-        end_launches(commands)
-        launcher.stop()
+    due.set()
+    w.wait_for(lambda: len(commands.requests) == 1)
+
+    assert airfield.name in game.live.cratered
+    assert held_line(flight) not in messages(caplog)
+
+
+def test_held_flight_overdue_after_new_mission(
+    at_destroyed_runway: Callable[..., tuple[Window, FlightLauncher]],
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Continue's mission has the runway whole again: the flight is no longer
+    held, and overdue like any other, so the window deletes it."""
+    caplog.set_level(logging.INFO)
+    flight = plan_by_hand(game, 4)
+    start = before_start(flight)
+    later, next_mission = threading.Event(), threading.Event()
+    script: list[Item] = [
+        later,
+        event("state", state(game, 13, start=start)),
+        next_mission,
+        "",  # the campaign's next mission, under its new marker
+    ]
+    w, launcher = at_destroyed_runway(flight, script)
+    overdue: list[list[Flight]] = []
+    launcher.overdue.connect(overdue.append)
+    later.set()
+    w.wait_for(lambda: held_line(flight) in messages(caplog))
+    assert overdue == []
+
+    game.live.new_marker()  # as Continue writes the campaign's next mission
+    script[-1] = event("state", state(game, 13, boot="b2", start=start))
+    next_mission.set()
+    w.wait_for(lambda: bool(overdue))
+
+    assert game.live.cratered == set()
+    assert overdue[0] == [flight]
+    assert commands.requests == []
 
 
 def test_spawn_confirmed_after_mission_turned_foreign(

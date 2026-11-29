@@ -34,6 +34,8 @@ from game.ato.flight import Flight
 from game.ato.flightstate import Uninitialized, WaitingForStart
 from game.ato.flightstate.waitingforstart import waiting_for
 from game.ato.package import Package
+from game.companionlink.flightstatus import status_of
+from game.companionlink.livestate import LiveStateContext
 from game.companionlink.missionclock import dated_time
 from game.server import EventStream
 from game.sim import GameUpdateEvents
@@ -80,9 +82,14 @@ class FlightDelegate(TwoColumnRowDelegate):
             missing_pilots = flight.missing_pilots
             return f"Missing pilots: {flight.missing_pilots}" if missing_pilots else ""
         elif (row, column) == (2, 0):
-            if flight.launched and flight.coalition.game.dynamic_campaign:
+            game = flight.coalition.game
+            if flight.launched and game.dynamic_campaign:
                 return IN_FLIGHT
-            if flight.coalition.game.dynamic_campaign and isinstance(
+            if game.dynamic_campaign:
+                status = status_of(game, flight, LiveStateContext.clock().now())
+                if status is not None:
+                    return status.value
+            if game.dynamic_campaign and isinstance(
                 flight.state, (Uninitialized, WaitingForStart)
             ):
                 return self.waiting_text(flight)
@@ -716,11 +723,12 @@ class QAirTaskingOrderPanel(QSplitter):
             launcher.launched.connect(self.on_launch_changed)
             launcher.launch_failed.connect(self.on_launch_changed)
             launcher.receiving_changed.connect(self.on_launch_changed)
+            launcher.held.connect(self.on_launch_changed)
 
     def on_launch_changed(self, *_args: object) -> None:
-        """A flight's launch began or ended, or a snapshot came: redraws the
-        ATO and its buttons (the first followed snapshot opens planning after
-        a load, Begin or Continue)."""
+        """A flight's launch began or ended, a flight was held, or a snapshot
+        came: redraws the ATO and its buttons (the first followed snapshot
+        opens planning after a load, Begin or Continue)."""
         for ato_model in (self.game_model.ato_model, self.game_model.red_ato_model):
             ato_model.on_sim_update(GameUpdateEvents())
         package_model = self.flight_panel.package_model
