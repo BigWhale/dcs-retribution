@@ -227,8 +227,9 @@ class CampaignMission(QObject):
         self, game: Game, path: Path, write: Callable[[Game, Path], object]
     ) -> bool:
         """Writes the mission with `write`; on success the game records the
-        file's name and the save index notes the mission. On a failure, which
-        leaves the game as it was, says so; whether it was written."""
+        file's name and the save index notes the mission (a failure of the
+        index only logged). On a failure, which leaves the game as it was,
+        says so; whether it was written."""
         try:
             write(game, path)
         except Exception as ex:
@@ -241,9 +242,12 @@ class CampaignMission(QObject):
             )
             return False
         game.live.mission_file = path.name
-        saveindex.record_mission(
-            persistency.save_dir(), game.live, path.name, datetime.now(timezone.utc)
-        )
+        try:
+            saveindex.record_mission(
+                persistency.save_dir(), game.live, path.name, datetime.now(timezone.utc)
+            )
+        except Exception:
+            log.exception("Save index: noting %s failed", path.name)
         return True
 
     def _write_from_game(self, game: Game, path: Path) -> None:

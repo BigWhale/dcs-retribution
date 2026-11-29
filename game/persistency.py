@@ -454,10 +454,15 @@ def _mark_saved(game: Game) -> None:
 
 def _index_save(game: Game, path: str) -> None:
     """A dynamic campaign that has begun notes the save written to `path` in
-    the save index beside the saves."""
+    the save index beside the saves. A failure is logged and never fails the
+    save."""
     live = getattr(game, "live", None)  # None: a save from before the record
-    if game.dynamic_campaign and game.turn > 0 and live is not None:
+    if not (game.dynamic_campaign and game.turn > 0 and live is not None):
+        return
+    try:
         saveindex.record_save(save_dir(), path, live, datetime.now(timezone.utc))
+    except Exception:
+        logging.exception("Save index: noting %s failed", path)
 
 
 def load_game(path: str) -> Optional[Game]:

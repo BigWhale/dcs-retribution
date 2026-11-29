@@ -50,6 +50,12 @@ CAMPAIGN = Path("resources/campaigns/golan_heights_lite.yaml")
 T0 = datetime(2026, 11, 29, 10, 0, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def nothing_told(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with no index error told yet."""
+    monkeypatch.setattr(saveindex, "_told", None)
+
+
 @pytest.fixture
 def folder(saved_games: Path) -> Iterator[Path]:
     """The saves folder, without an index before and after."""
@@ -256,6 +262,32 @@ def test_index_unwritable_save_still_succeeds(
     assert len(told) == 1 and told[0].startswith(f"Save index: writing {index} failed")
 
 
+def test_index_failing_never_fails_save(
+    begun: Game,
+    folder: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def fail(*_args: Any) -> None:
+        raise RuntimeError("no saves folder")
+
+    monkeypatch.setattr(saveindex, "record_save", fail)
+    game = begun
+    game.savepath = str(tmp_path / "still-saved.retribution")
+
+    with caplog.at_level(logging.WARNING):
+        assert persistency.save_game(game)
+        assert persistency.autosave(game)
+
+    assert Path(game.savepath).exists()
+    told = [r.getMessage() for r in caplog.records if "Save index" in r.getMessage()]
+    assert told == [
+        f"Save index: noting {game.savepath} failed",
+        f"Save index: noting {persistency.dynamic_autosave_path()} failed",
+    ]
+
+
 def test_begin_and_continue_recorded(
     serve: Callable[..., FakeCompanion],
     window: Callable[..., Window],
@@ -288,6 +320,35 @@ def test_begin_and_continue_recorded(
         (campaign, begun_marker, first),
         (campaign, game.live.marker, second),
     ]
+
+
+def test_index_failing_never_fails_begin(
+    serve: Callable[..., FakeCompanion],
+    window: Callable[..., Window],
+    mission_of: Callable[[Window], CampaignMission],
+    commands: FakeCommands,
+    boxes: Boxes,
+    folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def fail(*_args: Any) -> None:
+        raise RuntimeError("no saves folder")
+
+    monkeypatch.setattr(saveindex, "record_mission", fail)
+    game = new_game(dynamic=True, squadrons_start_full=True, campaign_file=CAMPAIGN)
+    w = window(serve([]), game)
+    mission = mission_of(w)
+    boxes.answer = QMessageBox.StandardButton.Ok
+
+    with caplog.at_level(logging.WARNING):
+        mission.begin()
+
+    file = game.live.mission_file
+    assert file is not None and persistency.mission_path_for(file).exists()
+    w.wait_for(lambda: commands.loads == [file])
+    told = [r.getMessage() for r in caplog.records if "Save index" in r.getMessage()]
+    assert told == [f"Save index: noting {file} failed"]
 
 
 def test_index_trimmed(folder: Path, tmp_path: Path) -> None:
