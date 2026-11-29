@@ -311,23 +311,20 @@ class CampaignMission(QObject):
     def _write_from_game(self, game: Game, path: Path) -> None:
         """Writes the mission from the game as it stands, the ATO's flights
         with it, under a new marker; then keeps its name map and retires the
-        campaign's earlier missions. A failure puts the marker back and
-        raises."""
+        campaign's earlier missions. A failure puts the record back as it
+        was (`LiveRecord.writing`) and raises."""
         record = game.live
-        marker, written_map = record.marker, record.written_map
-        planning_open = record.planning_open
         # Written beside `path` and moved onto it whole.
         temporary = path.with_name(path.name + ".tmp")
         try:
-            record.new_marker()
-            # A sim of the game as it stands: the flights planned since the
-            # last turn are in it.
-            self.sim_controller.recreate_game_loop(game)
-            self.sim_controller.generate_miz(temporary)
-            os.replace(temporary, path)
+            # A failure puts the record back as it was.
+            with record.writing():
+                # A sim of the game as it stands: the flights planned since
+                # the last turn are in it.
+                self.sim_controller.recreate_game_loop(game)
+                self.sim_controller.generate_miz(temporary)
+                os.replace(temporary, path)
         except BaseException:
-            record.marker, record.written_map = marker, written_map
-            record.planning_open = planning_open
             with contextlib.suppress(OSError):
                 temporary.unlink(missing_ok=True)
             raise

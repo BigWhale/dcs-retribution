@@ -34,7 +34,9 @@ any more but a picked-up one.
 A mission picked up (the save's own, however long after the save) first has
 the spawns after the save adopted by the save's flights (`adopt_spawns`), then
 its entries since the save replayed (the verdict's change drains them), while
-the record checks it (`game.live.checking`: not followed, nothing launched).
+the record checks it (`game.live.checking`: not followed, nothing launched;
+the live map, the clock and the snapshot signal do not follow it, and the
+status says `Companion: checking the running mission against this save`).
 The mismatch check runs once no entry is held, every adopted spawn has
 settled, and a snapshot of the mission is covered by the event log:
 
@@ -57,7 +59,8 @@ the entries read are later than it, else the one before it on the stream); it
 outlives the link being stopped and started again for the same game. A spawn
 no flight was found for, or a flight in the air gone from the mission without
 a record (`vanished_flights`), holds the mission (`end_check` with the
-reason); otherwise it is followed, the flights overdue by then are
+reason) and gives back the flights the check adopted (not launched, their
+units unmapped; the entries replayed stay applied); otherwise it is followed, the flights overdue by then are
 deleted (`LiveLosses.delete_overdue`), and the status shows how long after
 the save it was picked up and how many were deleted (`pickup_note`) while it
 is followed. A mission not picked up, or held, shows the save of it the save
@@ -350,6 +353,7 @@ class CompanionLinkController(QObject):
             load_failed=self._load_failed,
             # Only while the gate is on: Continue ends it between snapshots.
             awaiting=self._awaiting_port and live is not None and live.awaiting_pickup,
+            checking=live is not None and live.checking,
             matching=self._matching[1] if self._matching is not None else None,
         )
 
@@ -507,8 +511,14 @@ class CompanionLinkController(QObject):
                 self.status_changed.emit(self._status)
         if was_stale:
             self.status_changed.emit(self._status)
-        if not verdict.followed or self._status is not LinkStatus.RECEIVING:
+        if (
+            not game.live.following_own_mission
+            or self._status is not LinkStatus.RECEIVING
+        ):
             self._unfollow()
+            if game.live.checking:
+                # The status says the check runs.
+                self.status_changed.emit(self._status)
             return
         self._followed = True
         self._send_damage(game, snapshot)
@@ -681,7 +691,8 @@ class CompanionLinkController(QObject):
 
     def _end_check(self, game: Game, check: _Check, snapshot: LiveSnapshot) -> None:
         """The mismatch check on the snapshot: the mission is followed, its
-        overdue flights deleted, or it is held with the reason."""
+        overdue flights deleted, or it is held with the reason, the flights
+        it adopted given back (not launched, their units unmapped)."""
         self._check = None
         reason: Optional[str] = None
         if check.unmatched:
@@ -699,6 +710,12 @@ class CompanionLinkController(QObject):
         game.live.end_check(reason)
         if reason is not None:
             log.info("Pick-up: mismatch: %s", reason)
+            # The mission is not followed: the flights this check adopted are
+            # not launched into it, their units not mapped.
+            for flight in check.adopted:
+                game.live.name_map.add_launched(flight, ())
+                flight.launched = False
+                flight.live_group_name = None
             self._hold_matching(game, snapshot)
             return
         overdue = self._delete_overdue(game, check.newest or snapshot)

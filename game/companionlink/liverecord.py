@@ -35,9 +35,13 @@ open it stays open for the session: a lost link does not close it. Not saved.
 Whether this load has followed the campaign's own mission or written a new
 one (`followed_since_load`): set when the campaign's own mission is followed
 (not while a picked-up mission is checked) or a new marker is made (Begin,
-Continue). The quit autosave is skipped without it, so a save opened while
-nothing of the campaign runs does not overwrite the autosave. Not saved: a
-loaded game starts without it.
+Continue). The quit autosave and the first cursor's are skipped without it,
+so a save opened while nothing of the campaign runs does not overwrite the
+autosave. Not saved: a loaded game starts without it.
+
+Begin and Continue write under a new marker inside `writing`: a write that
+fails puts the record back exactly as it was (the marker, the written name
+map, a pick-up's check, planning, `followed_since_load`, the damage).
 
 A restore keeps the ground units and statics of the restored mission to be
 damaged again (`damage`); the first snapshot of the campaign's own mission
@@ -81,6 +85,8 @@ from __future__ import annotations
 import logging
 import uuid as uuidlib
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -322,6 +328,33 @@ class LiveRecord:
         self.followed_since_load = True
         self.damage = []
         return self.marker
+
+    @contextmanager
+    def writing(self) -> Iterator[str]:
+        """A new marker (`new_marker`) for the mission written inside the
+        block; when the block raises, the record is put back exactly as it
+        was (the marker, the written name map, the check running, planning,
+        `followed_since_load` and the damage) and the error goes on."""
+        before = (
+            self.marker,
+            self.written_map,
+            self._checked,
+            self.planning_open,
+            self.followed_since_load,
+            self.damage,
+        )
+        try:
+            yield self.new_marker()
+        except BaseException:
+            (
+                self.marker,
+                self.written_map,
+                self._checked,
+                self.planning_open,
+                self.followed_since_load,
+                self.damage,
+            ) = before
+            raise
 
     def take_damage(self) -> list[DamageEntry]:
         """The damage list, emptied: it is sent once."""
@@ -799,6 +832,7 @@ def companion_status(
     load_failed: Optional[str] = None,
     awaiting: bool = False,
     matching: Optional[str] = None,
+    checking: bool = False,
 ) -> str:
     """The companion's status in the top panel; `verdict` is the current
     mission's, None when undecided. `note` is a line under the mission time
@@ -806,7 +840,8 @@ def companion_status(
     `loading` the mission file a load waits for, `load_failed` the one that
     did not load; `awaiting` while the pick-up waits for the command port;
     `matching` the file name of a save of the running mission, a second line
-    while it is not followed."""
+    while it is not followed; `checking` while a picked-up mission is checked
+    (`LiveRecord.checking`), not followed yet."""
     if status is LinkStatus.WAITING:
         return "Companion: not running"
     if status is LinkStatus.REFUSED:
@@ -843,6 +878,8 @@ def companion_status(
                 "open it to carry on from there"
             )
         return text
+    if checking:
+        return "Companion: checking the running mission against this save"
     unit = "minute" if snapshot.minute == 1 else "minutes"
     text = f"DCS Companion time: {snapshot.minute} {unit}"
     if note is not None:

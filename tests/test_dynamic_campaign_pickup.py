@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import threading
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -39,13 +40,17 @@ from game.companionlink.commands import SpawnInfo  # noqa: E402
 from game.companionlink.liverecord import (  # noqa: E402
     MARKER_PREFIX,
     LiveRecord,
+    LiveTick,
     MissionVerdict,
     SavedAt,
 )
+from game.companionlink.livestate import LiveStateContext  # noqa: E402
+from game.companionlink.snapshot import parse_snapshot  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.theater.theatergroundobject import SamGroundObject  # noqa: E402
 from qt_ui import flightlauncher  # noqa: E402
 from qt_ui.campaignmission import CampaignMission  # noqa: E402
+from qt_ui.dynamicautosave import DynamicAutosave  # noqa: E402
 from tests.companionlink.test_pickup import generated_name  # noqa: E402
 from tests.conftest import (  # noqa: E402
     FakeCommands,
@@ -80,6 +85,12 @@ from tests.test_dynamic_campaign_restore import miz_objects  # noqa: E402
 
 #: When the snapshots of these tests were taken.
 TAKEN = datetime(2026, 11, 29, 12, 0, tzinfo=timezone.utc)
+#: The status while a picked-up mission is checked.
+CHECKING = "Companion: checking the running mission against this save"
+#: The line of a quit autosave skipped after a load that followed nothing.
+QUIT_SKIPPED = (
+    "Autosave: skipped on quit, this load followed no mission of the campaign"
+)
 #: The tail of a mismatch's status line.
 BRING_BACK = (
     "; Continue to bring the server back to this save (the running mission is lost)"
@@ -408,7 +419,7 @@ def test_pickup_check_outlives_link_restart(
     )
 
     w = opened(fake, loaded)
-    w.wait_for(lambda: planned.launched and w.link.status_text().startswith("DCS"))
+    w.wait_for(lambda: planned.launched and w.link.status_text() == CHECKING)
     assert loaded.live.checking and not following(loaded)
 
     w.link.stop()
@@ -914,3 +925,185 @@ def test_not_linked_hello_replayed_at_continue(
     assert "Pick-up: crashed mission boot b1 session 1: 3 entries replayed" in (
         pickup_lines(caplog)
     )
+
+
+def quit_autosave(w: Window, game: Game) -> bool:
+    """The main window's autosave on quit for `game`, no flight launching;
+    whether it was written."""
+    autosave = DynamicAutosave(w.link, lambda: False)
+    autosave.set_game(game)
+    return autosave.autosave_on_quit()
+
+
+def test_checked_mission_not_followed_on_screen(waiting_spawn: WaitingSpawn) -> None:
+    """While the picked-up mission is checked, the live map, the mission clock
+    and the status do not follow it: the status says the check runs. Once it
+    passes, they follow."""
+    o = waiting_spawn
+    loaded = o.save.game
+    received: list[object] = []
+    o.w.link.snapshot_received.connect(received.append)
+    assert loaded.live.checking
+
+    o.next_snapshot(groups=("LIVE 1",))
+    assert o.w.link.status_text() == CHECKING
+    assert o.w.live_maps() == [] and received == []
+    assert LiveStateContext.get() is None
+
+    o.spawn("spawned")
+    o.next_snapshot(groups=("LIVE 1", o.name))
+    o.w.wait_for(lambda: following(loaded))
+    assert o.w.link.status_text().startswith("DCS Companion time: 5 minutes\n")
+    assert len(o.w.live_maps()) == 1 and len(received) == 1
+    snapshot_now = LiveStateContext.get()
+    assert snapshot_now is not None and snapshot_now.minute == 5
+
+
+@pytest.mark.parametrize("from_tick", [False, True], ids=["from game", "from tick"])
+def test_failed_continue_keeps_the_check(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    mission_of: Callable[[Window], CampaignMission],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    boxes: Boxes,
+    caplog: pytest.LogCaptureFixture,
+    from_tick: bool,
+) -> None:
+    """Continue clicked while the pick-up's check waits for an adopted spawn,
+    its write failing: the check still runs (nothing followed at the next
+    snapshot), and the quit autosave is skipped, this load having followed
+    nothing."""
+    loaded = followed_save.game
+    if from_tick:
+        text = state(loaded, 16, start=followed_save.start, model_time=1000.0)
+        tick = parse_snapshot(text)
+        assert tick.abs_time is not None
+        loaded.live.tick = LiveTick(
+            tick.boot,
+            tick.session,
+            tick.minute,
+            tick.model_time,
+            tick.abs_time,
+            zlib.compress(text.encode("utf-8")),
+        )
+    o = WaitingSpawn(serve, opened, followed_save, commands)
+    mission = mission_of(o.w)
+    autosave = persistency.dynamic_autosave_path()
+    autosave.write_bytes(b"the autosave before")
+
+    # DCS's `Missions/` read only: the write fails.
+    missions = persistency.mission_path_for("x.miz").parent
+    missions.mkdir(parents=True, exist_ok=True)
+    mode = missions.stat().st_mode
+    missions.chmod(0o555)
+    try:
+        boxes.answer = QMessageBox.StandardButton.Ok
+        mission.continue_()
+    finally:
+        missions.chmod(mode)
+
+    [_, (method, title, text)] = boxes.shown
+    assert (method, title) == ("warning", "Mission not written")
+    assert "Permission denied" in text
+    assert loaded.live.checking and not following(loaded)
+
+    o.next_snapshot(groups=("LIVE 1",))
+    assert loaded.live.checking and not following(loaded)
+    assert o.w.link.status_text() == CHECKING
+
+    assert not quit_autosave(o.w, loaded)
+    assert autosave.read_bytes() == b"the autosave before"
+    assert QUIT_SKIPPED in messages(caplog)
+
+
+def test_continue_on_a_load_that_followed_nothing_autosaves_on_quit(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    mission_of: Callable[[Window], CampaignMission],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    boxes: Boxes,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A save opened while another mission runs, then Continue: the quit
+    autosave is written, of the mission Continue wrote."""
+    loaded = followed_save.game
+    commands.spawns = []
+    commands.spawns_mission = ("b2", 1, 180.0)
+    other = state(loaded, 3, boot="b2", own=False, start=followed_save.start)
+    fake = serve([snapshot(other, TAKEN)])
+    fake.boot = "b2"
+    w = opened(fake, loaded)
+    mission = mission_of(w)
+    w.wait_for(lambda: "another mission" in w.link.status_text())
+
+    continued(w, mission, boxes)
+    autosave = persistency.dynamic_autosave_path()
+    autosave.unlink()  # Continue autosaved
+
+    assert quit_autosave(w, loaded)
+    saved = persistency.load_game(str(autosave))
+    assert saved is not None and saved.live.marker == loaded.live.marker
+    assert QUIT_SKIPPED not in messages(caplog)
+
+
+def test_pickup_mismatch_gives_adopted_flight_back(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A spawn after the save adopted by the planned flight, and another that
+    names none of the save's flights: the mission is held, and the adopted
+    flight is not launched any more, its units not mapped."""
+    loaded = followed_save.game
+    planned = followed_save.planned
+    name = generated_name(loaded, planned, 7)
+    units = (f"{name}-1", f"{name}-2")
+    commands.spawns = [
+        SpawnInfo(4, "LIVE 1", 2, "spawned", None, ()),
+        SpawnInfo(5, name, 2, "spawned", TAKEN - timedelta(minutes=1), units),
+        SpawnInfo(6, "Nobody|2|1|F-16C_50|", 2, "spawned", None, ("Nobody-1",)),
+    ]
+    commands.spawns_mission = ("b1", 1, 1180.0)
+    fake = serve([running(followed_save, 3, 1180.0, groups=("LIVE 1", name))])
+    with fake.lock:
+        fake.entries.append(later(1, 1200.0))
+
+    w = opened(fake, loaded)
+    w.wait_for(lambda: "never planned" in w.link.status_text())
+
+    assert f"Pick-up: adopted spawn s-5 as {planned}" in pickup_lines(caplog)
+    assert loaded.live.current_verdict is MissionVerdict.MOVED_ON
+    assert not planned.launched and planned.live_group_name is None
+    assert loaded.live.name_map.flight_units(planned) == []
+    assert followed_save.launched.launched
+
+
+def test_first_cursor_not_autosaved_when_nothing_followed(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A save with no cursor opened while another mission runs: the batch
+    that gives it its first cursor leaves the dynamic autosave as it was."""
+    loaded = followed_save.game
+    loaded.live.cursor = None  # saved before the event log was first read
+    commands.spawns = []
+    commands.spawns_mission = ("b2", 1, 180.0)
+    other = state(loaded, 3, boot="b2", own=False, start=followed_save.start)
+    autosave = persistency.dynamic_autosave_path()
+    autosave.write_bytes(b"the autosave before")
+
+    w = opened(serve([snapshot(other, TAKEN)]), loaded)
+    w.wait_for(lambda: loaded.live.cursor is not None)
+
+    assert autosave.read_bytes() == b"the autosave before"
+    assert (
+        "Autosave: skipped at the first cursor, this load followed no mission "
+        "of the campaign"
+    ) in messages(caplog)

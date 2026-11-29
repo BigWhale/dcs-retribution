@@ -735,7 +735,8 @@ class QLiberationWindow(QMainWindow):
                 self.saveGame()
             # A dynamic campaign that has begun keeps its own record, whatever
             # the answer: autosaved, after a launch on its way (up to
-            # `QUIT_WAIT_S`).
+            # `QUIT_WAIT_S`), once this load has followed a mission of the
+            # campaign or written one (skipped and logged otherwise).
             self.dynamic_autosave.autosave_on_quit()
             self.flight_launcher.stop()
             self.command_watch.stop()

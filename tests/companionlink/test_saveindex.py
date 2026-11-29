@@ -224,6 +224,20 @@ def test_superseded_by_later_mission(folder: Path, tmp_path: Path) -> None:
     assert saveindex.superseded(folder, record, wall), "empty index: cannot tell"
 
 
+def test_superseded_by_its_own_later_write(folder: Path, tmp_path: Path) -> None:
+    """A record that wrote a mission after the one it followed (its marker not
+    its map marker) has the followed one superseded, though its save's wall
+    is later than the write: a manual save during a hold."""
+    path = str(tmp_path / "held.retribution")
+    record = record_followed("S", ("1764400000", 4), 600.0)
+    saveindex.record_mission(folder, record, "first.miz", T0 - timedelta(hours=1))
+    record.marker = "T"
+    saveindex.record_mission(folder, record, "next.miz", T0)
+    saveindex.record_save(folder, path, record, T0 + timedelta(minutes=10))
+
+    assert saveindex.superseded(folder, record, saveindex.saved_wall(folder, path))
+
+
 def test_broken_index_ignored_and_rewritten(
     begun: Game, folder: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

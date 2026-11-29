@@ -315,9 +315,6 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
     placement = RestorePlacement(game, snapshot, launched, plans)
 
     record = game.live
-    marker, written_map = record.marker, record.written_map
-    planning_open = record.planning_open
-    damage = record.damage
     planners = game.ground_planners
     flights = [
         f
@@ -338,34 +335,33 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
     # mission written before as it was.
     temporary = path.with_name(path.name + ".tmp")
     try:
-        try:
-            game.ground_planners = _plan_ground_war(game)
-            record.new_marker()
-            # No flight carries a group id from an earlier generation: a task
-            # or trigger naming one would name a group the file may not have.
-            for f in flights:
-                f.group_id = 0
-            for plan in plans:
-                plan.state.flight.roster.members = list(plan.members)
-                plan.state.flight.set_state(plan.state)
-            generator = MissionGenerator(game, start, restore=placement)
-            unit_map = generator.generate_miz(temporary)
-            for plan in plans:
-                flight = plan.state.flight
-                group = generator.mission.find_group_by_id(flight.group_id)
-                if flight.group_id <= 0 or not isinstance(group, FlyingGroup):
-                    raise RuntimeError(f"{flight} was not generated")
-                group_names[id(flight)] = str(group.name)
-            name_map = LiveUnitMap.from_generation(unit_map, game)
-            os.replace(temporary, path)
-        finally:
-            for f, state, group_id in states:
-                f.set_state(state)
-                f.group_id = group_id
+        # A failure puts the record back as it was.
+        with record.writing():
+            try:
+                game.ground_planners = _plan_ground_war(game)
+                # No flight carries a group id from an earlier generation: a
+                # task or trigger naming one would name a group the file may
+                # not have.
+                for f in flights:
+                    f.group_id = 0
+                for plan in plans:
+                    plan.state.flight.roster.members = list(plan.members)
+                    plan.state.flight.set_state(plan.state)
+                generator = MissionGenerator(game, start, restore=placement)
+                unit_map = generator.generate_miz(temporary)
+                for plan in plans:
+                    flight = plan.state.flight
+                    group = generator.mission.find_group_by_id(flight.group_id)
+                    if flight.group_id <= 0 or not isinstance(group, FlyingGroup):
+                        raise RuntimeError(f"{flight} was not generated")
+                    group_names[id(flight)] = str(group.name)
+                name_map = LiveUnitMap.from_generation(unit_map, game)
+                os.replace(temporary, path)
+            finally:
+                for f, state, group_id in states:
+                    f.set_state(state)
+                    f.group_id = group_id
     except BaseException:
-        record.marker, record.written_map = marker, written_map
-        record.planning_open = planning_open
-        record.damage = damage
         game.ground_planners = planners
         for f, members in rosters:
             f.roster.members = members

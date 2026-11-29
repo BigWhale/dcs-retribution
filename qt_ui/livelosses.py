@@ -9,7 +9,10 @@ event loop, so a catch-up of thousands of entries never stalls the window.
 A new verdict may release held entries, so it drains too, as does the
 crashed-mission check deciding (`entries_released`). The batch that
 gives the game its first cursor saves the game (autosave), so a reload does
-not start the cursor afresh past the mission's entries.
+not start the cursor afresh past the mission's entries; not when this load
+has followed no mission of the campaign (`game.live.followed_since_load`, as
+the quit autosave): a save opened while nothing of it runs, or held, does not
+overwrite the autosave.
 
 A finished flight (every unit dead or landed) and a stranded one (not
 launched, its departure captured) leave the ATO through its Qt models, so
@@ -115,7 +118,13 @@ class LiveLosses(QObject):
         game.live.receive(batch)
         self._drain()
         if not had_cursor and game.live.cursor is not None:
-            persistency.autosave(game)
+            if game.live.followed_since_load:
+                persistency.autosave(game)
+            else:
+                log.info(
+                    "Autosave: skipped at the first cursor, this load followed "
+                    "no mission of the campaign"
+                )
 
     @Slot(object)
     def _on_verdict(self, _verdict: object) -> None:

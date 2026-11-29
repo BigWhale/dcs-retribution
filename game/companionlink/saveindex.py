@@ -19,7 +19,9 @@ again whole on the next save. Nothing here raises: a failure is logged
 
 A pick-up asks it for the newest save of a running mission (`matching_save`)
 and whether a save's mission was replaced by a later Begin or Continue
-(`superseded`); when the index cannot tell, the mission counts as replaced.
+(`superseded`: also when the save's record holds a newer mission written than
+the one it followed); when the index cannot tell, the mission counts as
+replaced.
 """
 
 from __future__ import annotations
@@ -118,11 +120,16 @@ def saved_wall(folder: Path, path: str) -> Optional[datetime]:
 def superseded(
     folder: Path, record: LiveRecord, saved_wall: Optional[datetime]
 ) -> bool:
-    """Whether the save's mission (the record's `map_marker`) was replaced: a
-    mission of the record's campaign under another marker was written after
-    the save (`saved_wall`). True also when the index cannot tell: it is
-    missing, unreadable, malformed or holds no entry of the campaign, or the
-    save's wall time is not known."""
+    """Whether the save's mission (the record's `map_marker`) was replaced: the
+    record itself holds a later mission written (its `marker` differs from
+    its `map_marker`), or a mission of the record's campaign under another
+    marker was written after the save (`saved_wall`). True also when the
+    index cannot tell: it is missing, unreadable, malformed or holds no entry
+    of the campaign, or the save's wall time is not known."""
+    if record.marker != record.map_marker:
+        # Written after the mission followed, whatever the walls say (a
+        # manual save during a hold gets a later wall).
+        return True
     own = [e for e in _read(folder) if e["campaign"] == record.campaign]
     if not own or saved_wall is None:
         return True
