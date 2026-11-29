@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, Union
@@ -32,6 +32,7 @@ from game.ato.flighttype import FlightType
 from game.ato.package import Package
 from game.ato.starttype import StartType
 from game.campaignloader.campaign import Campaign, DEFAULT_BUDGET
+from game.companionlink.commands import SpawnInfo
 from game.factions import FACTIONS
 from game.game import Game
 from game.migrator import Migrator
@@ -326,6 +327,35 @@ def serve(
 COMMAND_TOKEN = "tok-c"
 
 
+def listed(spawn: SpawnInfo, boot: str, session: int) -> dict[str, Any]:
+    """A spawn as `GET /v1/spawns` lists it: `done` and `result` only when
+    set, `done` UTC to the millisecond."""
+    entry: dict[str, Any] = {
+        "id": f"s-{spawn.number}",
+        "name": spawn.name,
+        "country": spawn.country,
+        "category": "plane",
+        "mission": {"boot": boot, "session": session},
+        "status": spawn.status,
+        "asked": "2026-11-22T09:14:00.000Z",
+    }
+    if spawn.done is not None:
+        entry["done"] = (
+            spawn.done.astimezone(timezone.utc)
+            .isoformat(timespec="milliseconds")
+            .replace("+00:00", "Z")
+        )
+    if spawn.units:
+        entry["result"] = {
+            "group": spawn.name,
+            "id": 7000 + spawn.number,
+            "units": [
+                {"name": name, "id": 9000 + i} for i, name in enumerate(spawn.units)
+            ],
+        }
+    return entry
+
+
 class FakeCommands:
     """The companion's command port: spawn requests and their records,
     damage and mission loads."""
@@ -347,8 +377,8 @@ class FakeCommands:
         self.despawn_refuse: Optional[int] = None
         #: The bodies and headers of POST /v1/despawn, in order.
         self.despawns: list[tuple[dict[str, Any], dict[str, str]]] = []
-        #: The spawns GET /v1/spawns lists, as (id number, name, status).
-        self.spawns: list[tuple[int, str, str]] = []
+        #: The spawns GET /v1/spawns lists.
+        self.spawns: list[SpawnInfo] = []
         #: The mission GET /v1/spawns describes: (boot, session, modelTime).
         self.spawns_mission: tuple[str, int, float] = ("b1", 1, 2401.2)
         #: The headers of GET /v1/spawns, in order.
@@ -447,18 +477,7 @@ class FakeCommands:
                 with fake.lock:
                     fake.lists.append(dict(self.headers))
                     boot, session, model_time = fake.spawns_mission
-                    spawns = [
-                        {
-                            "id": f"s-{i}",
-                            "name": name,
-                            "country": 2,
-                            "category": "plane",
-                            "mission": {"boot": boot, "session": session},
-                            "status": status,
-                            "asked": "2026-11-22T09:14:00.000Z",
-                        }
-                        for i, name, status in fake.spawns
-                    ]
+                    spawns = [listed(s, boot, session) for s in fake.spawns]
                 self.answer(
                     200,
                     {

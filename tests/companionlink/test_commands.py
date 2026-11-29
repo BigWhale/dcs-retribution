@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import socket
 import time
+from datetime import datetime, timezone
 from typing import Any, Iterator
 
 import pytest
@@ -25,6 +26,7 @@ from game.companionlink.commands import (
     DamageAnswer,
     SpawnFailed,
     SpawnPending,
+    SpawnInfo,
     SpawnRequest,
     SpawnsView,
     despawn_and_spawn,
@@ -200,11 +202,11 @@ def test_despawn_failure_stops_before_spawn(
 def test_held_names_round_trip(fake: FakeCommands) -> None:
     """The names the companion holds: its spawns waiting, unknown or spawned."""
     fake.spawns = [
-        (1, "Uzi 1", "spawned"),
-        (2, "Uzi 2", "waiting"),
-        (3, "Uzi 3", "unknown"),
-        (4, "Uzi 4", "failed"),
-        (5, "Uzi 5", "despawned"),
+        SpawnInfo(1, "Uzi 1", 2, "spawned", None, ()),
+        SpawnInfo(2, "Uzi 2", 2, "waiting", None, ()),
+        SpawnInfo(3, "Uzi 3", 2, "unknown", None, ()),
+        SpawnInfo(4, "Uzi 4", 2, "failed", None, ()),
+        SpawnInfo(5, "Uzi 5", 2, "despawned", None, ()),
     ]
 
     held = CompanionCommands(fake.address, TOKEN).held_names()
@@ -233,14 +235,24 @@ def test_spawn_refused_after_despawn_says_so(fake: FakeCommands) -> None:
     assert fake.groups == {}
 
 
-def test_spawns_view(fake: FakeCommands) -> None:
-    """The mission's spawns as the companion sees them: ids and statuses."""
-    fake.spawns = [(3, "Uzi 1", "waiting"), (12, "Uzi 2", "failed")]
+def test_spawns_view_round_trip(fake: FakeCommands) -> None:
+    """The mission's spawns as the companion sees them: each one's number,
+    name, country, status, done time and units."""
+    spawned = SpawnInfo(
+        7,
+        "STAGHORN DEAD|2|1|F-16CM Fighting Falcon (Block 50)|",
+        2,
+        "spawned",
+        datetime(2026, 11, 28, 20, 49, 7, 323000, tzinfo=timezone.utc),
+        ("…| Pilot #1", "…| Pilot #2"),
+    )
+    waiting = SpawnInfo(12, "Uzi 2", 80, "waiting", None, ())
+    fake.spawns = [spawned, waiting]
     fake.spawns_mission = ("b", 2, 61.5)
 
     view = CompanionCommands(fake.address, TOKEN).spawns()
 
-    assert view == SpawnsView("b", 2, 61.5, ((3, "waiting"), (12, "failed")))
+    assert view == SpawnsView("b", 2, 61.5, (spawned, waiting))
     assert fake.lists[0]["Authorization"] == f"Bearer {TOKEN}"
 
 

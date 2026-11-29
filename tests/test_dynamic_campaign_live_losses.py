@@ -39,7 +39,7 @@ from game.ato.flight import Flight
 from game.ato.flighttype import FlightType
 from game.ato.package import Package
 from game.ato.starttype import StartType
-from game.companionlink.commands import SpawnsView
+from game.companionlink.commands import SpawnInfo, SpawnsView
 from game.companionlink.eventlog import EventBatch, LogEntry, LogPos, LogRef
 from game.companionlink.linkstatus import LinkStatus
 from game.companionlink.livelosses import apply_entries, finish_flight, settle
@@ -625,8 +625,16 @@ def mission_clock() -> Iterator[Callable[[float], None]]:
 
 
 def view(of: LiveSnapshot, model_time: float, *spawns: tuple[int, str]) -> SpawnsView:
-    """The companion's spawns of the snapshot's mission."""
-    return SpawnsView(of.boot, of.session, model_time, spawns)
+    """The companion's spawns of the snapshot's mission, each (number, status)."""
+    return SpawnsView(
+        of.boot,
+        of.session,
+        model_time,
+        tuple(
+            SpawnInfo(number, f"Flight {number}", 2, status, None, ())
+            for number, status in spawns
+        ),
+    )
 
 
 def loaded_followed_at(

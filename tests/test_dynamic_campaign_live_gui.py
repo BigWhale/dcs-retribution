@@ -30,7 +30,11 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
 from game import persistency  # noqa: E402
 from game.ato.flight import Flight  # noqa: E402
-from game.companionlink.commands import CompanionCommands, SpawnsView  # noqa: E402
+from game.companionlink.commands import (  # noqa: E402
+    CompanionCommands,
+    SpawnInfo,
+    SpawnsView,
+)
 from game.companionlink.damage import DamageEntry, send_damage  # noqa: E402
 from game.companionlink.eventlog import EventBatch  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
@@ -1203,7 +1207,10 @@ def test_pickup_within_five_minutes(
     caplog.set_level(logging.INFO)
     monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
     use_commands(monkeypatch, commands)
-    commands.spawns = [(4, "LIVE 1", "spawned"), (5, "Other 1", "failed")]
+    commands.spawns = [
+        SpawnInfo(4, "LIVE 1", 2, "spawned", None, ()),
+        SpawnInfo(5, "Other 1", 2, "failed", None, ()),
+    ]
     commands.spawns_mission = ("b1", 1, 1180.0)
     commands.statuses = ["waiting"]
     loaded = followed_save.game
@@ -1253,7 +1260,7 @@ def test_pickup_refused_too_late(
 ) -> None:
     monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
     use_commands(monkeypatch, commands)
-    commands.spawns = [(4, "LIVE 1", "spawned")]
+    commands.spawns = [SpawnInfo(4, "LIVE 1", 2, "spawned", None, ())]
     commands.spawns_mission = ("b1", 1, 1400.0)
     loaded = followed_save.game
     fake = serve([followed_save.running(3, 1400.0)])
@@ -1290,7 +1297,7 @@ def test_pickup_waits_for_command_port(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     use_commands(monkeypatch, commands)
-    commands.spawns = [(4, "LIVE 1", "spawned")]
+    commands.spawns = [SpawnInfo(4, "LIVE 1", 2, "spawned", None, ())]
     commands.spawns_mission = ("b1", 1, 1180.0)
     assert commands.server is not None
     port = commands.server.server_address[1]

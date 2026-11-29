@@ -25,6 +25,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Optional, Sequence
 
 import httpx
@@ -44,14 +45,32 @@ _SPAWN_ID = re.compile(r"s-([0-9]+)")
 
 
 @dataclass(frozen=True)
+class SpawnInfo:
+    """One spawn of `GET /v1/spawns`, as far as Retribution reads it."""
+
+    #: The id's number: `s-12` is 12.
+    number: int
+    #: The group name, as asked.
+    name: str
+    country: int
+    #: waiting, unknown, spawned, failed or despawned.
+    status: str
+    #: When it became spawned, failed or despawned (UTC); None until then.
+    done: Optional[datetime]
+    #: The names of the units the hook spawned (`result.units`); () when the
+    #: spawn has no result.
+    units: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class SpawnsView:
     """`GET /v1/spawns`: the mission the companion saw last and its spawns."""
 
     boot: str
     session: int
     model_time: float
-    #: Each spawn's id number (`s-12` is 12) and status, in id order.
-    spawns: tuple[tuple[int, str], ...]
+    #: The mission's spawns, in id order.
+    spawns: tuple[SpawnInfo, ...]
 
 
 @dataclass(frozen=True)
@@ -224,17 +243,14 @@ class CompanionCommands:
             or not isinstance(spawns, list)
         ):
             raise CommandError(resp.status_code, "the spawns answer is not a view")
-        entries: list[tuple[int, str]] = []
+        entries: list[SpawnInfo] = []
         for s in spawns:
-            spawn_id = s.get("id") if isinstance(s, dict) else None
-            status = s.get("status") if isinstance(s, dict) else None
-            found = _SPAWN_ID.fullmatch(spawn_id) if isinstance(spawn_id, str) else None
-            if found is None or not isinstance(status, str):
+            entry = _spawn_info(s)
+            if entry is None:
                 raise CommandError(
-                    resp.status_code,
-                    "the spawns answer has a spawn without id or status",
+                    resp.status_code, "the spawns answer has a malformed spawn"
                 )
-            entries.append((int(found.group(1)), status))
+            entries.append(entry)
         return SpawnsView(boot, session, float(model_time), tuple(entries))
 
     def damage(
@@ -428,6 +444,48 @@ class CompanionCommands:
         if self._token:
             return message.replace(self._token, "<token>")
         return message
+
+
+def _spawn_info(s: Any) -> Optional[SpawnInfo]:
+    """A spawn of `GET /v1/spawns`; None when it is not one."""
+    if not isinstance(s, dict):
+        return None
+    spawn_id = s.get("id")
+    name = s.get("name")
+    country = s.get("country")
+    status = s.get("status")
+    found = _SPAWN_ID.fullmatch(spawn_id) if isinstance(spawn_id, str) else None
+    if (
+        found is None
+        or not isinstance(name, str)
+        or not isinstance(country, int)
+        or isinstance(country, bool)
+        or not isinstance(status, str)
+    ):
+        return None
+    done: Optional[datetime] = None
+    raw_done = s.get("done")
+    if raw_done is not None:
+        if not isinstance(raw_done, str):
+            return None
+        if raw_done.endswith("Z"):
+            raw_done = raw_done[:-1] + "+00:00"
+        try:
+            done = datetime.fromisoformat(raw_done)
+        except ValueError:
+            return None
+    units: list[str] = []
+    result = s.get("result")
+    if result is not None:
+        raw_units = result.get("units") if isinstance(result, dict) else None
+        if not isinstance(raw_units, list):
+            return None
+        for unit in raw_units:
+            unit_name = unit.get("name") if isinstance(unit, dict) else None
+            if not isinstance(unit_name, str):
+                return None
+            units.append(unit_name)
+    return SpawnInfo(int(found.group(1)), name, country, status, done, tuple(units))
 
 
 def despawn_and_spawn(

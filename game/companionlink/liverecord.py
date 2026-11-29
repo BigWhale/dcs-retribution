@@ -398,9 +398,10 @@ class LiveRecord:
             uuid = None
         seconds = 0.0 if base is None else view.model_time - base
         unknown = [
-            number
-            for number, status in view.spawns
-            if status != "failed" and (saved.spawn is None or number > saved.spawn)
+            spawn.number
+            for spawn in view.spawns
+            if spawn.status != "failed"
+            and (saved.spawn is None or spawn.number > saved.spawn)
         ]
         reason: Optional[str] = None
         if base is None:
