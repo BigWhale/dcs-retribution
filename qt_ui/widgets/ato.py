@@ -44,9 +44,6 @@ from ..delegates import TwoColumnRowDelegate
 from ..flightlauncher import FlightLauncher, flight_locked, package_locked
 from ..models import AtoModel, GameModel, NullListModel, PackageModel
 
-#: The mark of a dynamic campaign's flight that spawned in the live mission.
-IN_FLIGHT = "In Flight"
-
 
 def _planning_locked(game_model: GameModel) -> bool:
     """Whether no package or flight may be created or edited
@@ -83,8 +80,6 @@ class FlightDelegate(TwoColumnRowDelegate):
             return f"Missing pilots: {flight.missing_pilots}" if missing_pilots else ""
         elif (row, column) == (2, 0):
             game = flight.coalition.game
-            if flight.launched and game.dynamic_campaign:
-                return IN_FLIGHT
             if game.dynamic_campaign:
                 status = status_of(game, flight, LiveStateContext.clock().now())
                 if status is not None:

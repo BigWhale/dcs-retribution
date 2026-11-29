@@ -5,8 +5,10 @@ Every second, while the companion link is receiving, the launcher asks
 and launches each: its group is generated on the GUI thread (about 0.2 s),
 made fit for the live mission, then sent to DCS Companion's command port and
 followed to `spawned` on a worker thread. The result comes back to the GUI
-thread by a queued signal: a spawned flight is marked launched ("In Flight"),
-a failed one waits for the user to press Launch again. A flight's units join
+thread by a queued signal: a spawned flight is marked launched, its status
+its start type's (`flightstatus.start_status`: "On the ground" for a ground
+start, "In Flight" for an air start) until a snapshot has its aircraft, and a
+failed one waits for the user to press Launch again. A flight's units join
 the game's name map (`game.live.name_map`) by the names they are sent with,
 as the request goes out, so its losses are debriefed even before the spawn
 is confirmed; a launch tried again replaces them. Nothing is launched while
@@ -212,6 +214,8 @@ class FlightLauncher(QObject):
         self._sent_as: dict[Flight, str] = {}
         # The mission (boot, session) each flight on its way was sent into.
         self._sent_into: dict[Flight, tuple[str, int]] = {}
+        # The start type each flight on its way was generated with.
+        self._sent_start: dict[Flight, StartType] = {}
         # The mission the ids and names below were handed out in.
         self._mission: Optional[tuple[str, int]] = None
         self._ids = IdAllocator()
@@ -257,6 +261,7 @@ class FlightLauncher(QObject):
         self._failed.clear()
         self._sent_as.clear()
         self._sent_into.clear()
+        self._sent_start.clear()
         self._forget_mission()
         if game is not None and game.dynamic_campaign:
             self._timer.start()
@@ -427,6 +432,7 @@ class FlightLauncher(QObject):
         )
         self._sent_as[flight] = request.name
         self._sent_into[flight] = mission
+        self._sent_start[flight] = start_type
         game.live.name_map.add_launched(flight, unit_names(request))
         worker = threading.Thread(
             target=self._send,
@@ -594,6 +600,7 @@ class FlightLauncher(QObject):
             # again; the signal ends the launch on screen.
             self._end_launch(flight)
             self._sent_as.pop(flight, None)
+            self._sent_start.pop(flight, None)
             message = (
                 f"{flight} spawned after the campaign's mission stopped being "
                 "followed; it launches again"
@@ -604,6 +611,9 @@ class FlightLauncher(QObject):
         self._end_launch(flight)
         flight.launched = True
         flight.live_group_name = self._sent_as.pop(flight, None)
+        flight.live_status = flightstatus.start_status(
+            self._sent_start.pop(flight, flight.start_type)
+        )
         log.info("Launch: %s is in flight (spawn %s)", flight, spawn_id)
         # The map locks the route's pins.
         EventStream.put_nowait(GameUpdateEvents().update_flight(flight))
@@ -613,6 +623,7 @@ class FlightLauncher(QObject):
         self._end_launch(flight)
         self._sent_as.pop(flight, None)
         self._sent_into.pop(flight, None)
+        self._sent_start.pop(flight, None)
         self._failed.add(flight)
         log.warning("Launch failed: %s", message)
         self.launch_failed.emit(flight, message)

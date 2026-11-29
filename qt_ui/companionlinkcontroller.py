@@ -8,14 +8,16 @@ link that has since been stopped is dropped.
 
 A dynamic campaign follows only its own mission (`game.live.decide`, by the
 mission's marker): its snapshots set the live state and the mission clock,
-the live map draws them, and the record keeps the newest as its tick. Another
-mission, a link that is not receiving, or no snapshot for `STALE_S` is not
-followed: the clock holds at its last time, the live map is cleared once, and
-the snapshot is not kept. A mission of the campaign's that is not followed
-(loaded again from its start, or not picked up) is treated the same way. The
-event log's entries go to `events_received` either way; `LiveLosses` decides
-what to apply. When the game's verdicts change under the link (a restore
-retires the campaign's missions), `recheck` stops following at once.
+the live map draws them, the record keeps the newest as its tick, and the
+launched flights take their statuses from it (`flightstatus.update_statuses`)
+before `snapshot_received` redraws the ATO. Another mission, a link that is
+not receiving, or no snapshot for `STALE_S` is not followed: the clock holds
+at its last time, the live map is cleared once, and the snapshot is not kept.
+A mission of the campaign's that is not followed (loaded again from its start,
+or not picked up) is treated the same way. The event log's entries go to
+`events_received` either way; `LiveLosses` decides what to apply. When the
+game's verdicts change under the link (a restore retires the campaign's
+missions), `recheck` stops following at once.
 
 A followed snapshot takes the restore's damage list (`game.live.take_damage`),
 so the first snapshot of the restored mission sends it, once, with its `boot`
@@ -102,6 +104,7 @@ from game.companionlink.commands import (
 )
 from game.companionlink.damage import send_damage
 from game.companionlink.eventlog import EventBatch
+from game.companionlink.flightstatus import update_statuses
 from game.companionlink.launching import overdue_flights
 from game.companionlink.link import CompanionLink, Hello
 from game.companionlink.linkstatus import LinkStatus
@@ -523,6 +526,7 @@ class CompanionLinkController(QObject):
         self._followed = True
         self._send_damage(game, snapshot)
         game.live.keep(snapshot)
+        update_statuses(game, snapshot)
         LiveStateContext.set(snapshot)
         LiveStateContext.clock().update(snapshot, time.monotonic())
         self._check_mission_start(snapshot)
@@ -657,6 +661,7 @@ class CompanionLinkController(QObject):
                 game.live.name_map.add_launched(flight, ())
                 flight.launched = False
                 flight.live_group_name = None
+                flight.live_status = None
                 check.adopted.remove(flight)
                 log.info(
                     "Pick-up: spawn s-%d failed; %s is not launched",
@@ -716,6 +721,7 @@ class CompanionLinkController(QObject):
                 game.live.name_map.add_launched(flight, ())
                 flight.launched = False
                 flight.live_group_name = None
+                flight.live_status = None
             self._hold_matching(game, snapshot)
             return
         overdue = self._delete_overdue(game, check.newest or snapshot)

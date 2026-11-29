@@ -34,6 +34,7 @@ from ..sidc import (
 if TYPE_CHECKING:
     from dcs.terrain import ParkingSlot
 
+    from game.companionlink.flightstatus import FlightStatus
     from game.sim.gameupdateevents import GameUpdateEvents
     from game.sim.simulationresults import SimulationResults
     from game.squadrons import Squadron, Pilot
@@ -88,6 +89,9 @@ class Flight(
         self.launched = False
         # The group name it was spawned as in the live mission, once launched.
         self.live_group_name: Optional[str] = None
+        # What its aircraft are doing in the live mission, once launched: from
+        # its start type at the spawn, then from each followed snapshot.
+        self.live_status: Optional[FlightStatus] = None
         # The parking slots a dynamic campaign's launch generates the flight on,
         # set only while `generate_flight_table` runs (None in a save).
         self.parking_override: Optional[list[ParkingSlot]] = None
@@ -183,6 +187,8 @@ class Flight(
             state["launched"] = False
         if "live_group_name" not in state:
             state["live_group_name"] = None
+        if "live_status" not in state:
+            state["live_status"] = None
         if "parking_override" not in state:
             state["parking_override"] = None
         self.__dict__.update(state)

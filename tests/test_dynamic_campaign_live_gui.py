@@ -229,10 +229,12 @@ def state(
     own: bool = True,
     start: Optional[datetime] = None,
     model_time: Optional[float] = None,
+    groups: Optional[list[dict[str, Any]]] = None,
 ) -> str:
     """A snapshot of the mission `boot` at its `minute`, the mission started at
     `start` (default 1 June 2015, 08:00), its model time `model_time` (default
-    the minute's); the campaign's own carries its marker."""
+    the minute's), with `groups` (default none); the campaign's own carries its
+    marker."""
     statics = [{"name": MARKER_PREFIX + str(game.live.marker), "id": 9000}]
     at = (start or datetime(2015, 6, 1, 8, 0)) + timedelta(minutes=minute)
     midnight = datetime(at.year, at.month, at.day)
@@ -247,7 +249,7 @@ def state(
                     "date": {"Year": at.year, "Month": at.month, "Day": at.day},
                     "absTime": (at - midnight).total_seconds(),
                 },
-                "groups": [],
+                "groups": groups or [],
                 "statics": statics if own else [],
                 "airbases": [],
             },
@@ -264,12 +266,15 @@ def filler(seq: int) -> dict[str, Any]:
     return entry(seq, "takeoff", unit={"name": f"Other-{seq}", "type": "Su-25"})
 
 
-def launched_flight(game: Game) -> Flight:
-    """A flight launched into the accepted mission as `LIVE 1-1`, `LIVE 1-2`."""
-    flight = plan_by_hand(game, 2)
+def launched_flight(game: Game, count: int = 2) -> Flight:
+    """A flight of `count` launched into the accepted mission as group
+    `LIVE 1`, its units `LIVE 1-1`, `LIVE 1-2`, ..."""
+    flight = plan_by_hand(game, count)
     flight.launched = True
     flight.live_group_name = "LIVE 1"
-    game.live.name_map.add_launched(flight, ["LIVE 1-1", "LIVE 1-2"])
+    game.live.name_map.add_launched(
+        flight, [f"LIVE 1-{n}" for n in range(1, count + 1)]
+    )
     return flight
 
 
@@ -733,6 +738,179 @@ def test_held_flight_overdue_after_new_mission(
     assert game.live.cratered == set()
     assert overdue[0] == [flight]
     assert commands.requests == []
+
+
+#: A unit's (inAir, spd) in a snapshot: parked, taxiing, flying.
+GROUND = (False, 0.0)
+TAXI = (False, 8.0)
+AIR = (True, 150.0)
+
+
+def live_group(*units: tuple[bool, float]) -> dict[str, Any]:
+    """Group `LIVE 1` as a snapshot has it, its units `LIVE 1-1`, ... each
+    `(inAir, spd)`."""
+    return {
+        "name": "LIVE 1",
+        "cat": 0,
+        "side": 2,
+        "units": [
+            {
+                "name": f"LIVE 1-{n}",
+                "type": "F-16C_50",
+                "x": 1000.0 * n,
+                "y": 2000.0,
+                "spd": spd,
+                "inAir": in_air,
+            }
+            for n, (in_air, spd) in enumerate(units, start=1)
+        ],
+    }
+
+
+class Feed:
+    """The campaign's mission on the window, fed one item at a time: the
+    stream waits on a gate after each, and the next goes in behind it."""
+
+    def __init__(self, game: Game, fake: FakeCompanion, w: Window) -> None:
+        self.game = game
+        self.fake = fake
+        self.w = w
+        self.minute = 1
+        self.script = fake.scripts[0]
+        self.gate = cast(threading.Event, self.script[-1])
+
+    def _next(self, item: str) -> None:
+        gate, self.gate = self.gate, threading.Event()
+        self.script += [item, self.gate]
+        gate.set()
+
+    def snapshot(self, *groups: dict[str, Any]) -> None:
+        """Sends the mission's next minute with `groups` and waits for it."""
+        self.minute += 1
+        minute = self.minute
+        self._next(event("state", state(self.game, minute, groups=list(groups))))
+        self.w.wait_for(
+            lambda: (s := LiveStateContext.get()) is not None and s.minute == minute
+        )
+
+    def entries(self, *entries: dict[str, Any]) -> None:
+        """Puts `entries` in the event log and waits until they are read."""
+        with self.fake.lock:
+            self.fake.entries.extend(entries)
+        self._next(event("events", "{}"))
+        last = entries[-1]["seq"]
+        self.w.wait_for(lambda: self.game.live.cursor == last)
+
+
+@pytest.fixture
+def feed(
+    serve: Callable[..., FakeCompanion],
+    window: Callable[[FakeCompanion], Window],
+    game: Game,
+) -> Callable[[], Feed]:
+    """Opens the window on the campaign's mission, followed from its first
+    snapshot (minute 1, no groups)."""
+
+    def open_feed() -> Feed:
+        fake = serve([event("state", state(game, 1)), threading.Event()])
+        w = window(fake)
+        w.wait_for(lambda: following(game))
+        return Feed(game, fake, w)
+
+    return open_feed
+
+
+def test_launched_flight_status_follows_its_units(
+    feed: Callable[[], Feed], game: Game
+) -> None:
+    f = feed()
+    flight = launched_flight(game)
+
+    f.snapshot(live_group(GROUND, GROUND))
+    assert ato_text(f.w, flight) == "On the ground"
+    f.snapshot(live_group(TAXI, TAXI))
+    assert ato_text(f.w, flight) == "Taxiing"
+    f.snapshot(live_group(AIR, AIR))
+    assert ato_text(f.w, flight) == "In Flight"
+
+
+def test_status_tie_keeps_current(feed: Callable[[], Feed], game: Game) -> None:
+    f = feed()
+    flight = launched_flight(game)
+    f.snapshot(live_group(TAXI, TAXI))
+    assert ato_text(f.w, flight) == "Taxiing"
+
+    f.snapshot(live_group(AIR, TAXI))
+
+    assert ato_text(f.w, flight) == "Taxiing"
+
+
+@pytest.mark.parametrize(
+    "units, text", [((AIR, AIR), "In Flight"), ((TAXI, TAXI), "Taxiing")]
+)
+def test_status_kept_when_units_missing(
+    feed: Callable[[], Feed],
+    game: Game,
+    units: tuple[tuple[bool, float], ...],
+    text: str,
+) -> None:
+    """A snapshot without the flight's group (despawned, or all of it dead)
+    keeps the status it had."""
+    f = feed()
+    flight = launched_flight(game)
+    f.snapshot(live_group(*units))
+    assert ato_text(f.w, flight) == text
+
+    f.snapshot()
+
+    assert ato_text(f.w, flight) == text
+
+
+def test_dead_units_do_not_count(feed: Callable[[], Feed], game: Game) -> None:
+    """Two of four dead (still in the snapshot, on the ground at 0): the two
+    living ones taxiing are the whole flight."""
+    f = feed()
+    flight = launched_flight(game, 4)
+    f.entries(plane(1, "dead", "LIVE 1-1"), plane(2, "dead", "LIVE 1-2"))
+    assert {"LIVE 1-1", "LIVE 1-2"} <= game.live.dead
+
+    f.snapshot(live_group(GROUND, GROUND, TAXI, TAXI))
+
+    assert ato_text(f.w, flight) == "Taxiing"
+
+
+@pytest.mark.parametrize(
+    "start_type, text",
+    [(StartType.RUNWAY, "On the ground"), (StartType.IN_FLIGHT, "In Flight")],
+)
+def test_spawned_flight_status_from_start_type(
+    serve: Callable[..., FakeCompanion],
+    window: Callable[[FakeCompanion], Window],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    start_type: StartType,
+    text: str,
+) -> None:
+    """Right after the spawn, before a snapshot has it: a ground start is on
+    the ground, an air start in flight."""
+    use_commands(monkeypatch, commands)
+    commands.statuses = ["spawned"]
+    w = window(serve([event("state", state(game, 1))]))
+    launcher = launcher_on(w, game)
+    try:
+        w.wait_for(lambda: following(game) and launcher.receiving)
+        flight = plan_by_hand(game, 2)
+        flight.start_type = start_type
+
+        launcher.launch_now(flight)
+        w.wait_for(lambda: flight.launched)
+
+        assert len(commands.requests) == 1
+        assert ato_text(w, flight) == text
+    finally:
+        end_launches(commands)
+        launcher.stop()
 
 
 def test_spawn_confirmed_after_mission_turned_foreign(
