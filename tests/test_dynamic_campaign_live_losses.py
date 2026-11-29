@@ -441,6 +441,64 @@ def test_entries_wait_for_their_mission() -> None:
     assert record.cursor == 14
 
 
+def test_mission_ended_unseen_does_not_hold_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The 2026-11-29 case: a mission ran and ended between the save and its
+    load (none of its snapshots seen, so never decided); once an entry of the
+    mission followed comes after it, its entries are dropped, not waited for.
+    A mission whose entries come after the followed one's still waits."""
+    record = LiveRecord()
+    marker = MARKER_PREFIX + record.new_marker()
+    record.written(LiveUnitMap())
+    record.receive(EventBatch((), through=10))
+    record.receive(
+        EventBatch(
+            (entry(11, "b", 14), entry(12, "b", 14), entry(13, "b", 16)), through=13
+        )
+    )
+
+    with caplog.at_level(logging.INFO):
+        assert record.decide(snapshot("b", 16, marker)) is MissionVerdict.OWN
+        assert [e.seq for e in record.ready()] == [13]
+    assert record.cursor == 12
+    assert record.verdict_of(("b", 14)) is MissionVerdict.UNSEEN
+    assert (
+        "Live losses: boot b, session 14 ended unseen; its entries dropped"
+        in caplog.text
+    )
+    record.applied(13)
+
+    record.receive(EventBatch((entry(14, "b", 17),), through=14))
+    assert record.ready() == []
+    assert record.cursor == 13 and record.has_held
+
+
+def test_mission_ended_unseen_does_not_hold_a_replay(
+    own_game: Game,
+    mission_clock: Callable[[float], None],
+    tmp_path: Path,
+) -> None:
+    """While a pick-up is awaited, a mission that ended unseen before the
+    crashed save's mission is dropped, so the crash's entries are replayed."""
+    game, _ = loaded_followed_at(own_game, mission_clock, tmp_path / "a.retribution")
+    record = game.live
+    record.receive(
+        EventBatch(
+            (entry(11, "boot-z", 5), entry(12, "boot-a", 1), entry(13, "boot-a", 1)),
+            through=13,
+        )
+    )
+    assert record.awaiting_pickup
+
+    assert record.replay_crashed(False, through=13)
+
+    assert [e.seq for e in record.ready()] == [12, 13]
+    assert record.verdict_of(("boot-z", 5)) is MissionVerdict.UNSEEN
+    record.applied(13)
+    assert not record.replaying
+
+
 def test_cursor_never_passes_entries_handed_out() -> None:
     """A dropped entry after own ones waits until they are applied, so a save
     in between never moves the cursor past an entry not applied yet."""

@@ -125,6 +125,11 @@ class MissionVerdict(Enum):
     #: nothing launched).
     REPLAY = "replay"
     FOREIGN = "foreign"
+    #: A mission that ran and ended while this load saw none of it (between
+    #: the save and the load): an entry of a decided mission comes after its
+    #: entries. Another mission; its entries are dropped, also while a pick-up
+    #: is awaited.
+    UNSEEN = "ended unseen"
 
     @property
     def followed(self) -> bool:
@@ -763,7 +768,10 @@ class LiveRecord:
         crashed mission this load decided (replayed or dropped), stopping
         at any other.
 
-        Stops at the first entry of a mission not yet decided. Entries of a
+        Stops at the first entry of a mission not yet decided, unless an entry
+        of a decided mission comes after it: that mission ended unseen and is
+        another mission (`_ended_unseen`), dropped even while a pick-up is
+        awaited. Entries of a
         mission decided against, or of one of the campaign's earlier missions,
         are dropped and the cursor moves past them, but only before any entry
         is handed out: after one, the call stops at the next entry to drop,
@@ -772,12 +780,24 @@ class LiveRecord:
         """
         out: list[LogEntry] = []
         taken = 0
+        # The newest held entry of a decided mission: one mission runs at a
+        # time, so an undecided mission with entries before it has ended.
+        last_decided = max(
+            (e.seq for e in self._pending if e.mission in self.verdicts),
+            default=None,
+        )
         for e in self._pending:
             if limit is not None and len(out) >= limit:
                 break
-            if self.awaiting_pickup and e.mission != self._crashed:
-                break
             known = self.verdicts.get(e.mission)
+            if known is None and last_decided is not None and e.seq < last_decided:
+                known = self._ended_unseen(e.mission)
+            if (
+                self.awaiting_pickup
+                and e.mission != self._crashed
+                and (known is None or known[0] is not MissionVerdict.UNSEEN)
+            ):
+                break
             if known is None:
                 break
             verdict, uuid = known
@@ -794,6 +814,20 @@ class LiveRecord:
             taken += 1
         del self._pending[:taken]
         return out
+
+    def _ended_unseen(
+        self, mission: tuple[str, int]
+    ) -> tuple[MissionVerdict, Optional[str]]:
+        """A mission that ran and ended while this load saw none of it (between
+        the save and the load): it can never be decided, so it is another
+        mission and its entries are dropped."""
+        known: tuple[MissionVerdict, Optional[str]] = (MissionVerdict.UNSEEN, None)
+        self.verdicts[mission] = known
+        log.info(
+            "Live losses: boot %s, session %d ended unseen; its entries dropped",
+            *mission,
+        )
+        return known
 
     def applied(self, seq: int) -> None:
         """Entries up to `seq` are dealt with."""
