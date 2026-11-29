@@ -753,6 +753,35 @@ def test_pickup_half_an_hour_later(
     assert (record.checking, record.following_own_mission) == (False, True)
 
 
+def test_pickup_saved_while_link_lost(own_game: Game, tmp_path: Path) -> None:
+    """A save made while the link was lost does not know the mission it
+    stood in; the mission it holds followed, still running, is picked up,
+    its time counted past the tick's."""
+    record = own_game.live
+    a = replace(
+        snapshot("boot-a", 1, MARKER_PREFIX + str(record.marker)),
+        model_time=900.0,
+        abs_time=datetime(2015, 6, 1, 8, 15),
+        packed=b"a",
+    )
+    record.receive(EventBatch((), through=10))
+    assert record.decide(a) is MissionVerdict.OWN
+    assert record.keep(a)
+    record.lose()
+    record.mark_saved(None)
+    assert record.saved_at.mission is None
+    loaded = save_and_load(own_game, tmp_path / "lost.retribution").live
+    loaded.receive(EventBatch((entry(11, "boot-a", 1), entry(12, "boot-a", 1)), 12))
+
+    picked = loaded.pick_up(a, view(a, 2700.0))
+
+    assert picked == PickUp(True, PickUpKind.SAME, 1800.0)
+    assert loaded.verdict_of(("boot-a", 1)) is MissionVerdict.OWN
+    assert [e.seq for e in loaded.ready()] == [11, 12]
+    other = replace(a, session=2)
+    assert loaded.pick_up(other, view(other, 60.0)).kind is PickUpKind.LOADED_AGAIN
+
+
 def test_pickup_spawn_after_save_does_not_refuse(
     own_game: Game, mission_clock: Callable[[float], None], tmp_path: Path
 ) -> None:
@@ -951,9 +980,10 @@ def test_entries_wait_for_pickup(
     assert record.cursor == 13 and not record.has_held
 
 
-def test_slice_two_save_never_picks_up() -> None:
-    """A save from before the pick-up (slice 2) does not know where it stood:
-    even its own mission is not picked up."""
+def test_slice_two_save_picks_up_own_mission() -> None:
+    """A save from before the pick-up (slice 2) does not know where it stood;
+    the mission it holds followed is picked up, its time counted from 0 (no
+    tick)."""
     record = LiveRecord()
     marker = MARKER_PREFIX + record.new_marker()
     record.written(LiveUnitMap())
@@ -969,20 +999,8 @@ def test_slice_two_save_never_picks_up() -> None:
     assert loaded.awaiting_pickup
     assert loaded.saved_at == SavedAt(None, None, None)
     assert loaded.mission_file is None and loaded.moved_on_reason is None
-    refused = loaded.pick_up(a, view(a, 10.0))
-    assert refused.decided and not refused.picked
-    loaded.decide(a)
-    assert not loaded.following_own_mission
-    assert (
-        companion_status(
-            LinkStatus.RECEIVING,
-            a,
-            False,
-            loaded.current_verdict,
-            reason=loaded.moved_on_reason,
-        )
-        == f"Companion: another mission is running{CONTINUE}"
-    )
+    assert loaded.pick_up(a, view(a, 10.0)) == PickUp(True, PickUpKind.SAME, 10.0)
+    assert loaded.decide(a) is MissionVerdict.OWN
 
 
 # The planning lock: after a dynamic save is loaded, no package or flight is

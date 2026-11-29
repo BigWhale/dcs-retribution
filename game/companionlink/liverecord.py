@@ -387,8 +387,9 @@ class LiveRecord:
 
         `SAME` when the running mission is the save's own: the mission
         followed at the save, under the name map's marker, its time past the
-        save's model time; or the mission written last and never followed,
-        its clock counting from 0. No time limit, and spawns the save does
+        save's model time (a save made while the link was lost: the mission
+        it holds followed, its time past the tick's, else from 0); or the
+        mission written last and never followed, its clock counting from 0. No time limit, and spawns the save does
         not know are left to the check after the replay. `LOADED_AGAIN` when
         it carries the name map's marker in another session, `DIFFERENT`
         otherwise. A view of another mission than the snapshot's decides
@@ -415,9 +416,18 @@ class LiveRecord:
         # The picked-up mission's verdict: OWN under the name map's marker,
         # or (written, never followed) left to `decide`.
         own: Optional[tuple[MissionVerdict, Optional[str]]] = None
-        if saved.mission == pair and map_marked:
+        known = self.verdicts.get(pair)
+        if map_marked and (
+            saved.mission == pair
+            # Saved while the link was lost: the mission followed is the one
+            # the save holds followed.
+            or (saved.mission is None and known is not None and known[0].followed)
+        ):
             kind = PickUpKind.SAME
-            seconds = view.model_time - (saved.model_time or 0.0)
+            base = saved.model_time
+            if base is None:
+                base = self.tick.model_time if self.tick is not None else 0.0
+            seconds = max(0.0, view.model_time - base)
             own = (MissionVerdict.OWN, self.map_marker)
         elif (
             self.marker is not None
@@ -425,7 +435,7 @@ class LiveRecord:
             and MARKER_PREFIX + self.marker in snapshot.names
         ):
             kind = PickUpKind.SAME
-            seconds = view.model_time
+            seconds = max(0.0, view.model_time)
         elif map_marked:
             kind = PickUpKind.LOADED_AGAIN
         else:
