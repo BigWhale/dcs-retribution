@@ -18,11 +18,17 @@ router: APIRouter = APIRouter(prefix="/waypoints")
 
 
 def waypoints_for_flight(flight: Flight) -> list[FlightWaypointJs]:
+    # A dynamic campaign shifts the takeoff of a flight from a ship that sailed
+    # (game/companionlink/follow.py); the path starts where the plan does.
+    position = flight.departure.position
+    followed = flight.flight_plan.followed.get("departure")
+    if followed is not None:
+        position = followed.moved(position)
     departure = FlightWaypointJs.for_waypoint(
         FlightWaypoint(
             "TAKEOFF",
             FlightWaypointType.TAKEOFF,
-            flight.departure.position,
+            position,
             meters(0),
             "RADIO",
         ),
