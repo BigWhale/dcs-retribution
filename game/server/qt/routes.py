@@ -86,6 +86,15 @@ def select_flight(
 
 
 @router.post(
+    "/deselect-flight",
+    operation_id="deselect_flight",
+    status_code=status.HTTP_200_OK,
+)
+def deselect_flight(qt: QtCallbacks = Depends(QtContext.get)) -> None:
+    qt.deselect_flight()
+
+
+@router.post(
     "/info/control-point/{cp_id}",
     operation_id="open_control_point_info_dialog",
     status_code=status.HTTP_200_OK,

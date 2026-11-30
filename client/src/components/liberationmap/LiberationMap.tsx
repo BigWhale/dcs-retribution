@@ -10,6 +10,7 @@ import FlightPlansLayer from "../flightplanslayer";
 import FrontLinesLayer from "../frontlineslayer";
 import Iadsnetworklayer from "../iadsnetworklayer";
 import LiveUnitsLayer from "../liveunitslayer";
+import MapClickDeselect from "../mapclickdeselect";
 import NavMeshLayer from "../navmesh/NavMeshLayer";
 import LeafletRuler from "../ruler/Ruler";
 import SupplyRoutesLayer from "../supplyrouteslayer";
@@ -40,6 +41,7 @@ export default function LiberationMap() {
     >
       <ScaleControl />
       <LeafletRuler />
+      <MapClickDeselect />
       <LayersControl collapsed={false}>
         <LayersControl.BaseLayer name="Imagery Clarity" checked>
           <BasemapLayer name="ImageryClarity" />

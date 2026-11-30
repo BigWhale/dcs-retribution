@@ -21,6 +21,8 @@ from game.ato.package import Package  # noqa: E402
 from game.ato.starttype import StartType  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.server import EventStream  # noqa: E402
+from game.server.dependencies import QtCallbacks  # noqa: E402
+from game.server.qt.routes import deselect_flight  # noqa: E402
 from game.sim import GameUpdateEvents  # noqa: E402
 from qt_ui.models import GameModel  # noqa: E402
 from qt_ui.simcontroller import SimController  # noqa: E402
@@ -289,3 +291,38 @@ def test_new_package_replaces_selection_and_selects_its_first_flight(
     assert pkg_list.selected_item is package
     assert [i.row() for i in flt_list.selectedIndexes()] == [0]
     assert flt_list.selected_item is flights[0]
+
+
+def test_blank_map_click_deselects_flight_and_keeps_package(
+    app: QApplication,
+    ato_harness: tuple[QAirTaskingOrderPanel, list[GameUpdateEvents]],
+) -> None:
+    panel, events = ato_harness
+    pkg_list = panel.package_panel.package_list
+    flt_list = panel.flight_panel.flight_list
+
+    first_pkg = pkg_list.model().index(0, 0)
+    QTest.mouseClick(
+        pkg_list.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=pkg_list.visualRect(first_pkg).center(),
+    )
+    app.processEvents()
+    assert _selected_flight(panel) is not None
+
+    # The web map posts /qt/deselect-flight on a click where nothing is.
+    events.clear()
+    unused = lambda *_: None  # noqa: E731
+    deselect_flight(
+        QtCallbacks(unused, unused, unused, unused, panel.deselect_flight_on_map)
+    )
+    app.processEvents()
+
+    assert pkg_list.selectedIndexes() == [first_pkg]
+    assert flt_list.model().rowCount() == 1
+    assert not flt_list.currentIndex().isValid()
+    assert flt_list.selectedIndexes() == []
+    assert not panel.flight_panel.edit_button.isEnabled()
+    deselected = _last_selection_event(events)
+    assert deselected.deselected_flight
+    assert deselected.selected_flight is None

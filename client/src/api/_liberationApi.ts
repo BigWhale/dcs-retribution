@@ -171,6 +171,12 @@ const injectedRtkApi = api.injectEndpoints({
         method: "POST",
       }),
     }),
+    deselectFlight: build.mutation<
+      DeselectFlightApiResponse,
+      DeselectFlightApiArg
+    >({
+      query: () => ({ url: `/qt/deselect-flight`, method: "POST" }),
+    }),
     listSupplyRoutes: build.query<
       ListSupplyRoutesApiResponse,
       ListSupplyRoutesApiArg
@@ -350,6 +356,9 @@ export type SelectFlightApiResponse =
 export type SelectFlightApiArg = {
   flightId: string;
 };
+export type DeselectFlightApiResponse =
+  /** status 200 Successful Response */ any;
+export type DeselectFlightApiArg = void;
 export type ListSupplyRoutesApiResponse =
   /** status 200 Successful Response */ SupplyRoute[];
 export type ListSupplyRoutesApiArg = void;
@@ -576,6 +585,7 @@ export const {
   useOpenNewControlPointPackageDialogMutation,
   useOpenControlPointInfoDialogMutation,
   useSelectFlightMutation,
+  useDeselectFlightMutation,
   useListSupplyRoutesQuery,
   useListTgosQuery,
   useGetTgoByIdQuery,

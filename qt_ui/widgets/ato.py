@@ -766,6 +766,16 @@ class QAirTaskingOrderPanel(QSplitter):
             QItemSelectionModel.SelectionFlag.ClearAndSelect,
         )
 
+    def deselect_flight_on_map(self) -> None:
+        """Deselects the selected flight, leaving its package selected.
+
+        Triggered when the player clicks the web map where nothing is.
+        """
+        selection_model = self.flight_panel.flight_list.selectionModel()
+        if selection_model is not None:
+            selection_model.clearCurrentIndex()
+            selection_model.clearSelection()
+
     def on_package_change(self) -> None:
         """Sets the newly selected flight for display in the bottom panel."""
         index = self.package_panel.package_list.currentIndex()

@@ -64,6 +64,7 @@ class QLiberationWindow(QMainWindow):
     tgo_info_signal = Signal(TheaterGroundObject)
     control_point_info_signal = Signal(ControlPoint)
     select_flight_signal = Signal(Flight)
+    deselect_flight_signal = Signal()
 
     def __init__(self, game: Game | None, ui_flags: UiFlags) -> None:
         super().__init__()
@@ -81,12 +82,14 @@ class QLiberationWindow(QMainWindow):
         self.tgo_info_signal.connect(self.open_tgo_info_dialog)
         self.control_point_info_signal.connect(self.open_control_point_info_dialog)
         self.select_flight_signal.connect(self.on_select_flight)
+        self.deselect_flight_signal.connect(self.on_deselect_flight)
         QtContext.set_callbacks(
             QtCallbacks(
                 lambda target: self.new_package_signal.emit(target),
                 lambda tgo: self.tgo_info_signal.emit(tgo),
                 lambda cp: self.control_point_info_signal.emit(cp),
                 lambda flight: self.select_flight_signal.emit(flight),
+                lambda: self.deselect_flight_signal.emit(),
             )
         )
         Dialog.set_game(self.game_model)
@@ -693,6 +696,9 @@ class QLiberationWindow(QMainWindow):
 
     def on_select_flight(self, flight: Flight) -> None:
         self.ato_panel.select_flight_on_map(flight)
+
+    def on_deselect_flight(self) -> None:
+        self.ato_panel.deselect_flight_on_map()
 
     def on_launch_failed(self, flight: Flight, message: str) -> None:
         """Shows a failed launch once, without blocking the launch check."""
