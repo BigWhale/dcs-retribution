@@ -326,3 +326,33 @@ def test_blank_map_click_deselects_flight_and_keeps_package(
     deselected = _last_selection_event(events)
     assert deselected.deselected_flight
     assert deselected.selected_flight is None
+
+
+def test_game_update_clearing_the_ato_deselects_the_map_flight(
+    app: QApplication,
+    ato_harness: tuple[QAirTaskingOrderPanel, list[GameUpdateEvents]],
+) -> None:
+    panel, events = ato_harness
+    pkg_list = panel.package_panel.package_list
+
+    first_pkg = pkg_list.model().index(0, 0)
+    QTest.mouseClick(
+        pkg_list.viewport(),
+        Qt.MouseButton.LeftButton,
+        pos=pkg_list.visualRect(first_pkg).center(),
+    )
+    app.processEvents()
+    assert _selected_flight(panel) is not None
+
+    # A dialog closing (a base's, say) updates the game, which resets the ATO
+    # models and with them the package and flight selection.
+    events.clear()
+    panel.game_model.set(panel.game_model.game)
+    app.processEvents()
+
+    assert not pkg_list.currentIndex().isValid()
+    assert _selected_flight(panel) is None
+    assert not panel.package_panel.edit_button.isEnabled()
+    deselected = _last_selection_event(events)
+    assert deselected.deselected_flight
+    assert deselected.selected_flight is None

@@ -592,6 +592,9 @@ class QPackagePanel(QGroupBox):
 
         self.package_list = QPackageList(game_model, self.ato_model, launcher)
         self.vbox.addWidget(self.package_list)
+        # A game update resets the ATO model, which clears the package and
+        # flight selection without a currentChanged: tell the map too.
+        self.ato_model.modelReset.connect(self.on_current_changed)
 
         self.button_row = QHBoxLayout()
         self.vbox.addLayout(self.button_row)
@@ -616,9 +619,11 @@ class QPackagePanel(QGroupBox):
     def set_ato_model(self, ato_model: AtoModel) -> None:
         """Switches the displayed ATO model and reconnects selection signals."""
         self.ato_model.layoutChanged.disconnect(self.on_current_changed)  # type: ignore[attr-defined]
+        self.ato_model.modelReset.disconnect(self.on_current_changed)  # type: ignore[attr-defined]
         self.ato_model = ato_model
         self.ato_model.layoutChanged.connect(self.on_current_changed)  # type: ignore[attr-defined]
         self.package_list.set_ato_model(ato_model)
+        self.ato_model.modelReset.connect(self.on_current_changed)  # type: ignore[attr-defined]
         self.current_changed.connect(self.on_current_changed)
         self.enable_buttons(False)
 
