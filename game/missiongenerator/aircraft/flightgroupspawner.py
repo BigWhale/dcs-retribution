@@ -429,6 +429,14 @@ class FlightGroupSpawner:
         self, name: str, origin: ControlPoint
     ) -> FlyingGroup[Any]:
         at = origin.position
+        if isinstance(origin, NavalControlPoint):
+            # In a dynamic campaign's mission the ship sails: start over where
+            # the newest tick has it, not over its planned spot.
+            from game.companionlink.follow import marker_movement, movements
+
+            moved = marker_movement(origin, movements(self.flight.coalition.game))
+            if moved is not None:
+                at = moved.moved(at)
 
         alt_type = "RADIO"
         if isinstance(origin, OffMapSpawn):
