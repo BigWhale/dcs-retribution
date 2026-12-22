@@ -202,11 +202,13 @@ class NavMesh:
 
     @staticmethod
     def map_bounds(theater: ConflictTheater) -> Polygon:
+        # Plain coordinates: a hold point asks for the bounds for every flight that is
+        # planned, and thousands of shapely points take most of that time.
         points = []
         for cp in theater.controlpoints:
-            points.append(ShapelyPoint(cp.position.x, cp.position.y))
+            points.append((cp.position.x, cp.position.y))
             for tgo in cp.ground_objects:
-                points.append(ShapelyPoint(tgo.position.x, tgo.position.y))
+                points.append((tgo.position.x, tgo.position.y))
         # Needs to be a large enough boundary beyond the known points so that
         # threatened airbases at the map edges have room to retreat from the
         # threat without running off the navmesh.
