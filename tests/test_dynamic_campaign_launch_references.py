@@ -411,7 +411,7 @@ def test_reservation_of_another_mission_unused(
     packages = launches.strikes(FlightType.STRIKE, FlightType.ESCORT, count=2)
     # The second package's names are not the generator's: the first has those.
     [in_b1, _] = [launches.launch(strike) for strike, _ in packages]
-    escort = packages[1][1]
+    strike, escort = packages[1]
     reserved = escort.reservation
     assert reserved is not None and reserved.mission == ("b1", 1)
 
@@ -421,6 +421,11 @@ def test_reservation_of_another_mission_unused(
     assert group["groupId"] > 90_000
     assert group["name"] != reserved.name
     assert in_b1["groupId"] < 90_000
+    # The strike was launched and is not in this mission: the escort's stop
+    # condition finds it gone.
+    assert escorted(group) > 90_000 and escorted(group) != group["groupId"]
+    [task] = controlled(group, "Escort")
+    assert f"'{strike.live_group_name}'" in task["stopCondition"]["condition"]
 
 
 def test_reserved_ids_survive_a_restart(launches: Launches, tmp_path: Path) -> None:
@@ -581,6 +586,34 @@ def test_escort_condition_quotes_the_name(launches: Launches, tmp_path: Path) ->
     assert "Group.getByName('O\\'Neill\\\\1" in condition
     if luac := shutil.which("luac"):
         subprocess.run([luac, "-p", "-"], input=condition, text=True, check=True)
+
+
+def test_escort_of_a_removed_flight_not_launched(
+    launches: Launches, tmp_path: Path
+) -> None:
+    launches.follow(running_mission(launches.game, tmp_path))
+    [[strike, *escorts]] = launches.strikes(
+        FlightType.STRIKE, FlightType.ESCORT, FlightType.SEAD_ESCORT
+    )
+    strike.package.remove_flight(strike)
+    launches.commands.statuses = ["spawned"]
+    failed: list[str] = []
+    launches.launcher.launch_failed.connect(lambda _, message: failed.append(message))
+
+    for escort in escorts:
+        launches.launcher.launch_now(escort)
+
+        def ended() -> bool:
+            launches.app.processEvents()
+            return not launches.launcher.is_busy(escort)
+
+        wait_until(ended)
+
+    assert launches.commands.requests == []
+    assert failed == [
+        f"{escort} was not launched: the flight it escorts is gone"
+        for escort in escorts
+    ]
 
 
 def test_package_flag_kept(launches: Launches, tmp_path: Path) -> None:

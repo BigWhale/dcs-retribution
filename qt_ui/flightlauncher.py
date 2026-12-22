@@ -64,14 +64,16 @@ held while the launch is on its way and a snapshot's age after, so a second
 launch at the field takes others.
 
 The group's name is one the mission does not use: not in the snapshot, not
-sent into this mission by this launcher, and not held by the companion (a
-spawn of its mission `waiting`, `unknown` or `spawned`, even one whose group
-is gone; the companion refuses the name). The held names are asked for on the
-GUI thread at each launch (`GET /v1/spawns`, a local call of milliseconds, cut
-short after `HELD_TIMEOUT_S`), so they are fresh whoever spawned them: an
-earlier campaign in the same mission, or this one before Retribution was
-restarted. When they cannot be had, the launch goes on without them (logged
-once until they can again). A group the companion holds is never a spare.
+sent into this mission by this launcher for another flight (a refused or failed
+launch goes out again under its own reserved name), and not held by the
+companion (a spawn of its mission `waiting`, `unknown` or `spawned`, even one
+whose group is gone; the companion refuses the name). The held names are asked
+for on the GUI thread at each launch (`GET /v1/spawns`, a local call of
+milliseconds, cut short after `HELD_TIMEOUT_S`), so they are fresh whoever
+spawned them: an earlier campaign in the same mission, or this one before
+Retribution was restarted. When they cannot be had, the launch goes on without
+them (logged once until they can again). A group the companion holds is never a
+spare.
 
 The first launch of a package reserves a group id and a name for each of its
 flights (`reserve_package`), so a launched escort names the flight it protects
@@ -113,8 +115,8 @@ from game.companionlink.commands import (
 from game.companionlink.flightspawn import (
     Generated,
     IdAllocator,
+    LaunchRefused,
     Reservation,
-    TargetGone,
     generate_flight_table,
     prepare_spawn,
     refresh_name,
@@ -418,7 +420,7 @@ class FlightLauncher(QObject):
                 ids=self._ids,
                 model_time=model_time,
             )
-        except TargetGone as e:
+        except LaunchRefused as e:
             self._fail(flight, f"{flight} was not launched: {e}")
             return
         except Exception as e:

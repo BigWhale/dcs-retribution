@@ -68,11 +68,24 @@ _ESCORT = "Escort"
 _UNIT_KEYS = ("unitId", "missionUnitId", "linkUnit", "helipadId")
 
 
-class TargetGone(RuntimeError):
+class LaunchRefused(RuntimeError):
+    """The flight has nothing left to do in the running mission; the text says
+    why."""
+
+
+class TargetGone(LaunchRefused):
     """None of the groups a flight was to attack is in the running mission."""
 
     def __init__(self) -> None:
         super().__init__("its target is not in the mission")
+
+
+class EscortedGone(LaunchRefused):
+    """The flight an escort was to protect has left the ATO, or was neither
+    launched nor given a group id in the running mission."""
+
+    def __init__(self) -> None:
+        super().__init__("the flight it escorts is gone")
 
 
 @dataclass(frozen=True)
@@ -214,7 +227,6 @@ def generate_flight_table(
             raise RuntimeError(f"{flight} was not generated")
         country, category = _country_and_category(generator, group)
         table = group.dict()
-        _name_escorted(table, package)
         groups, units = _names_by_id(generator)
         members = _package_groups(generator, package)
     finally:
@@ -233,23 +245,6 @@ def generate_flight_table(
     table.pop("lateActivation", None)
     table.pop("uncontrolled", None)
     return Generated(table, country, category, groups, units, members)
-
-
-def _name_escorted(table: dict[str, Any], package: Package) -> None:
-    """Gives the table's `Escort` tasks the id of the package's primary flight.
-
-    The generator writes 0 when the package lists the escort before the flight
-    it protects, which has no group yet then.
-    """
-    primary = package.primary_flight
-    if primary is None:
-        return
-
-    def name(container: Any, key: Any, value: Any) -> None:
-        if key == "params" and container.get("id") == _ESCORT:
-            value["groupId"] = primary.group_id
-
-    _walk(table, name)
 
 
 def _package_groups(
@@ -372,7 +367,8 @@ def prepare_spawn(
       references to them follow;
     - a reference to another flight of the package, or to its units, gets the
       id its `live_group_name` has in the snapshot when it is launched, else,
-      for the group, its reserved id;
+      for the group, its reserved id; an `Escort` task names the package's
+      primary flight so, whatever the generator wrote;
     - a reference to any other group, unit or static of the throwaway mission
       gets the id its name has in the snapshot;
     - when neither gives an id, a task on such a group and a datalink entry
@@ -385,12 +381,15 @@ def prepare_spawn(
       triggers, an escort then going on to its split point
       (`replace_triggers`).
     Raises `TargetGone` when the flight had `AttackGroup` tasks and none is
-    left; nothing is taken from `ids` then.
+    left, and `EscortedGone` when it has an `Escort` task and the flight to
+    protect is gone; nothing is taken from `ids` then.
     """
     reservation = _reservation(flight, (snapshot.boot, snapshot.session))
     if reservation is None:
         raise RuntimeError(f"{flight} has no group id reserved")
     group = _plain(generated.table)
+    escorts = _escort_params(group)
+    escorted = _escorted(flight, snapshot, ids) if escorts else None
 
     units = _units(group)
     group_map = _live_ids(generated.groups, snapshot.group_ids)
@@ -421,6 +420,9 @@ def prepare_spawn(
                 )
 
     _walk(group, reid)
+    if escorted is not None:
+        for params in escorts:
+            params["groupId"] = escorted[0]
 
     old_name = group["name"]
     name = reservation.name
@@ -450,8 +452,6 @@ def prepare_spawn(
 
     _walk(group, shift)
 
-    primary = flight.package.primary_flight
-    escorted = _in_mission(primary, snapshot) if primary is not None else None
     replace_triggers(
         group,
         flag=f"split-{flight.package.flag}",
@@ -476,6 +476,40 @@ def _in_mission(flight: Flight, snapshot: LiveSnapshot) -> Optional[tuple[int, s
     if reservation is None:
         return None
     return reservation.group_id, reservation.name
+
+
+def _escort_params(group: dict[str, Any]) -> list[dict[str, Any]]:
+    """The parameters of the group's `Escort` tasks."""
+    found: list[dict[str, Any]] = []
+
+    def collect(container: Any, key: Any, value: Any) -> None:
+        if key == "params" and container.get("id") == _ESCORT:
+            found.append(value)
+
+    _walk(group, collect)
+    return found
+
+
+def _escorted(
+    escort: Flight, snapshot: LiveSnapshot, ids: IdAllocator
+) -> tuple[int, str]:
+    """The id and name of the group the escort protects, its package's primary
+    flight's; raises `EscortedGone` when there is none.
+
+    With only escorts left in the package, one of them is its primary flight.
+    A flight launched into an earlier mission and not in this one's snapshot
+    has only its name: it gets an id no group has, and the escort goes home by
+    its stop condition.
+    """
+    primary = escort.package.primary_flight
+    if primary is None or primary.flight_type.is_escort_type:
+        raise EscortedGone
+    in_mission = _in_mission(primary, snapshot)
+    if in_mission is not None:
+        return in_mission
+    if primary.launched and primary.live_group_name is not None:
+        return ids.reserve_group(snapshot), primary.live_group_name
+    raise EscortedGone
 
 
 def _live_ids(names: Mapping[int, str], live: Mapping[str, int]) -> dict[int, int]:
@@ -509,8 +543,8 @@ def _map_package(
 
 
 def _drop_gone_tasks(group: dict[str, Any], there: Collection[int]) -> None:
-    """Leaves out the waypoint tasks on a group whose id is not in `there`;
-    raises `TargetGone` when that takes the last attack."""
+    """Leaves out the waypoint tasks on a group whose id is not in `there`,
+    but for an `Escort`; raises `TargetGone` when that takes the last attack."""
     attacks = attacks_left = 0
     for point in _values(group.get("route", {}).get("points")):
         combo = point.get("task", {}).get("params", {})
@@ -519,7 +553,7 @@ def _drop_gone_tasks(group: dict[str, Any], there: Collection[int]) -> None:
         for t in tasks:
             inner = t["params"]["task"] if t["id"] == "ControlledTask" else t
             target = inner["params"].get("groupId")
-            keep = target is None or target in there
+            keep = target is None or inner["id"] == _ESCORT or target in there
             if keep:
                 kept.append(t)
             if inner["id"] == "AttackGroup":
