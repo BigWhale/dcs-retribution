@@ -28,7 +28,7 @@ from game.theater import Player
 from game.theater.theatergroundobject import TheaterGroundObject
 from game.warcommander.decide import PassResult, run_pass
 from game.warcommander.limit import aircraft_up
-from game.warcommander.needs import NeedKey, NeedKind
+from game.warcommander.needs import Need, NeedKey, NeedKind
 from game.warcommander.warstate import NeedStatus, Reason, SideWar
 from tests.conftest import new_game, plan_by_hand, save_and_load, squadrons
 
@@ -327,6 +327,17 @@ def escorted_strike(game: Game) -> Package:
     raise AssertionError("no strike needs an escort")
 
 
+def let_wait(
+    game: Game, need: Need, squadron: Squadron, count: int, task: FlightType
+) -> Package:
+    """A package of the commander for the need, one flight, not launched."""
+    package = Package(need.target, game.db.flights)
+    package.need = need.key
+    package.add_flight(Flight(package, squadron, count, task, StartType.COLD, None))
+    game.blue.ato.add_package(package)
+    return package
+
+
 def strike_with_the_fighters(game: Game) -> Package:
     """The commander's only package: a waiting strike, escorted by the only two
     fighters blue has."""
@@ -348,8 +359,8 @@ def strike_with_the_fighters(game: Game) -> Package:
     return strike
 
 
-@pytest.mark.parametrize("by_hand", [False, True])
-def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
+@pytest.mark.parametrize("stays", ["", "by hand", "in a dialog"])
+def test_cap_pushes_out_a_waiting_strike(game: Game, stays: str) -> None:
     """The strike holds the only fighters. A package ranked below it, without
     any, stays."""
     strike = strike_with_the_fighters(game)
@@ -359,21 +370,17 @@ def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
     ships = next(
         s.need for s in side(game).statuses if s.need.key.kind is NeedKind.ANTISHIP
     )
-    other = Package(ships.target, game.db.flights)
-    other.need = ships.key
-    other.add_flight(
-        Flight(other, strikers, 2, FlightType.ANTISHIP, StartType.COLD, None)
-    )
-    game.blue.ato.add_package(other)
-    if by_hand:
+    other = let_wait(game, ships, strikers, 2, FlightType.ANTISHIP)
+    if stays == "by hand":
         strike.need = None
+    if stays:
         side(game).forbidden_kinds.add(NeedKind.STRIKE)
     side(game).forbidden_kinds -= {NeedKind.CAP}
 
-    result = decide(game, 5)
+    result = decide(game, 5, in_dialog=[strike] if stays == "in a dialog" else ())
 
     caps = [s for s in side(game).statuses if s.need.key.kind is NeedKind.CAP]
-    if by_hand:
+    if stays:
         assert result == PassResult([], [])
         assert game.blue.ato.packages == [strike, other]
         assert caps[0].reason is Reason.NO_AIRCRAFT
@@ -382,6 +389,61 @@ def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
         assert result.cancelled == [strike]
         assert result.added[0] is caps[0].package
         assert side(game).packages.get(strike_key) is not strike
+
+
+@pytest.mark.parametrize(
+    "kind, aircraft",
+    [
+        (NeedKind.ANTISHIP, 6),  # two flights of 4 find 4 each, but not 8
+        (NeedKind.DEAD, 4),  # enough for the attack, none for its escorts
+    ],
+)
+def test_push_out_only_for_a_plan(game: Game, kind: NeedKind, aircraft: int) -> None:
+    """The one squadron can never fly all the pinned need's package, whatever the
+    waiting strike gives back."""
+    disband_all(game)
+    game.settings.commander_limit_blue = 200
+    [pinned, *_] = only(game, kind)
+    strike = next(
+        s.need for s in side(game).statuses if s.need.key.kind is NeedKind.STRIKE
+    )
+    squadron = blue_squadron(game, FlightType.STRIKE)
+    equip(game, squadron, aircraft, kind_task(kind))
+    waiting = let_wait(game, strike, squadron, 4, FlightType.STRIKE)
+    pilots = list(waiting.flights[0].roster.iter_pilots())
+    side(game).pins.append(pinned.need.key)
+
+    for minutes in (0, 11):
+        assert decide(game, minutes) == PassResult([], [])
+        assert status(game, pinned.need.key).reason is Reason.NO_AIRCRAFT
+        assert game.blue.ato.packages == [waiting]
+        assert list(waiting.flights[0].roster.iter_pilots()) == pilots
+
+
+def kind_task(kind: NeedKind) -> FlightType:
+    return FlightType.DEAD if kind is NeedKind.DEAD else FlightType.ANTISHIP
+
+
+def test_escort_from_a_full_queue(game: Game) -> None:
+    """A pinned strike's escort is held by one of four waiting packages, which is
+    not the lowest."""
+    strike = strike_with_the_fighters(game)
+    key = strike.need
+    assert key is not None
+    game.blue.ato.remove_package(strike)
+    side(game).packages.clear()
+    side(game).pins.append(key)
+    dead = [s.need for s in side(game).statuses if s.need.key.kind is NeedKind.DEAD]
+    fighters = blue_squadron(game, FlightType.BARCAP)
+    strikers = blue_squadron(game, FlightType.STRIKE)
+    holder = let_wait(game, dead[0], fighters, 2, FlightType.ESCORT)
+    others = [let_wait(game, need, strikers, 1, FlightType.DEAD) for need in dead[1:4]]
+
+    result = decide(game, 5)
+
+    assert result.cancelled == [holder]
+    assert [package.need for package in result.added] == [key]
+    assert game.blue.ato.packages == others + result.added
 
 
 @pytest.mark.parametrize("full", [False, True])
@@ -578,6 +640,35 @@ def test_caps_take_over_their_stations(game: Game) -> None:
     decide(game, minutes)
     assert [p.takes_over for p in second] == [False, False]
     assert aircraft_up(game, Player.BLUE, second[0].flights) == 6
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_cap_on_station_is_lost(game: Game, by_hand: bool) -> None:
+    """The next CAP does not wait for the time the lost one would have left."""
+    game.settings.commander_limit_blue = 4
+    only(game, NeedKind.CAP)
+    [first] = decide(game).added
+    [flight] = first.flights
+    flight.launched = True
+    plan = flight.flight_plan
+    assert isinstance(plan, PatrollingFlightPlan)
+    minutes = (plan.patrol_end_time - clock(game, 0)) / timedelta(minutes=1) - 29
+    [second] = decide(game, minutes).added
+    planned = second.time_over_target
+    assert planned == plan.patrol_end_time
+    if by_hand:
+        second.need = None
+
+    game.blue.ato.remove_package(first)
+    decide(game, minutes + 1)
+
+    assert not second.takes_over
+    if by_hand:
+        assert second.time_over_target == planned
+    else:
+        assert second.time_over_target < planned
+        start = second.flights[0].flight_plan.startup_time()
+        assert start == clock(game, minutes + 1)
 
 
 def test_need_gone_cancels_a_waiting_package(game: Game) -> None:
