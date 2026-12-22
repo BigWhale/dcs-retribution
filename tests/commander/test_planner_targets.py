@@ -180,7 +180,7 @@ def test_no_planes_from_a_destroyed_runway(saved_games: Path) -> None:
     game = new_game(dynamic=True, squadrons_start_full=True)
     airfield = base(game, "Al Minhad AFB")
 
-    def helicopters_chosen() -> set[bool]:
+    def helicopters_chosen(this_turn: bool) -> set[bool]:
         """Whether each squadron chosen at the airfield flies helicopters."""
         return {
             s.aircraft.helicopter
@@ -189,13 +189,15 @@ def test_no_planes_from_a_destroyed_runway(saved_games: Path) -> None:
                 FlightType.CAS,
                 size=2,
                 heli=False,
-                this_turn=True,
+                this_turn=this_turn,
             )
             if s.location is airfield
         }
 
-    assert helicopters_chosen() == {True, False}
+    assert helicopters_chosen(this_turn=True) == {True, False}
 
     game.live.cratered.add(airfield.name)
 
-    assert helicopters_chosen() == {True}
+    assert helicopters_chosen(this_turn=True) == {True}
+    # Aircraft bought for later turns still go there.
+    assert helicopters_chosen(this_turn=False) == {True, False}

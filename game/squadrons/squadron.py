@@ -395,10 +395,13 @@ class Squadron:
             # AI has a hard time taking off and will not land back at FOB/FARP
             # thus, disable auto-planning
             return False
-        if not self.aircraft.helicopter and runway_destroyed(
-            self.coalition.game, self.location
+        if (
+            this_turn
+            and not self.aircraft.helicopter
+            and runway_destroyed(self.coalition.game, self.location)
         ):
-            # Its flights would be held for the rest of the running mission.
+            # Its flights would be held for the rest of the running mission. Aircraft
+            # bought for later turns are not affected.
             return False
         if not self.can_auto_assign(task):
             return False
