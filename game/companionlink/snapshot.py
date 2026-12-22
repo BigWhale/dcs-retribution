@@ -10,7 +10,8 @@ go). Only what the map needs is kept: every unit of every group and every
 static that still exists, with its position, motion, side and life; the
 mission's absolute time (`meta.date` plus `meta.absTime`); when the companion
 took it (`takenAt`) and its oldest read (`readSince`); and the ids and names
-the mission already uses, so a spawn can pick new ones.
+the mission already uses, so a spawn can pick new ones and name what is there
+by its id.
 """
 
 from __future__ import annotations
@@ -18,9 +19,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 log = logging.getLogger("game.companionlink")
 
@@ -71,6 +73,14 @@ class LiveSnapshot:
     max_unit_id: int = 0
     #: Every group, unit and static name (gone statics included).
     names: frozenset[str] = frozenset()
+    #: Every group's id by its name.
+    group_ids: Mapping[str, int] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+    #: The id of every unit of a group, static (gone ones included) and
+    #: airbase by its name. A ship or a pad that is an airbase too has the id
+    #: of its unit or static.
+    unit_ids: Mapping[str, int] = field(default_factory=dict, repr=False, compare=False)
     #: When the companion took it (`takenAt`, UTC); None when the envelope
     #: lacks it or it is not a time.
     taken_at: Optional[datetime] = None
@@ -129,7 +139,7 @@ def parse_snapshot(data: str) -> LiveSnapshot:
         if static is not None:
             units.append(static)
 
-    max_group_id, max_unit_id, names = _ids_and_names(state)
+    used = _ids_and_names(state)
     return LiveSnapshot(
         minute=minute,
         boot=boot,
@@ -138,9 +148,11 @@ def parse_snapshot(data: str) -> LiveSnapshot:
         units=tuple(units),
         size=len(data.encode("utf-8")),
         abs_time=_abs_time(state.get("meta")),
-        max_group_id=max_group_id,
-        max_unit_id=max_unit_id,
-        names=names,
+        max_group_id=used.max_group_id,
+        max_unit_id=used.max_unit_id,
+        names=used.names,
+        group_ids=used.group_ids,
+        unit_ids=used.unit_ids,
         taken_at=_utc(env.get("takenAt")),
         read_since=model_time if read_since is None else read_since,
     )
@@ -184,34 +196,58 @@ def _abs_time(meta: Any) -> Optional[datetime]:
         return None
 
 
-def _ids_and_names(state: dict[str, Any]) -> tuple[int, int, frozenset[str]]:
-    """The highest group id, the highest unit or static id, and every name.
+class _Used(NamedTuple):
+    """The ids and names a mission uses (`LiveSnapshot`'s fields)."""
 
-    Read from the raw lists, so an object the map skips still counts.
+    max_group_id: int
+    max_unit_id: int
+    names: frozenset[str]
+    group_ids: dict[str, int]
+    unit_ids: dict[str, int]
+
+
+def _ids_and_names(state: dict[str, Any]) -> _Used:
+    """The highest group id, the highest unit or static id, every name, and
+    the ids by name.
+
+    Read from the raw lists, so an object the map skips still counts. An
+    airbase counts only in the ids by name.
     """
     max_group = 0
     max_unit = 0
     names: set[str] = set()
+    group_ids: dict[str, int] = {}
+    unit_ids: dict[str, int] = {}
 
-    def note(obj: dict[str, Any]) -> int:
+    def note(obj: dict[str, Any], ids: dict[str, int]) -> int:
         name = obj.get("name")
+        i = obj.get("id")
+        if not isinstance(i, int) or isinstance(i, bool):
+            i = 0
         if isinstance(name, str):
             names.add(name)
-        i = obj.get("id")
-        return i if isinstance(i, int) and not isinstance(i, bool) else 0
+            if i > 0:
+                ids.setdefault(name, i)
+        return i
 
     for g in _list(state, "groups"):
         if not isinstance(g, dict):
             continue
-        max_group = max(max_group, note(g))
+        max_group = max(max_group, note(g, group_ids))
         units = g.get("units")
         for u in units if isinstance(units, list) else []:
             if isinstance(u, dict):
-                max_unit = max(max_unit, note(u))
+                max_unit = max(max_unit, note(u, unit_ids))
     for s in _list(state, "statics"):
         if isinstance(s, dict):
-            max_unit = max(max_unit, note(s))
-    return max_group, max_unit, frozenset(names)
+            max_unit = max(max_unit, note(s, unit_ids))
+    used = frozenset(names)
+    # Last, so an airbase's id never replaces its ship's or pad's; not in
+    # `names`, and the highest ids are DCS's units' only.
+    for a in _list(state, "airbases"):
+        if isinstance(a, dict):
+            note(a, unit_ids)
+    return _Used(max_group, max_unit, used, group_ids, unit_ids)
 
 
 def _envelope_int(env: dict[str, Any], key: str) -> int:

@@ -105,6 +105,7 @@ from game.companionlink.commands import (
 )
 from game.companionlink.flightspawn import (
     IdAllocator,
+    TargetGone,
     generate_flight_table,
     prepare_spawn,
     unit_names,
@@ -389,7 +390,7 @@ class FlightLauncher(QObject):
         held = self._held_names()
         try:
             start_type, plan = self._plan_start(game, flight, snapshot, held)
-            table, country, category = generate_flight_table(
+            generated = generate_flight_table(
                 game,
                 flight,
                 now,
@@ -397,15 +398,16 @@ class FlightLauncher(QObject):
                 parking=plan.slots if plan is not None else None,
             )
             request = prepare_spawn(
-                table,
-                country=country,
-                category=category,
+                generated,
                 snapshot=snapshot,
                 ids=self._ids,
                 sent_names=self._sent_names,
                 model_time=model_time,
                 held_names=held,
             )
+        except TargetGone as e:
+            self._fail(flight, f"{flight} was not launched: {e}")
+            return
         except Exception as e:
             log.warning("Launch: %s could not be generated", flight, exc_info=True)
             self._fail(flight, f"{flight} could not be generated: {_text(e)}")

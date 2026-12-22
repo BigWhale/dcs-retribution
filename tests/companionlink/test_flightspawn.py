@@ -3,14 +3,18 @@
 The table is a real pydcs group (`Group.dict()`) of a fresh Persian Gulf
 mission, as Retribution's generator writes one: an F-16C pair named in
 Retribution's pattern, one unit a Client, a waypoint with an ETA and an orbit
-that stops at a mission time.
+that stops at a mission time, and attack tasks on groups of the generated
+mission.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
+import pytest
 from dcs import Mission, task
 from dcs.countries import USA
 from dcs.mapping import Point
@@ -18,13 +22,22 @@ from dcs.planes import F_16C_50
 from dcs.terrain import PersianGulf
 from dcs.unit import Skill
 
-from game.companionlink.flightspawn import IdAllocator, prepare_spawn, unit_names
+from game.companionlink.flightspawn import (
+    Generated,
+    IdAllocator,
+    TargetGone,
+    prepare_spawn,
+    unit_names,
+)
 from game.companionlink.snapshot import LiveSnapshot
 
 NAME = "Uzi 1|2|1|F-16C_50|"
+FISH = "0005 | FISH (SHORAD)"
+SAILFISH = "0002 | SAILFISH (SAM)"
 
 
-def make_table() -> dict[str, Any]:
+def make_table(targets: tuple[int, ...] = (311,)) -> Generated:
+    """The flight attacking `targets`, ids of the generated mission."""
     mission = Mission(terrain=PersianGulf())
     group = mission.flight_group(
         country=mission.country(USA.name),
@@ -42,14 +55,22 @@ def make_table() -> dict[str, Any]:
     orbit.stop_after_time(900)
     hold.tasks.append(orbit)
     strike = group.add_waypoint(Point(40000, 0, mission.terrain), 6000)
-    strike.tasks.append(task.AttackGroup(311))
-    return group.dict()
+    for target in targets:
+        strike.tasks.append(task.AttackGroup(target))
+    return Generated(
+        table=group.dict(),
+        country=2,
+        category="plane",
+        groups={group.id: NAME, 311: FISH, 312: SAILFISH},
+        units={u.id: str(u.name) for u in group.units},
+    )
 
 
 def snapshot(
     max_group_id: int = 466,
     max_unit_id: int = 809,
     names: frozenset[str] = frozenset(),
+    group_ids: Mapping[str, int] = MappingProxyType({FISH: 42}),
 ) -> LiveSnapshot:
     return LiveSnapshot(
         minute=3,
@@ -61,11 +82,12 @@ def snapshot(
         max_group_id=max_group_id,
         max_unit_id=max_unit_id,
         names=names,
+        group_ids=group_ids,
     )
 
 
 def spawn(
-    table: dict[str, Any],
+    generated: Generated,
     snap: LiveSnapshot,
     ids: IdAllocator,
     sent: set[str],
@@ -73,9 +95,7 @@ def spawn(
     held: frozenset[str] = frozenset(),
 ) -> Any:
     return prepare_spawn(
-        table,
-        country=2,
-        category="plane",
+        generated,
         snapshot=snap,
         ids=ids,
         sent_names=sent,
@@ -130,8 +150,40 @@ def test_self_references_follow_new_ids() -> None:
         if t["id"] == "WrappedAction" and t["params"]["action"]["id"] == "EPLRS"
     ]
     assert eplrs and all(e["groupId"] == group["groupId"] for e in eplrs)
-    attack = [t for p in points(group) for t in tasks(p) if t["id"] == "AttackGroup"]
-    assert [t["params"]["groupId"] for t in attack] == [311]
+
+
+def attacked(group: dict[str, Any]) -> list[int]:
+    return [
+        t["params"]["groupId"]
+        for p in points(group)
+        for t in tasks(p)
+        if t["id"] == "AttackGroup"
+    ]
+
+
+def test_attack_task_names_the_live_group() -> None:
+    request = spawn(make_table(), snapshot(group_ids={FISH: 42}), IdAllocator(), set())
+
+    assert attacked(request.group) == [42]
+
+
+def test_target_gone() -> None:
+    with pytest.raises(TargetGone, match="its target is not in the mission"):
+        spawn(make_table(), snapshot(group_ids={}), IdAllocator(), set())
+
+
+def test_one_of_two_targets_gone() -> None:
+    request = spawn(
+        make_table(targets=(312, 311)),
+        snapshot(group_ids={FISH: 42}),
+        IdAllocator(),
+        set(),
+    )
+
+    assert attacked(request.group) == [42]
+    left = points(request.group)[2]["task"]["params"]["tasks"]
+    assert list(left) == list(range(1, len(left) + 1))
+    assert [t["number"] for t in left.values()] == list(left)
 
 
 def test_name_taken_picks_next_number() -> None:

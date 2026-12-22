@@ -48,8 +48,8 @@ def game(base: Game) -> Iterator[Game]:
 
 def generated_name(game: Game, flight: Flight, n: int) -> str:
     """The flight's group name as the generator writes it, `<n>` set to n."""
-    table, _, _ = generate_flight_table(game, flight, flight.flight_plan.startup_time())
-    return re.sub(r"\|\d+\|([^|]*\|)$", rf"|{n}|\1", table["name"])
+    generated = generate_flight_table(game, flight, flight.flight_plan.startup_time())
+    return re.sub(r"\|\d+\|([^|]*\|)$", rf"|{n}|\1", generated.table["name"])
 
 
 def spawn(
