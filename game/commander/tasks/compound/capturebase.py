@@ -43,8 +43,9 @@ class CaptureBase(CompoundTask[TheaterState]):
         if not self.enemy_has_ammo_dumps(state):
             return False
 
-        friendly_cap = self.unit_cap(state, state.context.coalition.player)
-        enemy_deployable = self.units_deployable(state, state.context.coalition.player)
+        player = state.context.coalition.player
+        friendly_cap = self.unit_cap(state, player)
+        enemy_deployable = self.units_deployable(state, player.opponent)
 
         # If the enemy can currently deploy 50% more units than we possibly could, it's
         # worth killing an ammo depot.

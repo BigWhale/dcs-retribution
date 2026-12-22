@@ -31,7 +31,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
 from game.ato.starttype import StartType
-from game.theater.controlpoint import Airfield
+from game.theater.controlpoint import Airfield, ControlPoint
 
 if TYPE_CHECKING:
     from game import Game
@@ -50,15 +50,21 @@ class FlightStatus(Enum):
     IN_FLIGHT = "In Flight"
 
 
+def runway_destroyed(game: Game, control_point: ControlPoint) -> bool:
+    """Whether the control point is an airfield whose runway the running
+    mission destroyed."""
+    return (
+        isinstance(control_point, Airfield) and control_point.name in game.live.cratered
+    )
+
+
 def held(game: Game, flight: Flight) -> bool:
     """Whether the flight is held: a plane, not launched, leaving an airfield
     whose runway the running mission destroyed."""
-    departure = flight.departure
     return (
         not flight.unit_type.helicopter
         and not flight.launched
-        and isinstance(departure, Airfield)
-        and departure.name in game.live.cratered
+        and runway_destroyed(game, flight.departure)
     )
 
 

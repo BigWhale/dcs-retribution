@@ -14,6 +14,7 @@ from dcs.unit import Skill
 from faker import Faker
 
 from game.ato import Flight, FlightType, Package
+from game.companionlink.flightstatus import runway_destroyed
 from game.settings import AutoAtoBehavior, Settings
 from game.theater import ParkingType
 from game.theater.player import Player
@@ -393,6 +394,11 @@ class Squadron:
             # AI harriers can't handle FOBs/FARPs
             # AI has a hard time taking off and will not land back at FOB/FARP
             # thus, disable auto-planning
+            return False
+        if not self.aircraft.helicopter and runway_destroyed(
+            self.coalition.game, self.location
+        ):
+            # Its flights would be held for the rest of the running mission.
             return False
         if not self.can_auto_assign(task):
             return False

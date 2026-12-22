@@ -3,10 +3,12 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from datetime import datetime
+from enum import Enum, auto
 from typing import Dict, Iterable, Optional, Set, TYPE_CHECKING
 
 from game.ato.airtaaskingorder import AirTaskingOrder
 from game.ato.closestairfields import ObjectiveDistanceCache
+from game.ato.flightplans.planningerror import PlanningError
 from game.ato.flighttype import FlightType
 from game.ato.package import Package
 from game.commander.missionproposals import EscortType, ProposedFlight, ProposedMission
@@ -25,6 +27,17 @@ if TYPE_CHECKING:
     from game.coalition import Coalition
 
 
+class Refusal(Enum):
+    """Why a package was not planned."""
+
+    #: No aircraft for a main flight of the package.
+    NO_AIRCRAFT = auto()
+    #: Aircraft for the main flights, but none for an escort they need.
+    NO_ESCORT = auto()
+    #: A flight plan could not be made.
+    PLAN_FAILED = auto()
+
+
 class PackageFulfiller:
     """Responsible for package aircraft allocation and flight plan layout."""
 
@@ -40,6 +53,8 @@ class PackageFulfiller:
         self.flight_db = flight_db
         self.player_missions_asap = settings.auto_ato_player_missions_asap
         self.default_start_type = settings.default_start_type
+        #: Why the newest `plan_mission` planned no package; None if it did.
+        self.refusal: Optional[Refusal] = None
 
     @property
     def is_player(self) -> bool:
@@ -165,7 +180,13 @@ class PackageFulfiller:
         tracer: MultiEventTracer,
         ignore_range: bool = False,
     ) -> Optional[Package]:
-        """Allocates aircraft for a proposed mission and adds it to the ATO."""
+        """Allocates aircraft for a proposed mission and returns its package.
+
+        Returns None if aircraft are missing. Raises PlanningError if a flight plan
+        could not be made. Either way `refusal` says why, and no aircraft stay
+        claimed.
+        """
+        self.refusal = None
         builder = PackageBuilder(
             mission.location,
             ObjectiveDistanceCache.get_closest_airfields(mission.location),
@@ -176,7 +197,24 @@ class PackageFulfiller:
             self.default_start_type,
             mission.asap,
         )
+        try:
+            return self._plan_package(
+                mission, builder, purchase_multiplier, now, tracer, ignore_range
+            )
+        except PlanningError:
+            builder.release_planned_aircraft()
+            self.refusal = Refusal.PLAN_FAILED
+            raise
 
+    def _plan_package(
+        self,
+        mission: ProposedMission,
+        builder: PackageBuilder,
+        purchase_multiplier: int,
+        now: datetime,
+        tracer: MultiEventTracer,
+        ignore_range: bool,
+    ) -> Optional[Package]:
         # Attempt to plan all the main elements of the mission first. Escorts
         # will be planned separately so we can prune escorts for packages that
         # are not expected to encounter that type of threat.
@@ -208,12 +246,14 @@ class PackageFulfiller:
             self.scrub_mission_missing_aircraft(
                 mission, builder, missing_types, escorts, purchase_multiplier
             )
+            self.refusal = Refusal.NO_AIRCRAFT
             return None
 
         if not builder.package.flights:
             # The non-escort part of this mission is unplannable by this faction. Scrub
             # the mission and do not attempt planning escorts because there's no reason
             # to buy them because this mission will never be planned.
+            self.refusal = Refusal.NO_AIRCRAFT
             return None
 
         # Create flight plans for the main flights of the package so we can
@@ -245,6 +285,7 @@ class PackageFulfiller:
             self.scrub_mission_missing_aircraft(
                 mission, builder, missing_types, escorts, purchase_multiplier
             )
+            self.refusal = Refusal.NO_ESCORT
             return None
 
         package = builder.build()

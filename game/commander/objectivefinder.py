@@ -221,22 +221,27 @@ class ObjectiveFinder:
         return self._targets_by_range(airfields)
 
     def convoys(self) -> Iterator[Convoy]:
+        """Iterates over enemy convoys travelling to an active front line."""
         if self.game.settings.perf_disable_convoys:
             return
-        for front_line in self.front_lines():
-            yield from self.game.coalition_for(
-                self.is_player
-            ).transfers.convoys.travelling_to(
-                front_line.control_point_hostile_to(self.is_player)
-            )
+        transfers = self.game.coalition_for(self.is_player.opponent).transfers
+        for control_point in self._enemy_front_line_control_points():
+            yield from transfers.convoys.travelling_to(control_point)
 
     def cargo_ships(self) -> Iterator[CargoShip]:
-        for front_line in self.front_lines():
-            yield from self.game.coalition_for(
-                self.is_player
-            ).transfers.cargo_ships.travelling_to(
-                front_line.control_point_hostile_to(self.is_player)
-            )
+        """Iterates over enemy cargo ships travelling to an active front line."""
+        if self.game.settings.perf_disable_cargo_ships:
+            return
+        transfers = self.game.coalition_for(self.is_player.opponent).transfers
+        for control_point in self._enemy_front_line_control_points():
+            yield from transfers.cargo_ships.travelling_to(control_point)
+
+    def _enemy_front_line_control_points(self) -> Iterable[ControlPoint]:
+        """The enemy control points at the active front lines, each once."""
+        return dict.fromkeys(
+            front_line.control_point_hostile_to(self.is_player)
+            for front_line in self.front_lines()
+        )
 
     def friendly_control_points(self) -> Iterator[ControlPoint]:
         """Iterates over all friendly control points."""
