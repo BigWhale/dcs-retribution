@@ -16,9 +16,10 @@ a reserved name that was taken since.
 `prepare_spawn` then makes the table fit the running mission: the flight's
 reserved group id and name, new unit ids, the running mission's ids for what
 it names there (the ids of the two missions differ once a group is dead), AI
-skills and mission times turned into the live mission's model times. The
-result is the `POST /v1/spawn` request for DCS Companion; `unit_names` gives
-its unit names, which a confirmed launch adds to the name map.
+skills, mission times turned into the live mission's model times, and
+conditions in place of the mission triggers it leaves behind. The result is
+the `POST /v1/spawn` request for DCS Companion; `unit_names` gives its unit
+names, which a confirmed launch adds to the name map.
 
 Only a dynamic campaign's launcher calls these.
 """
@@ -43,6 +44,7 @@ from game.ato.flightstate import Uninitialized, WaitingForStart
 from game.ato.starttype import StartType
 from game.companionlink.commands import SpawnRequest
 from game.companionlink.snapshot import LiveSnapshot
+from game.companionlink.stopconditions import replace_triggers
 
 if TYPE_CHECKING:
     from game import Game
@@ -378,7 +380,10 @@ def prepare_spawn(
     - the group gets its reserved name, in every string that named it;
     - a Client or Player skill becomes an AI skill;
     - every waypoint ETA and every task condition's time move by `model_time`,
-      from the generated mission's times to the live mission's.
+      from the generated mission's times to the live mission's;
+    - orbits and escorts end by conditions of their own instead of mission
+      triggers, an escort then going on to its split point
+      (`replace_triggers`).
     Raises `TargetGone` when the flight had `AttackGroup` tasks and none is
     left; nothing is taken from `ids` then.
     """
@@ -445,12 +450,32 @@ def prepare_spawn(
 
     _walk(group, shift)
 
+    primary = flight.package.primary_flight
+    escorted = _in_mission(primary, snapshot) if primary is not None else None
+    replace_triggers(
+        group,
+        flag=f"split-{flight.package.flag}",
+        escorted=escorted[1] if escorted is not None else None,
+    )
+
     return SpawnRequest(
         name=name,
         country=generated.country,
         category=generated.category,
         group=group,
     )
+
+
+def _in_mission(flight: Flight, snapshot: LiveSnapshot) -> Optional[tuple[int, str]]:
+    """The id and name of the flight's group in the running mission: those it
+    has in the snapshot when it is launched, else its reserved ones."""
+    name = flight.live_group_name if flight.launched else None
+    if name is not None and name in snapshot.group_ids:
+        return snapshot.group_ids[name], name
+    reservation = _reservation(flight, (snapshot.boot, snapshot.session))
+    if reservation is None:
+        return None
+    return reservation.group_id, reservation.name
 
 
 def _live_ids(names: Mapping[int, str], live: Mapping[str, int]) -> dict[int, int]:
@@ -471,12 +496,10 @@ def _map_package(
     unit_ids = {name: i for i, name in generated.units.items()}
     for flight, group in generated.package.items():
         group_map.pop(group.group_id, None)
-        reservation = _reservation(flight, (snapshot.boot, snapshot.session))
+        in_mission = _in_mission(flight, snapshot)
+        if in_mission is not None:
+            group_map[group.group_id] = in_mission[0]
         live_name = flight.live_group_name if flight.launched else None
-        if live_name is not None and live_name in snapshot.group_ids:
-            group_map[group.group_id] = snapshot.group_ids[live_name]
-        elif reservation is not None:
-            group_map[group.group_id] = reservation.group_id
         for name in group.unit_names:
             unit_map.pop(unit_ids[name], None)
             if live_name is not None:

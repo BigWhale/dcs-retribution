@@ -5,6 +5,7 @@ from collections import defaultdict
 from copy import deepcopy
 from datetime import datetime
 from typing import Dict, Optional, TYPE_CHECKING
+from uuid import uuid4
 
 from game.db import Database
 from game.utils import Speed
@@ -36,6 +37,10 @@ class Package(RadioFrequencyContainer):
         self._db = db
         self.frequency = frequency
         self.custom_name = custom_name
+
+        # Names the package's user flags and triggers in a mission. Saved, and never
+        # another package's: flights launched into a running mission rely on both.
+        self.flag: str = uuid4().hex
 
         # True if the package ToT should be reset to ASAP whenever the player makes a
         # change. This is really a UI property rather than a game property, but we want

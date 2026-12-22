@@ -39,7 +39,7 @@ class SplitPointBuilder(PydcsWaypointBuilder):
             waypoint.speed = self.flight.coalition.doctrine.rtb_speed.meters_per_second
         if self.flight is self.package.primary_flight:
             script = RunScript(
-                f'trigger.action.setUserFlag("split-{id(self.package)}", true)'
+                f'trigger.action.setUserFlag("split-{self.package.flag}", true)'
             )
             waypoint.tasks.append(script)
 

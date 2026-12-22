@@ -176,10 +176,10 @@ class AircraftGenerator:
                     package.primary_flight.flight_plan
                 )
             ):
-                splittrigger = TriggerOnce(Event.NoEvent, f"Split-{id(package)}")
-                splittrigger.add_condition(FlagIsTrue(flag=f"split-{id(package)}"))
+                splittrigger = TriggerOnce(Event.NoEvent, f"Split-{package.flag}")
+                splittrigger.add_condition(FlagIsTrue(flag=f"split-{package.flag}"))
                 splittrigger.add_condition(Or())
-                splittrigger.add_condition(FlagIsFalse(flag=f"split-{id(package)}"))
+                splittrigger.add_condition(FlagIsFalse(flag=f"split-{package.flag}"))
                 splittrigger.add_condition(GroupDead(package.primary_flight.group_id))
                 for flight in package.flights:
                     if flight.flight_type in [

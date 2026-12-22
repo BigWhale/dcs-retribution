@@ -138,6 +138,6 @@ class JoinPointBuilder(PydcsWaypointBuilder):
             )
         )
 
-        escort.stop_if_user_flag(f"split-{id(self.package)}", True)
+        escort.stop_if_user_flag(f"split-{self.package.flag}", True)
 
         waypoint.tasks.append(escort)

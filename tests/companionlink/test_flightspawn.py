@@ -62,7 +62,7 @@ def make_table(targets: tuple[int, ...] = (311,)) -> Generated:
     for target in targets:
         strike.tasks.append(task.AttackGroup(target))
     flight = Mock(spec=Flight, launched=False, reservation=None)
-    flight.package = SimpleNamespace(flights=[flight])
+    flight.package = SimpleNamespace(flights=[flight], primary_flight=flight, flag="f1")
     names = tuple(str(u.name) for u in group.units)
     return Generated(
         table=group.dict(),

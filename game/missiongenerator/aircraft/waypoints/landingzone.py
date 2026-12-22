@@ -16,7 +16,7 @@ class LandingZoneBuilder(PydcsWaypointBuilder):
         waypoint.add_task(Land(landing_point, duration=30, combat_landing=combat_land))
         if waypoint.name == "DROPOFFZONE":
             script = RunScript(
-                f'trigger.action.setUserFlag("split-{id(self.package)}", true)'
+                f'trigger.action.setUserFlag("split-{self.package.flag}", true)'
             )
             waypoint.tasks.append(script)
         return waypoint

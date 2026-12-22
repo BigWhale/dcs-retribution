@@ -6,6 +6,8 @@ generated headless as the new game wizard does; the snapshot has the names and
 ids of the mission file `generate_starting_mission` wrote. A package's flights
 are launched one by one by the launcher, each generated in a mission of its
 own; what is checked are the groups the companion (`FakeCommands`) was sent.
+Nor do the running mission's triggers know a launched flight: its orbits and
+escorts end by Lua conditions of their own.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import subprocess
 import zipfile
 from collections.abc import Iterator
 from dataclasses import replace
@@ -119,7 +123,7 @@ def destroy_three_sam_sites(game: Game) -> None:
 
 
 def launch(
-    game: Game, flight: Flight, snapshot: LiveSnapshot
+    game: Game, flight: Flight, snapshot: LiveSnapshot, model_time: float = 0
 ) -> tuple[Generated, dict[str, Any]]:
     """The flight as generated, and its group as it is sent."""
     generated = generate_flight_table(game, flight, flight.flight_plan.startup_time())
@@ -133,7 +137,11 @@ def launch(
         taken=set(snapshot.names),
     )
     request = prepare_spawn(
-        generated, flight=flight, snapshot=snapshot, ids=ids, model_time=0
+        generated,
+        flight=flight,
+        snapshot=snapshot,
+        ids=ids,
+        model_time=model_time,
     )
     return generated, request.group
 
@@ -333,14 +341,20 @@ def launches(saved_games: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Lau
     LiveStateContext.set(None)
 
 
-def escorted(group: dict[str, Any]) -> int:
-    """The id of the group the escort protects."""
-    [group_id] = [
-        task["params"]["task"]["params"]["groupId"]
+def controlled(group: dict[str, Any], task_id: str) -> list[dict[str, Any]]:
+    """The parameters of the group's controlled tasks of one kind."""
+    return [
+        task["params"]
         for point in group["route"]["points"].values()
         for task in point["task"]["params"]["tasks"].values()
-        if task["id"] == "ControlledTask" and task["params"]["task"]["id"] == "Escort"
+        if task["id"] == "ControlledTask" and task["params"]["task"]["id"] == task_id
     ]
+
+
+def escorted(group: dict[str, Any]) -> int:
+    """The id of the group the escort protects."""
+    [escort] = controlled(group, "Escort")
+    group_id = escort["task"]["params"]["groupId"]
     assert isinstance(group_id, int)
     return group_id
 
@@ -482,3 +496,98 @@ def test_datalink_names_the_package_as_launched(
     linked = json.dumps(lead["datalinks"])
     ids = {int(i) for i in re.findall(r'"missionUnitId": (\d+)', linked)}
     assert ids == {lead["unitId"], wingman["unitId"], leads[1]}
+
+
+def test_no_stop_condition_needs_a_trigger(saved_games: Path, tmp_path: Path) -> None:
+    """One flight of each type that a turn's planning gives either side."""
+    game = new_game(
+        dynamic=True,
+        squadrons_start_full=True,
+        campaign_file=CAMPAIGNS / "golan_heights_lite.yaml",
+    )
+    for coalition in (game.blue, game.red):
+        coalition.plan_missions(game.conditions.start_time)
+    snapshot = running_mission(game, tmp_path)
+    flights = {
+        flight.flight_type: flight
+        for coalition in (game.blue, game.red)
+        for package in coalition.ato.packages
+        for flight in package.flights
+    }
+    assert {FlightType.BARCAP, FlightType.ESCORT, FlightType.SEAD_ESCORT} <= {*flights}
+
+    orbits = 0
+    for flight in flights.values():
+        _, group = launch(game, flight, snapshot, model_time=1000.5)
+        assert "userFlag" not in json.dumps(group)
+        for orbit in controlled(group, "Orbit"):
+            stop = orbit["stopCondition"]
+            assert stop == {
+                "time": stop["time"],
+                "condition": f"return timer.getTime() >= {stop['time']}",
+            }
+            orbits += 1
+    assert orbits
+
+
+def test_escorts_switch_to_the_split_point(launches: Launches, tmp_path: Path) -> None:
+    snapshot = running_mission(launches.game, tmp_path)
+    [[strike, *escorts]] = launches.strikes(
+        FlightType.STRIKE, FlightType.ESCORT, FlightType.SEAD_ESCORT
+    )
+    _, protected = launch(launches.game, strike, snapshot)
+    split_flag = f"split-{strike.package.flag}"
+    assert f'setUserFlag(\\"{split_flag}\\", true)' in json.dumps(protected)
+
+    for flight in escorts:
+        generated, group = launch(launches.game, flight, snapshot)
+
+        [escort] = controlled(group, "Escort")
+        assert escort["stopCondition"] == {
+            "condition": f"local g = Group.getByName('{protected['name']}') "
+            f"local f = trigger.misc.getUserFlag('{split_flag}') "
+            "return f == 1 or f == true or g == nil or g:getSize() == 0"
+        }
+        points = group["route"]["points"]
+        [join] = [p for p in points.values() if p["name"] == "JOIN"]
+        tasks = list(join["task"]["params"]["tasks"].values())
+        assert [t["number"] for t in tasks] == list(range(1, len(tasks) + 1))
+        [at] = [n for n, t in enumerate(tasks) if t["params"] == escort]
+        action = tasks[at + 1]["params"]["action"]
+        assert action["id"] == "SwitchWaypoint"
+        index = action["params"]["goToWaypointIndex"]
+        assert points[index]["name"] == "SPLIT"
+        assert "SwitchWaypoint" not in json.dumps(group["tasks"])
+        if flight.flight_type is FlightType.SEAD_ESCORT:
+            [written] = [
+                t["params"]["action"]["params"]["goToWaypointIndex"]
+                for t in generated.table["tasks"].values()
+                if t["params"].get("action", {}).get("id") == "SwitchWaypoint"
+            ]
+            assert index == written
+
+
+def test_escort_condition_quotes_the_name(launches: Launches, tmp_path: Path) -> None:
+    snapshot = running_mission(launches.game, tmp_path)
+    [[strike, escort]] = launches.strikes(FlightType.STRIKE, FlightType.ESCORT)
+    strike.custom_name = "O'Neill\\1"
+
+    _, group = launch(launches.game, escort, snapshot)
+
+    assert strike.reservation is not None
+    assert "O'Neill\\1" in strike.reservation.name
+    [task] = controlled(group, "Escort")
+    condition = task["stopCondition"]["condition"]
+    assert "Group.getByName('O\\'Neill\\\\1" in condition
+    if luac := shutil.which("luac"):
+        subprocess.run([luac, "-p", "-"], input=condition, text=True, check=True)
+
+
+def test_package_flag_kept(launches: Launches, tmp_path: Path) -> None:
+    [[first], [second]] = launches.strikes(FlightType.STRIKE, count=2)
+    flags = [first.package.flag, second.package.flag]
+    assert flags[0] != flags[1]
+
+    launches.game = save_and_load(launches.game, tmp_path / "flags.retribution")
+
+    assert [launches.saved_flight(f).package.flag for f in (first, second)] == flags
