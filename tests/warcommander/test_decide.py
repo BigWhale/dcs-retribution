@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable
 
 import pytest
 
@@ -30,7 +30,7 @@ from game.warcommander.decide import PassResult, run_pass
 from game.warcommander.limit import aircraft_up
 from game.warcommander.needs import NeedKey, NeedKind
 from game.warcommander.warstate import NeedStatus, Reason, SideWar
-from tests.conftest import new_game, save_and_load, squadrons
+from tests.conftest import new_game, plan_by_hand, save_and_load, squadrons
 
 OFFENCE = set(NeedKind) - {NeedKind.AWACS, NeedKind.CAP, NeedKind.CAS}
 
@@ -43,18 +43,18 @@ def game(saved_games: Path) -> Game:
 
 
 class PlainAto:
-    """The side's ATO without its models. A package `in_dialog` is not
+    """The side's ATO without its models. Packages `in_dialog` are not
     cancelled."""
 
     def __init__(self, game: Game, player: Player) -> None:
         self.ato = game.coalition_for(player).ato
-        self.in_dialog: Optional[Package] = None
+        self.in_dialog: Collection[Package] = ()
 
     def add(self, package: Package) -> None:
         self.ato.add_package(package)
 
     def cancel(self, package: Package) -> bool:
-        if package is self.in_dialog:
+        if package in self.in_dialog:
             return False
         self.ato.remove_package(package)
         return True
@@ -64,7 +64,7 @@ def decide(
     game: Game,
     minutes: float = 0,
     player: Player = Player.BLUE,
-    in_dialog: Optional[Package] = None,
+    in_dialog: Collection[Package] = (),
     launching: Collection[Flight] = (),
 ) -> PassResult:
     """A pass, `minutes` after the campaign's start. No aircraft or pilot is
@@ -242,6 +242,15 @@ def breaks(error: Exception) -> Callable[[Game, pytest.MonkeyPatch], NeedKey]:
     return no_plan
 
 
+def no_plan_for_recruits(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    """Squadrons without pilots recruit those of the flight that fails."""
+    game.settings.enable_squadron_pilot_limits = False
+    for squadron in squadrons(game):
+        squadron.current_roster.clear()
+        squadron.available_pilots.clear()
+    return breaks(PlanningError("no route"))(game, monkeypatch)
+
+
 @pytest.mark.parametrize(
     "set_up, reason, waits",
     [
@@ -256,6 +265,7 @@ def breaks(error: Exception) -> Callable[[Game, pytest.MonkeyPatch], NeedKey]:
         (no_escort, Reason.NO_ESCORT, True),
         (breaks(PlanningError("no route")), Reason.PLAN_FAILED, True),
         (breaks(ZeroDivisionError()), Reason.PLAN_FAILED, True),
+        (no_plan_for_recruits, Reason.PLAN_FAILED, True),
     ],
 )
 def test_every_reason(
@@ -317,17 +327,15 @@ def escorted_strike(game: Game) -> Package:
     raise AssertionError("no strike needs an escort")
 
 
-@pytest.mark.parametrize("by_hand", [False, True])
-def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
-    """The only two fighters escort a strike. A package ranked below it, without
-    any, stays."""
+def strike_with_the_fighters(game: Game) -> Package:
+    """The commander's only package: a waiting strike, escorted by the only two
+    fighters blue has."""
     game.settings.commander_limit_blue = 200
     unblock_all(game)
     disband_all(game)
-    strikers = blue_squadron(game, FlightType.STRIKE)
     equip(
         game,
-        strikers,
+        blue_squadron(game, FlightType.STRIKE),
         12,
         FlightType.STRIKE,
         FlightType.SEAD_ESCORT,
@@ -336,9 +344,18 @@ def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
     fighters = blue_squadron(game, FlightType.BARCAP)
     equip(game, fighters, 2, FlightType.ESCORT, FlightType.BARCAP)
     strike = escorted_strike(game)
+    assert fighters.untasked_aircraft == 0
+    return strike
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
+    """The strike holds the only fighters. A package ranked below it, without
+    any, stays."""
+    strike = strike_with_the_fighters(game)
     strike_key = strike.need
     assert strike_key is not None
-    assert fighters.untasked_aircraft == 0
+    strikers = blue_squadron(game, FlightType.STRIKE)
     ships = next(
         s.need for s in side(game).statuses if s.need.key.kind is NeedKind.ANTISHIP
     )
@@ -381,6 +398,49 @@ def test_no_push_out_that_helps_nobody(game: Game, full: bool) -> None:
     awacs = status(game, NeedKey(NeedKind.AWACS, ""))
     assert awacs.reason is (Reason.QUEUE if full else Reason.NO_AIRCRAFT)
     assert (awacs.need.key in side(game).cooldowns) != full
+
+
+def test_full_queue_and_share_push_nothing_out(game: Game) -> None:
+    """There are aircraft for a CAP, but one is more than half of the limit."""
+    waiting = fill_queue(game, 4)
+    game.settings.commander_limit_blue = 3
+    side(game).forbidden_kinds = set(NeedKind) - {NeedKind.CAP}
+
+    assert decide(game) == PassResult([], [])
+
+    assert game.blue.ato.packages == waiting
+    caps = [s for s in side(game).statuses if s.need.key.kind is NeedKind.CAP]
+    assert {s.reason for s in caps} == {Reason.QUEUE}
+
+
+def test_no_aircraft_and_share_push_nothing_out(game: Game) -> None:
+    """The strike holds the only fighters, a CAP planned by hand all of the share."""
+    strike = strike_with_the_fighters(game)
+    game.settings.commander_limit_blue = 8
+    others = [
+        s
+        for s in game.blue.air_wing.iter_squadrons()
+        if s.primary_task is FlightType.BARCAP
+    ]
+    equip(game, others[-1], 4, FlightType.ESCORT)
+    by_hand = plan_by_hand(game, 4, others[-1]).package
+    side(game).forbidden_kinds = set(NeedKind) - {NeedKind.CAP}
+
+    assert decide(game) == PassResult([], [])
+
+    assert game.blue.ato.packages == [strike, by_hand]
+    caps = [s for s in side(game).statuses if s.need.key.kind is NeedKind.CAP]
+    assert Reason.NO_AIRCRAFT in {s.reason for s in caps}
+
+
+def test_full_queue_in_dialogs(game: Game) -> None:
+    """What is planned for a place in the queue is given up without one."""
+    waiting = fill_queue(game, 4)
+    side(game).forbidden_kinds = set(NeedKind) - {NeedKind.AWACS}
+
+    assert decide(game, in_dialog=waiting) == PassResult([], [])
+
+    assert status(game, NeedKey(NeedKind.AWACS, "")).reason is Reason.QUEUE
 
 
 def test_awacs_pushes_into_a_full_queue(game: Game) -> None:
@@ -426,7 +486,7 @@ def test_what_is_not_pushed_out(game: Game, why_not: str) -> None:
 
     result = decide(
         game,
-        in_dialog=first if why_not == "in a dialog" else None,
+        in_dialog=[first] if why_not == "in a dialog" else (),
         launching=[p.flights[0] for p in packages] if why_not == "launching" else (),
     )
 

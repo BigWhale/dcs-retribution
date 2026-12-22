@@ -13,12 +13,20 @@ planned; then its size is held against the limit and the share. The first rule
 that fails is the need's reason. A package refused after it was planned gives
 its aircraft back.
 
-`CAP`, `AWACS`, `CAS` and pinned needs that find the queue full or no aircraft
-push out the commander's lowest-ranked waiting offence package that helps, and
-are tried once more. It helps when, with its aircraft back, the need's flights
-can find squadrons to fly them (`_helps`); if none does, nothing is cancelled. A
-package of a need ranked above the one that pushes, which only a pin can bring
-about, stays.
+`CAP`, `AWACS`, `CAS` and pinned needs may push out the commander's waiting
+offence package of the lowest rank, one each (`_plan_pushing`):
+
+- The queue is full: the need is planned first, and only a package that passes
+  size and share takes the other's place.
+- No aircraft: the package of the lowest rank that helps is cancelled, and the
+  need is tried once more. It helps when, with its aircraft back, the need's
+  flights can find squadrons to fly them (`_helps`). None is cancelled when the
+  main flights alone are over the limit or the share.
+
+So nothing is cancelled for a need that is refused anyway, as far as that can be
+known: with escorts, or when two flights count on the same aircraft, the second
+try may still fail. A package of a need ranked above the one that pushes, which
+only a pin can bring about, stays.
 
 A package that is to take over a station counts towards neither the queue nor a
 share, so its need never finds the queue full, and is refused for the share only
@@ -227,11 +235,13 @@ class _Pass:
         if reason is not None:
             return NeedStatus(need, None, reason, pinned)
 
-        may_push = pinned or need.key.kind in _PUSHING
-        package, reason = self._attempt(need, pinned)
-        if reason in (Reason.QUEUE, Reason.NO_AIRCRAFT) and may_push:
-            if self._push_out(need, reason):
-                package, reason = self._attempt(need, pinned)
+        package: Optional[Package]
+        if pinned or need.key.kind in _PUSHING:
+            package, reason = self._plan_pushing(need, pinned)
+        elif self._queue_full_for(need):
+            package, reason = None, Reason.QUEUE
+        else:
+            package, reason = self._attempt(need, pinned)
         if reason in _REFUSALS.values():
             self.side.cooldowns[need.key] = self.now + COOLDOWN
         if package is not None:
@@ -253,43 +263,76 @@ class _Pass:
             return Reason.BLOCKED
         return None
 
+    def _plan_pushing(
+        self, need: Need, pinned: bool
+    ) -> tuple[Optional[Package], Optional[Reason]]:
+        """As `_attempt`, for a need that may push out a waiting package.
+
+        One that found the queue full and pushed nothing out is refused for
+        that, whatever its planning said.
+        """
+        queue_full = self._queue_full_for(need)
+        if queue_full and not self._below(need):
+            return None, Reason.QUEUE
+
+        package, reason = self._attempt(need, pinned)
+        if package is not None:
+            if queue_full and not self._push_out(need, self._below(need)):
+                _take_apart(package)
+                return None, Reason.QUEUE
+            return package, None
+
+        if reason is Reason.NO_AIRCRAFT:
+            main_size = sum(f.num_aircraft for f in self._main_flights(need))
+            if self._over(need, main_size, pinned) is None and self._push_out(
+                need, [p for p in self._below(need) if self._helps(p, need)]
+            ):
+                return self._attempt(need, pinned)
+        return None, Reason.QUEUE if queue_full else reason
+
     def _attempt(
         self, need: Need, pinned: bool
     ) -> tuple[Optional[Package], Optional[Reason]]:
         """The need's package, not in the ATO yet, or why there is none; then
         none of its aircraft stay claimed."""
-        if self._queue_full_for(need):
-            return None, Reason.QUEUE
         package, reason = self._plan(need)
-        if package is None:
-            return None, reason
+        if package is not None:
+            reason = self._over(need, ai_aircraft(package), pinned)
+            if reason is not None:
+                _take_apart(package)
+                package = None
+        return package, reason
 
-        size = ai_aircraft(package)
-        share = share_of(need.key.kind)
+    def _over(self, need: Need, size: int, pinned: bool) -> Optional[Reason]:
+        """Whether a package of so many aircraft is over the limit, or puts the
+        need's share over."""
         if size > self.limit:
-            reason = Reason.TOO_BIG
-        elif share is not None and not pinned:
-            held = aircraft_planned(self.game, self.player, share)
-            if not package.takes_over:
-                held += size
-            if 100 * held > share.value * self.limit:
-                reason = Reason.SHARE
-        if reason is not None:
-            _take_apart(package)
-            return None, reason
-        return package, None
+            return Reason.TOO_BIG
+        share = share_of(need.key.kind)
+        if share is None or pinned:
+            return None
+        held = aircraft_planned(self.game, self.player, share)
+        if need.on_station_until is None:
+            held += size
+        return Reason.SHARE if 100 * held > share.value * self.limit else None
 
     def _plan(self, need: Need) -> tuple[Optional[Package], Optional[Reason]]:
         """Plans the need's package with AI pilots and its time over target.
 
-        Whatever goes wrong, the settings, the purchase requests, and the
-        aircraft and pilots of the squadrons are as before.
+        Whatever goes wrong, the settings, the purchase requests, and the free
+        aircraft and pilots of the squadrons are as before; pilots recruited for
+        it stay, free.
         """
         settings = self.game.settings
         behavior = settings.auto_ato_behavior
         requests = self.coalition.procurement_requests
         squadrons = [
-            (squadron, squadron.untasked_aircraft, list(squadron.available_pilots))
+            (
+                squadron,
+                squadron.untasked_aircraft,
+                list(squadron.available_pilots),
+                len(squadron.current_roster),
+            )
             for squadron in self.coalition.air_wing.iter_squadrons()
         ]
         fulfiller = PackageFulfiller(
@@ -320,9 +363,10 @@ class _Pass:
                 _take_apart(package)
             # A flight that failed while it was created is in no package, but
             # may hold aircraft.
-            for squadron, untasked, pilots in squadrons:
+            for squadron, untasked, pilots, roster_size in squadrons:
                 squadron.untasked_aircraft = untasked
-                squadron.available_pilots = pilots
+                recruits = squadron.current_roster[roster_size:]
+                squadron.available_pilots = pilots + recruits
             what = f"Commander: {_name(self.player)}: no plan for {_describe(need)}"
             if isinstance(ex, PlanningError):
                 log.info(f"{what}: {ex}")
@@ -369,40 +413,51 @@ class _Pass:
             self._proposals[need.key] = propose(need)
         return self._proposals[need.key]
 
-    def _push_out(self, need: Need, reason: Reason) -> bool:
-        """Cancels the lowest-ranked waiting offence package that is ranked below
-        the need and helps it. Its own need is open again."""
-        waiting = {package.need: package for package in self._waiting()}
-        for other in reversed(self.needs):
-            if other is need:
-                return False
-            package = waiting.get(other.key)
-            if package is None or share_of(other.key.kind) is not Share.OFFENCE:
-                continue
-            if not self._helps(package, need, reason):
-                continue
+    def _main_flights(self, need: Need) -> list[ProposedFlight]:
+        """The proposed flights without those left out when nothing threatens
+        the package."""
+        return [f for f in self._proposal(need) if f.escort_type is None]
+
+    def _below(self, need: Need) -> list[Package]:
+        """The waiting offence packages ranked below the need, the lowest
+        first."""
+        ranks = {n.key: rank for rank, n in enumerate(self.needs)}
+        below = [
+            (ranks[package.need], package)
+            for package in self._waiting()
+            if package.need in ranks
+            and ranks[package.need] > ranks[need.key]
+            and share_of(package.need.kind) is Share.OFFENCE
+        ]
+        below.sort(key=lambda entry: entry[0], reverse=True)
+        return [package for _, package in below]
+
+    def _push_out(self, need: Need, packages: list[Package]) -> bool:
+        """Cancels the first of the packages that is not left alone; its own need
+        is open again. Whether one was cancelled."""
+        for package in packages:
             if self._cancel(package, f"makes room for {_describe(need)}"):
-                other.cover = next((p for p in self.packages if covers(p, other)), None)
+                for other in self.needs:
+                    if other.cover is package:
+                        other.cover = next(
+                            (p for p in self.packages if covers(p, other)), None
+                        )
                 return True
         return False
 
-    def _helps(self, package: Package, need: Need, reason: Reason) -> bool:
-        """Whether the need, refused for `reason`, may be planned once the
-        package is cancelled.
+    def _helps(self, package: Package, need: Need) -> bool:
+        """Whether cancelling the package may get the need the aircraft it lacks.
 
         With the package's aircraft back, each main flight must have a squadron
-        that can fly it, as the planner judges squadrons; one refused for want of
-        aircraft must get some for a main flight. An estimate: each flight is
-        looked at on its own.
+        that can fly it, as the planner judges squadrons, and one of those must
+        get aircraft from it. An estimate: each flight is looked at on its own.
         """
         held = Counter[Squadron]()
         for flight in package.flights:
             held[flight.squadron] += flight.count
 
         frees_aircraft = False
-        for proposed in self._proposal(need):
-            if proposed.escort_type is not None:
-                continue  # left out when it is not needed
+        for proposed in self._main_flights(need):
             able = [
                 squadron
                 for squadron in self.coalition.air_wing.iter_squadrons()
@@ -418,7 +473,7 @@ class _Pass:
             if not able:
                 return False
             frees_aircraft |= any(held[squadron] for squadron in able)
-        return frees_aircraft or reason is Reason.QUEUE
+        return frees_aircraft
 
     def _waiting(self) -> list[Package]:
         """The commander's packages of which no flight is launched or on its
