@@ -60,6 +60,8 @@ class SideWar:
     forbidden_kinds: set[NeedKind] = field(default_factory=set)
     #: Until when a need waits.
     cooldowns: dict[NeedKey, datetime] = field(default_factory=dict)
+    #: When offence last began to hold places for a big package.
+    holding_since: Optional[datetime] = None
     #: The commander's newest package for a need, until the pass that finds it
     #: gone from the ATO. One the user took over stays here too.
     packages: dict[NeedKey, Package] = field(default_factory=dict)

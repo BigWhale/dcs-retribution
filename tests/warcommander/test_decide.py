@@ -583,6 +583,32 @@ def test_pinned_first(game: Game) -> None:
     assert status(game, other.need).reason in (Reason.SHARE, Reason.TOO_BIG)
 
 
+def test_places_held_for_a_big_package(game: Game) -> None:
+    """With 10 of offence's 18 places taken no DEAD fits, but a strike would. It
+    waits for the DEAD, for half an hour."""
+    game.settings.commander_limit_blue = 30
+    [ships, *_] = only(game, NeedKind.ANTISHIP)
+    dead = {s.need.key for s in only(game, NeedKind.DEAD, NeedKind.STRIKE)[:4]}
+    assert {key.kind for key in dead} == {NeedKind.DEAD}
+    squadron = blue_squadron(game, FlightType.STRIKE)
+    equip(game, squadron, 10, FlightType.STRIKE)
+    taken = let_wait(game, ships.need, squadron, 10, FlightType.STRIKE)
+
+    for minutes in (0, 29):
+        assert decide(game, minutes).added == []
+        assert {status(game, key).reason for key in dead} == {Reason.SHARE}
+        strikes = [s for s in side(game).statuses if s.need.key.kind is NeedKind.STRIKE]
+        assert {s.reason for s in strikes} == {Reason.SHARE, Reason.BLOCKED}
+
+    [strike, *_] = let_go = decide(game, 30).added
+    assert {p.need and p.need.kind for p in let_go} == {NeedKind.STRIKE}
+
+    for package in (taken, *let_go):
+        game.blue.ato.remove_package(package)
+    [first, *_] = decide(game, 31).added
+    assert first.need in dead
+
+
 def test_cooldown_after_a_package_is_over(game: Game) -> None:
     game.settings.commander_limit_blue = 200
     only(game, NeedKind.DEAD, NeedKind.CAP)

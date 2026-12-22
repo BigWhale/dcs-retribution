@@ -24,6 +24,11 @@ A package that is to take over a station counts towards neither the queue nor a
 share, so its need never finds the queue full, and is refused for the share only
 when more than that is in use already.
 
+An offence need that is refused for the share, though its package fits an empty
+one, holds the places that come free: no need below it is planned, or small
+packages would take each place before there are enough. The side holds places for
+`HOLD`, whichever needs that helps, then lets go for as long.
+
 Packages planned by hand (`Package.need` is None) are counted and cover needs,
 but are never changed; neither is a package with a flight launched or on its
 way.
@@ -82,6 +87,9 @@ MAX_ADDED = 4
 QUEUE_SIZE = 4
 #: How long a need waits after its package is over or could not be planned.
 COOLDOWN = timedelta(minutes=10)
+#: How long offence holds its free places for a big package, and how long it then
+#: does not.
+HOLD = timedelta(minutes=30)
 
 _STATIONS = frozenset({NeedKind.AWACS, NeedKind.CAP})
 
@@ -186,6 +194,9 @@ class _Pass:
         #: In the fixed order.
         self.needs: list[Need] = []
         self._proposals: dict[NeedKey, list[ProposedFlight]] = {}
+        #: The needs still to come are refused: places are held for one above.
+        #: They are all offence, not pinned, by the fixed order.
+        self._holding = False
 
     @property
     def packages(self) -> list[Package]:
@@ -249,6 +260,8 @@ class _Pass:
             return NeedStatus(need, need.cover, None, pinned)
 
         reason = self._refused_unplanned(need)
+        if reason is None and self._holding:
+            reason = Reason.SHARE
         if reason is None and len(self.result.added) >= MAX_ADDED:
             reason = Reason.QUEUE if self._queue_full_for(need) else None
             return NeedStatus(need, None, reason, pinned)
@@ -377,7 +390,18 @@ class _Pass:
         held = aircraft_planned(self.game, self.player, share)
         if need.on_station_until is None:
             held += size
-        return Reason.SHARE if 100 * held > share.value * self.limit else None
+        if 100 * held <= share.value * self.limit:
+            return None
+        if share is Share.OFFENCE and 100 * size <= share.value * self.limit:
+            self._holding = self._may_hold()
+        return Reason.SHARE
+
+    def _may_hold(self) -> bool:
+        """Whether places may be held now; starts the time when none runs."""
+        since = self.side.holding_since
+        if since is None or self.now >= since + 2 * HOLD:
+            since = self.side.holding_since = self.now
+        return self.now < since + HOLD
 
     def _plan(self, need: Need) -> tuple[Optional[Package], Optional[Reason]]:
         """Plans the need's package with AI pilots and its time over target.
