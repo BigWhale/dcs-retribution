@@ -168,11 +168,11 @@ class ObjectiveFinder:
         """Iterates over all active front lines in the theater."""
         yield from self.game.theater.conflicts()
 
-    def vulnerable_control_points(self) -> Iterator[ControlPoint]:
+    def vulnerable_control_points(self, roll: bool = True) -> Iterator[ControlPoint]:
         """Iterates over friendly CPs that are vulnerable to enemy CPs.
 
         Vulnerability is defined as any enemy CP within threat range of the
-        CP.
+        CP. With `roll`, red leaves out some of its airfields at random.
         """
         for cp in self.friendly_control_points():
             if isinstance(cp, OffMapSpawn):
@@ -184,7 +184,8 @@ class ObjectiveFinder:
             airfields_in_proximity = self.closest_airfields_to(cp)
             airbase_threat_range = self.game.settings.airbase_threat_range
             if (
-                self.is_player.is_red
+                roll
+                and self.is_player.is_red
                 and randint(1, 100)
                 < self.game.settings.opfor_autoplanner_aggressiveness
             ):

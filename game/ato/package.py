@@ -20,6 +20,7 @@ from ..radio.radios import RadioFrequency
 
 if TYPE_CHECKING:
     from game.theater import ControlPoint, MissionTarget
+    from game.warcommander.needs import NeedKey
 
 
 class Package(RadioFrequencyContainer):
@@ -54,6 +55,10 @@ class Package(RadioFrequencyContainer):
         # the old behavior?
         self.time_over_target: datetime = datetime.min
         self.waypoints: PackageWaypoints | None = None
+
+        # The need a dynamic campaign's commander planned the package for; None for
+        # every other package.
+        self.need: Optional[NeedKey] = None
 
     @property
     def has_players(self) -> bool:

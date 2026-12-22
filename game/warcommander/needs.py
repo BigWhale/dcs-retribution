@@ -1,0 +1,402 @@
+"""What a side of a dynamic campaign needs, worked out afresh from the game.
+
+A need is a kind and a target (`NeedKey`). The targets are those of
+Retribution's planner (`ObjectiveFinder`) and the flights those of its tasks
+(`propose`); the tasks' preconditions and effects are not used.
+
+Two things are read from the running mission: a runway it destroyed
+(`runway_destroyed`), and where a convoy or cargo ship is. A transport's place
+is that of its first living unit in the newest snapshot (`game.live.tick`),
+found through the name map, or its origin without one. Within `ARRIVED` of the
+end of its route it has arrived and is no target any more: nothing in a dynamic
+campaign takes it off the map.
+
+A need is covered while a package of any origin has its kind and target
+(`covers`). One that keeps a station (`CAP`, `AWACS`) covers its need until
+`HANDOVER` before its station time ends, or half the station time when that is
+shorter, so that the next package can be there when it leaves.
+
+A target is blocked by every living air-defence site and warship whose weighted
+threat range (`weighted_distance_to_threat`) reaches it.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections import defaultdict
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import Enum, auto
+from typing import Any, Optional, TYPE_CHECKING, Union
+
+from dcs.mapping import Point
+
+from game.ato.flightplans.patrolling import PatrollingFlightPlan
+from game.ato.flighttype import FlightType
+from game.ato.starttype import StartType
+from game.commander.battlepositions import BattlePositions
+from game.commander.missionproposals import ProposedFlight
+from game.commander.objectivefinder import ObjectiveFinder
+from game.commander.tasks.packageplanningtask import (
+    PackagePlanningTask,
+    weighted_distance_to_threat,
+)
+from game.commander.tasks.primitive.aewc import PlanAewc
+from game.commander.tasks.primitive.antiship import PlanAntiShip
+from game.commander.tasks.primitive.antishipping import PlanAntiShipping
+from game.commander.tasks.primitive.bai import PlanBai
+from game.commander.tasks.primitive.barcap import PlanBarcap
+from game.commander.tasks.primitive.cas import PlanCas
+from game.commander.tasks.primitive.convoyinterdiction import PlanConvoyInterdiction
+from game.commander.tasks.primitive.dead import PlanDead
+from game.commander.tasks.primitive.oca import PlanOcaStrike
+from game.commander.tasks.primitive.strike import PlanStrike
+from game.companionlink.flightstatus import runway_destroyed
+from game.theater import (
+    Airfield,
+    ControlPoint,
+    FrontLine,
+    MissionTarget,
+    NavalControlPoint,
+    OffMapSpawn,
+    Player,
+)
+from game.theater.theatergroundobject import (
+    IadsGroundObject,
+    NavalGroundObject,
+    TheaterGroundObject,
+)
+from game.transfers import CargoShip, Convoy, MultiGroupTransport
+from game.utils import meters
+
+if TYPE_CHECKING:
+    from game import Game
+    from game.ato.package import Package
+
+#: The aircraft of a commander's CAP.
+CAP_SIZE = 2
+#: A convoy or cargo ship this close to the end of its route has arrived.
+ARRIVED = meters(3000)
+#: How long before a station's end its need opens again, at most.
+HANDOVER = timedelta(minutes=40)
+
+
+class NeedKind(Enum):
+    AWACS = auto()
+    CAP = auto()
+    CAS = auto()
+    CONVOY = auto()
+    SHIPPING = auto()
+    DEAD = auto()
+    ARMOR = auto()
+    RUNWAY = auto()
+    STRIKE = auto()
+    ANTISHIP = auto()
+
+
+#: The primary tasks of the packages that cover each kind.
+_TASKS: dict[NeedKind, frozenset[FlightType]] = {
+    NeedKind.AWACS: frozenset({FlightType.AEWC}),
+    NeedKind.CAP: frozenset({FlightType.BARCAP}),
+    NeedKind.CAS: frozenset({FlightType.CAS}),
+    NeedKind.CONVOY: frozenset({FlightType.BAI}),
+    NeedKind.SHIPPING: frozenset({FlightType.ANTISHIP}),
+    NeedKind.DEAD: frozenset({FlightType.DEAD}),
+    NeedKind.ARMOR: frozenset({FlightType.BAI}),
+    NeedKind.RUNWAY: frozenset({FlightType.OCA_RUNWAY, FlightType.OCA_AIRCRAFT}),
+    NeedKind.STRIKE: frozenset({FlightType.STRIKE}),
+    NeedKind.ANTISHIP: frozenset({FlightType.ANTISHIP}),
+}
+
+#: The kinds whose packages keep a station and hand it over.
+_STATIONS = frozenset({NeedKind.AWACS, NeedKind.CAP})
+
+#: The kinds no air defence blocks.
+_NEVER_BLOCKED = _STATIONS | {NeedKind.DEAD, NeedKind.ANTISHIP}
+
+#: The buildings worth a strike, by category. Power plants, communications
+#: towers and command centres are targets only while the Skynet plugin is on
+#: (`ObjectiveFinder.strike_targets`).
+_STRIKE_CATEGORIES = frozenset(
+    {
+        "ammo",
+        "commandcenter",
+        "comms",
+        "derrick",
+        "factory",
+        "fuel",
+        "oil",
+        "power",
+    }
+)
+
+
+@dataclass(frozen=True)
+class NeedKey:
+    """What makes a need the same need from pass to pass, and in a save."""
+
+    kind: NeedKind
+    #: The id of the base, ground object or front line, the name of the convoy
+    #: or cargo ship, "" for AWACS.
+    target: str
+
+
+@dataclass
+class Need:
+    key: NeedKey
+    target: MissionTarget
+    #: The `DEAD` and `ANTISHIP` needs of the sites that block the target.
+    blocked_by: tuple[NeedKey, ...]
+    #: The needs whose targets this one's site blocks.
+    opens: tuple[NeedKey, ...]
+    #: The package that covers it now; None while it is open.
+    cover: Optional[Package]
+    #: An open `CAP` or `AWACS` with a package still on station: when that one
+    #: leaves, which is when the next is to be there.
+    on_station_until: Optional[datetime]
+
+
+def find_needs(game: Game, player: Player, now: datetime) -> list[Need]:
+    """Everything the side needs at `now`, covered and blocked needs included,
+    each once; none for a side without bases. Changes nothing in the game."""
+    finder = ObjectiveFinder(game, player)
+    if next(finder.friendly_control_points(), None) is None:
+        return []
+
+    targets = {_key(kind, t): (t, place) for kind, t, place in _targets(game, finder)}
+    sites = [
+        (key, target)
+        for key, (target, _) in targets.items()
+        if isinstance(target, (IadsGroundObject, NavalGroundObject))
+    ]
+    blocked_by: dict[NeedKey, tuple[NeedKey, ...]] = {}
+    opens: dict[NeedKey, list[NeedKey]] = defaultdict(list)
+    for key, (_, place) in targets.items():
+        if key.kind in _NEVER_BLOCKED:
+            continue
+        blocked_by[key] = tuple(
+            site_key
+            for site_key, site in sites
+            if weighted_distance_to_threat(site, place, player, game.settings)
+            < meters(0)
+        )
+        for site_key in blocked_by[key]:
+            opens[site_key].append(key)
+
+    needs = [
+        Need(
+            key=key,
+            target=target,
+            blocked_by=blocked_by.get(key, ()),
+            opens=tuple(opens.get(key, ())),
+            cover=None,
+            on_station_until=None,
+        )
+        for key, (target, _) in targets.items()
+    ]
+    packages = game.coalition_for(player).ato.packages
+    for need in needs:
+        covering = [package for package in packages if covers(package, need)]
+        if need.key.kind in _STATIONS:
+            need.cover, need.on_station_until = _station_cover(
+                need.key.kind, covering, now
+            )
+        elif covering:
+            need.cover = covering[0]
+    return needs
+
+
+def propose(need: Need) -> list[ProposedFlight]:
+    """The flights Retribution's planner proposes for the need."""
+    task = _planner_task(need)
+    task.propose_flights()
+    if need.key.kind is NeedKind.CAP:
+        # The planner's CAPs are of a random size.
+        return [dataclasses.replace(f, num_aircraft=CAP_SIZE) for f in task.flights]
+    return task.flights
+
+
+def covers(package: Package, need: Need) -> bool:
+    """Whether the package, the commander's or planned by hand, is for the
+    need. Every package with an AEW&C flight is for `AWACS`."""
+    if package.need == need.key:
+        return True
+    kind = need.key.kind
+    if kind is NeedKind.AWACS:
+        return any(f.flight_type is FlightType.AEWC for f in package.flights)
+    return package.primary_task in _TASKS[kind] and _same_target(
+        package.target, need.target
+    )
+
+
+def _key(kind: NeedKind, target: MissionTarget) -> NeedKey:
+    if kind is NeedKind.AWACS:
+        return NeedKey(kind, "")
+    if isinstance(target, (ControlPoint, FrontLine, TheaterGroundObject)):
+        return NeedKey(kind, str(target.id))
+    return NeedKey(kind, target.name)
+
+
+def _targets(
+    game: Game, finder: ObjectiveFinder
+) -> Iterator[tuple[NeedKind, MissionTarget, Point]]:
+    """Each need's kind, its target and where that is."""
+    for kind, target in _fixed_targets(game, finder):
+        yield kind, target, target.position
+    transports: list[tuple[NeedKind, Union[Convoy, CargoShip]]] = [
+        *((NeedKind.CONVOY, convoy) for convoy in finder.convoys()),
+        *((NeedKind.SHIPPING, ship) for ship in finder.cargo_ships()),
+    ]
+    if not transports:
+        return
+    places = _transport_places(game)
+    for kind, transport in transports:
+        if not transport.size:
+            continue  # destroyed
+        place = places.get(id(transport), transport.position)
+        end = (
+            transport.route_end
+            if isinstance(transport, Convoy)
+            else transport.route[-1]
+        )
+        if meters(place.distance_to_point(end)) > ARRIVED:
+            yield kind, transport, place
+
+
+def _fixed_targets(
+    game: Game, finder: ObjectiveFinder
+) -> Iterator[tuple[NeedKind, MissionTarget]]:
+    """The kinds and targets of every need but those of convoys and ships
+    under way."""
+    player = finder.is_player
+    # The orbit is planned by the enemy's threat zones: with none left there is
+    # no farthest base, nor an orbit.
+    if not game.threat_zone_for(player.opponent).all.is_empty and any(
+        not isinstance(cp, OffMapSpawn) for cp in finder.friendly_control_points()
+    ):
+        yield NeedKind.AWACS, finder.farthest_friendly_control_point()
+
+    for cp in finder.vulnerable_control_points(roll=False):
+        if isinstance(cp, NavalControlPoint) and not cp.runway_is_operational():
+            continue  # sunk
+        yield NeedKind.CAP, cp
+
+    for front_line in finder.front_lines():
+        enemy_cp = front_line.control_point_hostile_to(player)
+        if enemy_cp.deployable_front_line_units > 0:
+            yield NeedKind.CAS, front_line
+
+    for site in finder.enemy_air_defenses():
+        yield NeedKind.DEAD, site
+
+    for cp in finder.enemy_control_points():
+        for position in BattlePositions.for_control_point(cp).in_priority_order:
+            yield NeedKind.ARMOR, position
+
+    min_aircraft = game.settings.oca_target_autoplanner_min_aircraft_count
+    for cp in finder.oca_targets(min_aircraft):
+        if (
+            isinstance(cp, Airfield)
+            and cp.runway_is_operational()
+            and not runway_destroyed(game, cp)
+        ):
+            yield NeedKind.RUNWAY, cp
+
+    for building in finder.strike_targets():
+        if building.category in _STRIKE_CATEGORIES:
+            yield NeedKind.STRIKE, building
+
+    for warships in finder.enemy_ships():
+        yield NeedKind.ANTISHIP, warships
+
+
+def _transport_places(game: Game) -> dict[int, Point]:
+    """Where the first living unit of each convoy and cargo ship is in the
+    newest snapshot, by the transport's `id()`; one with none in it is left
+    out."""
+    record = game.live
+    if record.tick is None:
+        return {}
+    units = {u.name: u for u in record.tick.snapshot().units}
+    mapped: Iterable[tuple[str, MultiGroupTransport]] = [
+        *((name, unit.convoy) for name, unit in record.name_map.convoys.items()),
+        *record.name_map.cargo_ships.items(),
+    ]
+    places: dict[int, Point] = {}
+    for name, transport in mapped:
+        unit = units.get(name)
+        if unit is None or name in record.dead or id(transport) in places:
+            continue
+        places[id(transport)] = Point(unit.x, unit.y, game.theater.terrain)
+    return places
+
+
+def _station_cover(
+    kind: NeedKind, covering: Iterable[Package], now: datetime
+) -> tuple[Optional[Package], Optional[datetime]]:
+    """The package that covers a station at `now`, if any; otherwise when the
+    last of those on station leaves, None when there is none.
+
+    A package without a flight of the station's task left (an AWACS shot down,
+    its escort going home) keeps no station. A flight plan edited by hand has
+    no station time, so it covers for as long as it is in the ATO.
+    """
+    last: Optional[tuple[datetime, timedelta, Package]] = None
+    for package in covering:
+        for flight in package.flights:
+            if flight.flight_type not in _TASKS[kind]:
+                continue
+            plan = flight.flight_plan
+            if not isinstance(plan, PatrollingFlightPlan):
+                return package, None
+            if last is None or plan.patrol_end_time > last[0]:
+                last = plan.patrol_end_time, plan.patrol_duration, package
+    if last is None:
+        return None, None
+    end, duration, package = last
+    if now < end - min(HANDOVER, duration / 2):
+        return package, None
+    return None, end if now < end else None
+
+
+def _same_target(a: MissionTarget, b: MissionTarget) -> bool:
+    """Whether both are the same object; a carrier's base and its ship group,
+    which the map shows as one, are too."""
+    return _main_object(a) is _main_object(b)
+
+
+def _main_object(target: MissionTarget) -> MissionTarget:
+    if isinstance(target, NavalControlPoint):
+        return target.find_main_tgo()
+    return target
+
+
+def _planner_task(need: Need) -> PackagePlanningTask[Any]:
+    """The planner's task for the need, which proposes its flights."""
+    target: Any = need.target
+    match need.key.kind:
+        case NeedKind.AWACS:
+            return PlanAewc(target)
+        case NeedKind.CAP:
+            return PlanBarcap(target, max_orders=1)
+        case NeedKind.CAS:
+            return PlanCas(target)
+        case NeedKind.CONVOY:
+            return PlanConvoyInterdiction(target)
+        case NeedKind.SHIPPING:
+            return PlanAntiShipping(target)
+        case NeedKind.DEAD:
+            return PlanDead(target)
+        case NeedKind.ARMOR:
+            return PlanBai(target)
+        case NeedKind.RUNWAY:
+            settings = target.coalition.game.settings
+            return PlanOcaStrike(
+                target,
+                aircraft_cold_start=settings.default_start_type is StartType.COLD,
+            )
+        case NeedKind.STRIKE:
+            return PlanStrike(target)
+        case NeedKind.ANTISHIP:
+            return PlanAntiShip(target)
