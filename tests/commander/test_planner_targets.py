@@ -44,6 +44,19 @@ def ammo_depot(game: Game) -> MissionTarget:
     return next(iter(base(game, "Al Minhad AFB").all_ammo_depots))
 
 
+def supply_fob(game: Game, living: int) -> None:
+    """Moves a depot of three buildings from Bandar Abbas to blue's FOB, `living`
+    of them alive."""
+    bandar, fob = base(game, "Bandar Abbas Intl"), base(game, "FOB Ras Al Khaimah")
+    depot = next(iter(bandar.all_ammo_depots))
+    bandar.connected_objectives.remove(depot)
+    fob.connected_objectives.append(depot)
+    depot.control_point = fob
+    for unit in list(depot.units)[living:]:
+        unit.alive = False
+    assert fob.active_ammo_depots_count == living
+
+
 def send(game: Game, origin: str, destination: str) -> None:
     """Sends two tanks from one base to another of the same side."""
     start = base(game, origin)
@@ -103,9 +116,14 @@ def test_enemy_convoy_is_a_target(game: Game) -> None:
     assert list(blue.cargo_ships()) == []
 
 
-def test_ammo_depot_worth_it(game: Game) -> None:
-    """Red could deploy far more than blue's FOB can supply. Blue's squadrons
-    are kept for strikes and plan past the air defences around the depot."""
+@pytest.mark.parametrize("own_depots, worth_it", [(0, True), (1, True), (3, False)])
+def test_ammo_depot_worth_it(game: Game, own_depots: int, worth_it: bool) -> None:
+    """Red's three living depots let it deploy 51 units; blue's FOB supplies 15,
+    and 12 more for each living depot of its own. Only the ammo depot check plans
+    strikes on depots. Blue's squadrons are kept for strikes and plan past the air
+    defences around the depot."""
+    if own_depots:
+        supply_fob(game, own_depots)
     game.settings.ownfor_autoplanner_aggressiveness = 100
     for squadron in game.blue.air_wing.iter_squadrons():
         squadron.auto_assignable_mission_types &= {
@@ -118,11 +136,13 @@ def test_ammo_depot_worth_it(game: Game) -> None:
 
     game.pass_turn(no_action=True)
 
-    assert ammo_depot(game) in [
+    strikes = [
         package.target
         for package in game.blue.ato.packages
         if package.primary_task is FlightType.STRIKE
     ]
+    assert strikes, "blue strikes other buildings either way"
+    assert (ammo_depot(game) in strikes) == worth_it
 
 
 def test_refusal(game: Game) -> None:
