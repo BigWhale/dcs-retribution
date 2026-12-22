@@ -59,6 +59,14 @@ class Package(RadioFrequencyContainer):
         # The need a dynamic campaign's commander planned the package for; None for
         # every other package.
         self.need: Optional[NeedKey] = None
+        # The commander planned it to be on station when the package before it
+        # leaves; False again once that one has left, or is gone.
+        self.takes_over = False
+        # One of its aircraft landed, in the dynamic campaign's running mission.
+        self.came_home = False
+        # Since when a commander's package waits, though due, for room under the
+        # limit of aircraft in the air; None while it does not.
+        self.standby_since: Optional[datetime] = None
 
     @property
     def has_players(self) -> bool:

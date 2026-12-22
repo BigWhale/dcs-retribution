@@ -1,7 +1,7 @@
 """What a side of a dynamic campaign needs, and what covers and blocks it.
 
-Played on generated games: Wargames (one front line, carriers, long-range SAMs)
-and the small Golan Heights campaign.
+Played on a generated game of Wargames (one front line, carriers, long-range
+SAMs).
 """
 
 from __future__ import annotations
@@ -13,13 +13,16 @@ from pathlib import Path
 
 import pytest
 
+from game.ato.flight import Flight
 from game.ato.flighttype import FlightType
+from game.ato.package import Package
+from game.ato.starttype import StartType
 from game.commander.missionproposals import ProposedFlight
 from game.companionlink.liverecord import LiveTick
 from game.dcs.groundunittype import GroundUnitType
 from game.game import Game
 from game.squadrons import Squadron
-from game.theater import Airfield, ControlPoint, Player
+from game.theater import Airfield, ControlPoint, NavalControlPoint, Player
 from game.theater.theatergroundobject import (
     BuildingGroundObject,
     TheaterGroundObject,
@@ -30,24 +33,13 @@ from game.utils import meters
 from game.warcommander.needs import Need, NeedKey, NeedKind, find_needs, propose
 from tests.conftest import new_game, plan_by_hand
 
-CAMPAIGNS = Path("resources/campaigns")
-
-
-def campaign(file_name: str) -> Game:
-    """A running dynamic campaign, its first turn passed."""
-    game = new_game(True, True, CAMPAIGNS / file_name)
-    game.pass_turn(no_action=True)
-    return game
-
 
 @pytest.fixture
 def wargames(saved_games: Path) -> Game:
-    return campaign("WRL_PG_Wargames.yaml")
-
-
-@pytest.fixture
-def golan(saved_games: Path) -> Game:
-    return campaign("golan_heights_lite.yaml")
+    """A running dynamic campaign, its first turn passed."""
+    game = new_game(True, True, Path("resources/campaigns/WRL_PG_Wargames.yaml"))
+    game.pass_turn(no_action=True)
+    return game
 
 
 def needs(
@@ -158,6 +150,37 @@ def test_hand_planned_package_covers(wargames: Game) -> None:
     covered = {key: need.cover for key, need in found.items() if need.cover}
     assert isinstance(package.target, ControlPoint)
     assert covered == {NeedKey(NeedKind.CAP, str(package.target.id)): package}
+
+
+def test_awacs_and_carrier_covered(wargames: Game) -> None:
+    """An AWACS needs one wherever it orbits, and an attack planned by hand on the
+    carrier the map shows is one on its ships."""
+    carrier = next(
+        cp for cp in wargames.theater.control_points_for(Player.BLUE) if cp.is_carrier
+    )
+    assert isinstance(carrier, NavalControlPoint)
+    ships = NeedKey(NeedKind.ANTISHIP, str(carrier.find_main_tgo().id))
+    for player, target, task, key in [
+        (Player.BLUE, carrier, FlightType.AEWC, NeedKey(NeedKind.AWACS, "")),
+        (Player.RED, carrier, FlightType.ANTISHIP, ships),
+    ]:
+        coalition = wargames.coalition_for(player)
+        squadron = next(
+            s
+            for s in coalition.air_wing.iter_squadrons()
+            if s.capable_of(task) and s.untasked_aircraft
+        )
+        package = Package(target, wargames.db.flights)
+        flight = Flight(package, squadron, 1, task, StartType.COLD, None)
+        package.add_flight(flight)
+        flight.recreate_flight_plan()
+        package.set_tot_asap(wargames.conditions.start_time)
+        assert needs(wargames, player)[key].cover is None
+
+        coalition.ato.add_package(package)
+
+        found = needs(wargames, player)
+        assert {k: n.cover for k, n in found.items() if n.cover} == {key: package}
 
 
 @pytest.mark.parametrize(

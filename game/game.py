@@ -48,6 +48,7 @@ from .theater.theatergroundobject import (
 )
 from .theater.transitnetwork import TransitNetwork, TransitNetworkBuilder
 from .timeofday import TimeOfDay
+from .warcommander.warstate import WarState
 from .weather.conditions import Conditions
 
 if TYPE_CHECKING:
@@ -139,6 +140,8 @@ class Game:
         #: A dynamic campaign's live record: its mission marker, name map and
         #: event log cursor.
         self.live = LiveRecord()
+        #: What a dynamic campaign's commanders know of each side.
+        self.war = WarState()
 
         self.db = GameDb()
 

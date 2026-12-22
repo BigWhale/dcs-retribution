@@ -69,6 +69,7 @@ GENERAL_SECTION = "General"
 PILOTS_AND_SQUADRONS_SECTION = "Pilots and Squadrons"
 HQ_AUTOMATION_SECTION = "HQ Automation"
 FLIGHT_PLANNER_AUTOMATION = "Flight Planner Automation"
+WAR_COMMANDER_SECTION = "War commander"
 
 CAMPAIGN_DOCTRINE_PAGE = "Campaign Doctrine"
 DOCTRINE_DISTANCES_SECTION = "Doctrine distances"
@@ -840,6 +841,57 @@ class Settings:
         max=250,
         detail="A larger number will force the auto-planner to stick with squadrons that have a matching primary task."
         " A smaller number will ignore squadrons with a matching primary task that are too far out.",
+    )
+
+    # War commander
+    commander_blue: bool = boolean_option(
+        "Commander for OWNFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=True,
+        detail=(
+            "Dynamic campaigns only. If checked, a commander keeps planning AI flights "
+            "for this side while the mission runs. Switched off, it plans nothing new; "
+            "the packages it has planned go on."
+        ),
+    )
+    commander_red: bool = boolean_option(
+        "Commander for OPFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=True,
+        detail="See Commander for OWNFOR",
+    )
+    commander_limit_blue: int = bounded_int_option(
+        "Most AI aircraft in the air for OWNFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=30,
+        min=0,
+        max=200,
+        detail=(
+            "The commander's packages wait while the side has this many AI aircraft in "
+            "the running mission. Lowering it removes none that are there."
+        ),
+    )
+    commander_limit_red: int = bounded_int_option(
+        "Most AI aircraft in the air for OPFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=30,
+        min=0,
+        max=200,
+        detail="See Most AI aircraft in the air for OWNFOR",
+    )
+    commander_debug: bool = boolean_option(
+        "Commander debug mode",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=False,
+        detail=(
+            "Shows the red commander's needs too, and allows removing launched flights "
+            "from the running mission."
+        ),
     )
 
     # Mission Generator

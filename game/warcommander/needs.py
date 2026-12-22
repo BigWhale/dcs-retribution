@@ -230,6 +230,21 @@ def covers(package: Package, need: Need) -> bool:
     )
 
 
+def relieves(
+    package: Package, need: Need, packages: Iterable[Package], now: datetime
+) -> bool:
+    """Whether one of the packages keeps the need's station at `now` until the
+    given one, which is there later, takes over."""
+    for other in packages:
+        if other is package or not covers(other, need):
+            continue
+        if other.time_over_target < package.time_over_target:
+            station = _station(need.key.kind, other)
+            if station is not None and now < station[0]:
+                return True
+    return False
+
+
 def _key(kind: NeedKind, target: MissionTarget) -> NeedKey:
     if kind is NeedKind.AWACS:
         return NeedKey(kind, "")
@@ -342,22 +357,32 @@ def _station_cover(
     its escort going home) keeps no station. A flight plan edited by hand has
     no station time, so it covers for as long as it is in the ATO.
     """
-    last: Optional[tuple[datetime, timedelta, Package]] = None
-    for package in covering:
-        for flight in package.flights:
-            if flight.flight_type not in _TASKS[kind]:
-                continue
-            plan = flight.flight_plan
-            if not isinstance(plan, PatrollingFlightPlan):
-                return package, None
-            if last is None or plan.patrol_end_time > last[0]:
-                last = plan.patrol_end_time, plan.patrol_duration, package
-    if last is None:
+    stations = [
+        (*station, package)
+        for package in covering
+        if (station := _station(kind, package)) is not None
+    ]
+    if not stations:
         return None, None
-    end, duration, package = last
+    end, duration, package = max(stations, key=lambda station: station[0])
     if now < end - min(HANDOVER, duration / 2):
         return package, None
     return None, end if now < end else None
+
+
+def _station(kind: NeedKind, package: Package) -> Optional[tuple[datetime, timedelta]]:
+    """When the last of the package's flights leaves the station, and how long
+    it stays there; None without such a flight."""
+    last: Optional[tuple[datetime, timedelta]] = None
+    for flight in package.flights:
+        if flight.flight_type not in _TASKS[kind]:
+            continue
+        plan = flight.flight_plan
+        if not isinstance(plan, PatrollingFlightPlan):
+            return datetime.max, timedelta()
+        if last is None or plan.patrol_end_time > last[0]:
+            last = plan.patrol_end_time, plan.patrol_duration
+    return last
 
 
 def _same_target(a: MissionTarget, b: MissionTarget) -> bool:

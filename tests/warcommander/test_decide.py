@@ -1,0 +1,519 @@
+"""One pass of a commander: what it plans, in what order, and why not the rest.
+
+Played on a generated game of Wargames (one front line, carriers, long-range
+SAMs), blue's commander unless said otherwise.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+import pytest
+
+from game.ato.flight import Flight
+from game.ato.flightplans import barcap
+from game.ato.flightplans.patrolling import PatrollingFlightPlan
+from game.ato.flightplans.planningerror import PlanningError
+from game.ato.flighttype import FlightType
+from game.ato.package import Package
+from game.game import Game
+from game.settings import AutoAtoBehavior
+from game.sim import GameUpdateEvents
+from game.squadrons import Squadron
+from game.theater import Player
+from game.theater.theatergroundobject import TheaterGroundObject
+from game.warcommander.decide import PassResult, run_pass
+from game.warcommander.limit import aircraft_up
+from game.warcommander.needs import NeedKey, NeedKind
+from game.warcommander.warstate import NeedStatus, Reason, SideWar
+from tests.conftest import new_game, save_and_load, squadrons
+
+OFFENCE = set(NeedKind) - {NeedKind.AWACS, NeedKind.CAP, NeedKind.CAS}
+
+
+@pytest.fixture
+def game(saved_games: Path) -> Game:
+    game = new_game(True, True, Path("resources/campaigns/WRL_PG_Wargames.yaml"))
+    game.pass_turn(no_action=True)
+    return game
+
+
+class PlainAto:
+    """The side's ATO without its models. A package `in_dialog` is not
+    cancelled."""
+
+    def __init__(self, game: Game, player: Player) -> None:
+        self.ato = game.coalition_for(player).ato
+        self.in_dialog: Optional[Package] = None
+
+    def add(self, package: Package) -> None:
+        self.ato.add_package(package)
+
+    def cancel(self, package: Package) -> bool:
+        if package is self.in_dialog:
+            return False
+        self.ato.remove_package(package)
+        return True
+
+
+def decide(
+    game: Game,
+    minutes: float = 0,
+    player: Player = Player.BLUE,
+    in_dialog: Optional[Package] = None,
+    launching: Collection[Flight] = (),
+) -> PassResult:
+    """A pass, `minutes` after the campaign's start. No aircraft or pilot is
+    lost or held by anything but the ATO's flights, whatever it decided."""
+    ato = PlainAto(game, player)
+    ato.in_dialog = in_dialog
+    result = run_pass(game, player, clock(game, minutes), ato, launching)
+
+    held: dict[Squadron, int] = {s: 0 for s in squadrons(game)}
+    flights = {f for c in game.coalitions for p in c.ato.packages for f in p.flights}
+    for flight in flights:
+        held[flight.squadron] += flight.count
+    for squadron, count in held.items():
+        assert squadron.untasked_aircraft == squadron.owned_aircraft - count
+        assert len(squadron.available_pilots) == len(squadron.active_pilots) - count
+    assert set(game.db.flights.objects.values()) == flights
+    return result
+
+
+def clock(game: Game, minutes: float) -> datetime:
+    return game.conditions.start_time + timedelta(minutes=minutes)
+
+
+def side(game: Game) -> SideWar:
+    return game.war.side(Player.BLUE)
+
+
+def status(game: Game, key: NeedKey) -> NeedStatus:
+    [found] = [s for s in side(game).statuses if s.need.key == key]
+    return found
+
+
+def only(game: Game, *kinds: NeedKind) -> list[NeedStatus]:
+    """Forbids every other kind. The needs of the kinds, in order, after a pass
+    in which nothing is allowed."""
+    side(game).forbidden_kinds = set(NeedKind)
+    decide(game)
+    side(game).forbidden_kinds = set(NeedKind) - set(kinds)
+    return [s for s in side(game).statuses if s.need.key.kind in kinds]
+
+
+def equip(game: Game, squadron: Squadron, aircraft: int, *tasks: FlightType) -> None:
+    """Gives the squadron so many aircraft and only these tasks."""
+    squadron.owned_aircraft = squadron.untasked_aircraft = aircraft
+    squadron.auto_assignable_mission_types = set(tasks)
+
+
+def disband_all(game: Game) -> None:
+    for squadron in squadrons(game):
+        equip(game, squadron, 0, *squadron.auto_assignable_mission_types)
+
+
+def unblock_all(game: Game) -> None:
+    """Blue's planner fears no air defence any more."""
+    game.settings.ownfor_autoplanner_aggressiveness = 100
+
+
+def blue_squadron(game: Game, task: FlightType) -> Squadron:
+    return next(
+        s
+        for s in game.blue.air_wing.iter_squadrons()
+        if s.primary_task is task and not s.aircraft.helicopter
+    )
+
+
+def test_pass_plans_in_order(game: Game) -> None:
+    game.settings.commander_limit_blue = 60
+    for squadron in squadrons(game):
+        squadron.available_pilots[-1].player = True  # the next to be chosen
+    # An AWACS to buy, had it been asked for.
+    for squadron in game.blue.air_wing.iter_squadrons():
+        if squadron.primary_task is FlightType.AEWC:
+            equip(game, squadron, 0, FlightType.AEWC)
+    budget = game.blue.budget
+    requests = list(game.blue.procurement_requests)
+
+    result = decide(game)
+
+    statuses = side(game).statuses
+    assert statuses[0].need.key.kind is NeedKind.AWACS
+    assert statuses[0].reason is Reason.NO_AIRCRAFT
+    planned = [i for i, s in enumerate(statuses) if s.package]
+    left_open = [i for i, s in enumerate(statuses) if not s.package and not s.reason]
+    assert [statuses[i].package for i in planned] == result.added
+    assert 0 < len(result.added) <= 4
+    assert all(i < min(left_open, default=len(statuses)) for i in planned)
+    kinds = [s.need.key.kind for s in statuses]
+    assert max(i for i, k in enumerate(kinds) if k is NeedKind.CAP) < min(
+        i for i, k in enumerate(kinds) if k in OFFENCE
+    )
+    assert {kinds[i] for i in planned} >= {NeedKind.CAP}
+    for package in result.added:
+        assert not package.has_players
+        assert game.war.side(Player.BLUE).packages[package.need] is package  # type: ignore[index]
+        starts = [f.flight_plan.startup_time() for f in package.flights]
+        assert min(starts) >= clock(game, 0), "a start in the past is overdue"
+    assert game.blue.budget == budget
+    assert list(game.blue.procurement_requests) == requests
+    assert game.settings.auto_ato_behavior is AutoAtoBehavior.Default
+
+
+def test_dead_order(game: Game) -> None:
+    """The sites that block most come before the other targets, those that block
+    nothing after them."""
+    dead = only(game, NeedKind.DEAD)
+    opens = [len(s.need.opens) for s in dead]
+    assert opens == sorted(opens, reverse=True) and opens[0] > 0 == opens[-1]
+    order = side(game).statuses
+    strike = next(i for i, s in enumerate(order) if s.need.key.kind is NeedKind.STRIKE)
+    assert {bool(s.need.opens) for s in order[:strike] if s in dead} == {True}
+    assert {bool(s.need.opens) for s in order[strike:] if s in dead} == {False}
+
+
+def forbidden(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    [first, *_] = only(game, NeedKind.CAP)
+    side(game).forbidden_targets.add(first.need.key.target)
+    return first.need.key
+
+
+def forbidden_kind(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    only(game, NeedKind.CAP)
+    return NeedKey(NeedKind.AWACS, "")
+
+
+def cooling_down(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    [first, *_] = only(game, NeedKind.CAP)
+    side(game).cooldowns[first.need.key] = clock(game, 1)
+    return first.need.key
+
+
+def blocked(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    return next(s.need.key for s in only(game, NeedKind.STRIKE) if s.need.blocked_by)
+
+
+def queue_full(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    game.settings.commander_limit_blue = 200
+    only(game, NeedKind.DEAD)
+    assert len(decide(game).added) == 4
+    return side(game).statuses[-1].need.key  # after those that were tried
+
+
+def share_used_up(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    """Half of 7 is one CAP of 2 aircraft, not two."""
+    game.settings.commander_limit_blue = 7
+    return only(game, NeedKind.CAP)[1].need.key
+
+
+def too_big(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    game.settings.commander_limit_blue = 1
+    return only(game, NeedKind.CAP)[0].need.key
+
+
+def no_aircraft(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    disband_all(game)
+    return only(game, NeedKind.CAP)[0].need.key
+
+
+def no_escort(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+    """Radar SAMs left alone, and nothing but strikers to go there."""
+    disband_all(game)
+    striker = blue_squadron(game, FlightType.STRIKE)
+    equip(game, striker, 12, FlightType.DEAD)
+    return only(game, NeedKind.DEAD)[0].need.key
+
+
+def breaks(error: Exception) -> Callable[[Game, pytest.MonkeyPatch], NeedKey]:
+    def no_plan(game: Game, monkeypatch: pytest.MonkeyPatch) -> NeedKey:
+        def fail(*_args: Any) -> None:
+            raise error
+
+        first = only(game, NeedKind.CAP)[0].need.key
+        monkeypatch.setattr(barcap.Builder, "layout", fail)
+        return first
+
+    return no_plan
+
+
+@pytest.mark.parametrize(
+    "set_up, reason, waits",
+    [
+        (forbidden, Reason.FORBIDDEN, False),
+        (forbidden_kind, Reason.FORBIDDEN, False),
+        (cooling_down, Reason.COOLDOWN, True),
+        (blocked, Reason.BLOCKED, False),
+        (queue_full, Reason.QUEUE, False),
+        (share_used_up, Reason.SHARE, False),
+        (too_big, Reason.TOO_BIG, False),
+        (no_aircraft, Reason.NO_AIRCRAFT, True),
+        (no_escort, Reason.NO_ESCORT, True),
+        (breaks(PlanningError("no route")), Reason.PLAN_FAILED, True),
+        (breaks(ZeroDivisionError()), Reason.PLAN_FAILED, True),
+    ],
+)
+def test_every_reason(
+    game: Game,
+    monkeypatch: pytest.MonkeyPatch,
+    set_up: Callable[[Game, pytest.MonkeyPatch], NeedKey],
+    reason: Reason,
+    waits: bool,
+) -> None:
+    key = set_up(game, monkeypatch)
+
+    result = decide(game)
+
+    assert status(game, key).reason is reason
+    assert status(game, key).package is None
+    assert key not in [package.need for package in result.added]
+    assert (key in side(game).cooldowns) == waits
+    assert game.settings.auto_ato_behavior is AutoAtoBehavior.Default
+
+
+def test_blocked_strike_after_its_site_dies(game: Game) -> None:
+    game.settings.commander_limit_blue = 200
+    strike = next(s for s in only(game, NeedKind.STRIKE) if s.need.blocked_by)
+    key = strike.need.key
+    side(game).pins.append(key)
+
+    decide(game)
+    assert status(game, key).reason is Reason.BLOCKED
+
+    sites = {s.need.key: s.need.target for s in side(game).statuses}
+    for site_key in strike.need.blocked_by:
+        site = sites[site_key]
+        assert isinstance(site, TheaterGroundObject)
+        for unit in site.units:
+            unit.alive = False
+    game.compute_threat_zones(GameUpdateEvents())
+
+    result = decide(game, 5)
+    assert result.added[0] is status(game, key).package
+
+
+def escorted_strike(game: Game) -> Package:
+    """The commander's only package: a strike with an escort of fighters."""
+    for key in [s.need.key for s in only(game, NeedKind.STRIKE)]:
+        side(game).pins = [key]
+        for package in decide(game).added:
+            if package.need != key:
+                game.blue.ato.remove_package(package)
+                del side(game).packages[package.need]  # type: ignore[arg-type]
+        side(game).pins = []
+        side(game).cooldowns.clear()
+        strike = side(game).packages.get(key)
+        if strike is None:
+            continue
+        if any(f.flight_type is FlightType.ESCORT for f in strike.flights):
+            return strike
+        game.blue.ato.remove_package(strike)
+        del side(game).packages[key]
+    raise AssertionError("no strike needs an escort")
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
+    """The only two fighters escort a strike."""
+    game.settings.commander_limit_blue = 200
+    unblock_all(game)
+    disband_all(game)
+    strikers = blue_squadron(game, FlightType.STRIKE)
+    equip(
+        game,
+        strikers,
+        12,
+        FlightType.STRIKE,
+        FlightType.SEAD_ESCORT,
+        FlightType.SEAD_SWEEP,
+    )
+    fighters = blue_squadron(game, FlightType.BARCAP)
+    equip(game, fighters, 2, FlightType.ESCORT, FlightType.BARCAP)
+    strike = escorted_strike(game)
+    strike_key = strike.need
+    assert strike_key is not None
+    assert fighters.untasked_aircraft == 0
+    if by_hand:
+        strike.need = None
+        side(game).forbidden_kinds.add(NeedKind.STRIKE)
+    side(game).forbidden_kinds -= {NeedKind.CAP}
+
+    result = decide(game, 5)
+
+    caps = [s for s in side(game).statuses if s.need.key.kind is NeedKind.CAP]
+    if by_hand:
+        assert result == PassResult([], [])
+        assert game.blue.ato.packages == [strike]
+        assert caps[0].reason is Reason.NO_AIRCRAFT
+        assert status(game, strike_key).package is strike
+    else:
+        assert result.cancelled == [strike]
+        assert result.added[0] is caps[0].package
+        assert side(game).packages.get(strike_key) is not strike
+
+
+@pytest.mark.parametrize("why_not", ["launched", "launching", "in a dialog"])
+def test_what_is_not_pushed_out(game: Game, why_not: str) -> None:
+    """A CAP finds no aircraft; of the commander's packages only those that
+    wait may go."""
+    game.settings.commander_limit_blue = 200
+    only(game, NeedKind.DEAD)
+    packages = decide(game).added
+    assert len(packages) == 4
+    first, *others = packages
+    for package in others:
+        package.flights[0].launched = why_not != "launching"
+    if why_not == "launched":
+        first.flights[0].launched = True
+    for squadron in squadrons(game):
+        squadron.auto_assignable_mission_types -= {FlightType.BARCAP}
+    side(game).forbidden_kinds = set(NeedKind) - {NeedKind.CAP}
+
+    result = decide(
+        game,
+        in_dialog=first if why_not == "in a dialog" else None,
+        launching=[p.flights[0] for p in packages] if why_not == "launching" else (),
+    )
+
+    assert result == PassResult([], [])
+    assert game.blue.ato.packages == packages
+
+
+def test_pinned_first(game: Game) -> None:
+    """A pinned strike comes before the CAPs and may hold more than the share of
+    offence, which another strike may not."""
+    unblock_all(game)
+    game.settings.commander_limit_blue = 200
+    only(game, NeedKind.STRIKE)
+    other, *_, package = decide(game).added
+    pin = package.need
+    assert pin and other.need
+    size = sum(f.count for f in package.flights)
+    game.blue.ato.clear()
+    side(game).packages.clear()
+    side(game).cooldowns.clear()
+    side(game).pins.append(pin)
+    game.settings.commander_limit_blue = max(size, 4)
+    caps = [s.need.key for s in only(game, NeedKind.CAP)]
+    side(game).forbidden_targets = {key.target for key in caps[1:]}
+    side(game).forbidden_kinds -= {NeedKind.STRIKE}
+
+    result = decide(game)
+
+    assert [package.need for package in result.added] == [pin, caps[0]]
+    first = side(game).statuses[0]
+    assert first.pinned and first.package is result.added[0]
+    assert status(game, other.need).reason in (Reason.SHARE, Reason.TOO_BIG)
+
+
+def test_cooldown_after_a_package_is_over(game: Game) -> None:
+    game.settings.commander_limit_blue = 200
+    only(game, NeedKind.DEAD, NeedKind.CAP)
+    side(game).pins.append(
+        next(s.need.key for s in side(game).statuses if s.need.opens)
+    )
+    dead, home, lost, *_ = decide(game).added
+    assert dead.need and home.need and lost.need
+    assert home.need.kind is lost.need.kind is NeedKind.CAP
+    home.came_home = dead.came_home = True
+    for package in (dead, home, lost):
+        game.blue.ato.remove_package(package)
+
+    decide(game, 1)
+    assert status(game, dead.need).reason is Reason.COOLDOWN
+    assert status(game, lost.need).reason is Reason.COOLDOWN
+    assert status(game, home.need).package is not None
+
+    decide(game, 1 + 9)
+    assert status(game, dead.need).reason is Reason.COOLDOWN
+    assert status(game, lost.need).reason is Reason.COOLDOWN
+
+    decide(game, 1 + 11)
+    assert status(game, dead.need).package is not None
+    assert status(game, lost.need).package is not None
+
+
+def test_caps_take_over_their_stations(game: Game) -> None:
+    """The next CAPs are there when the first leave, and until then count towards
+    no share: here the first two are all of it."""
+    game.settings.commander_limit_blue = 8
+    only(game, NeedKind.CAP)
+    first = decide(game).added
+    assert len(first) == 2
+    ends = []
+    for package in first:
+        [flight] = package.flights
+        flight.launched = True
+        plan = flight.flight_plan
+        assert isinstance(plan, PatrollingFlightPlan)
+        ends.append(plan.patrol_end_time)
+    assert aircraft_up(game, Player.BLUE, ()) == 4
+    start = clock(game, 0)
+
+    minutes = (min(ends) - start) / timedelta(minutes=1) - 1
+    second = decide(game, minutes).added
+
+    assert [p.need for p in second] == [p.need for p in first]
+    assert all(p.time_over_target >= end for p, end in zip(second, ends))
+    assert [p.takes_over for p in second] == [True, True]
+    others = [s for s in side(game).statuses if s.need.key.kind is NeedKind.CAP][2:]
+    assert {s.reason for s in others} == {Reason.SHARE}
+
+    minutes = (max(ends) - start) / timedelta(minutes=1) + 1
+    decide(game, minutes)
+    assert [p.takes_over for p in second] == [False, False]
+    assert aircraft_up(game, Player.BLUE, second[0].flights) == 6
+
+
+def test_need_gone_cancels_a_waiting_package(game: Game) -> None:
+    only(game, NeedKind.DEAD)
+    package = decide(game).added[0]
+    site = package.target
+    assert isinstance(site, TheaterGroundObject)
+    for unit in site.units:
+        unit.alive = False
+
+    assert decide(game, 5).cancelled == [package]
+    assert package.need not in side(game).cooldowns
+
+
+@pytest.mark.parametrize("bases", [False, True])
+def test_side_without_bases_or_squadrons(game: Game, bases: bool) -> None:
+    if bases:
+        game.blue.air_wing.squadrons.clear()
+    else:
+        for cp in game.theater.controlpoints:
+            cp._coalition = game.red
+    result = run_pass(
+        game, Player.BLUE, clock(game, 0), PlainAto(game, Player.BLUE), ()
+    )
+    assert result == PassResult([], [])
+    assert game.blue.ato.packages == []
+    assert bool(side(game).statuses) == bases
+
+
+def test_war_state_saved(game: Game, tmp_path: Path) -> None:
+    [first, second, *_] = only(game, NeedKind.CAP)
+    side(game).pins.append(second.need.key)
+    side(game).forbidden_targets.add(first.need.key.target)
+    side(game).cooldowns[NeedKey(NeedKind.AWACS, "")] = clock(game, 10)
+    [package, *_] = decide(game).added
+    before = side(game)
+
+    loaded = save_and_load(game, tmp_path / "war.retribution")
+
+    after = side(loaded)
+    assert after is not before
+    assert after.pins == before.pins
+    assert after.forbidden_targets == before.forbidden_targets
+    assert after.forbidden_kinds == before.forbidden_kinds
+    assert after.cooldowns == before.cooldowns
+    assert [s.reason for s in after.statuses] == [s.reason for s in before.statuses]
+    assert after.packages.keys() == before.packages.keys()
+    assert after.packages[second.need.key] is loaded.blue.ato.packages[0]
+    assert package.need == second.need.key
+    assert decide(loaded, 1).cancelled == []

@@ -8,7 +8,6 @@ from typing import Dict, Iterable, Optional, Set, TYPE_CHECKING
 
 from game.ato.airtaaskingorder import AirTaskingOrder
 from game.ato.closestairfields import ObjectiveDistanceCache
-from game.ato.flightplans.planningerror import PlanningError
 from game.ato.flighttype import FlightType
 from game.ato.package import Package
 from game.commander.missionproposals import EscortType, ProposedFlight, ProposedMission
@@ -183,8 +182,8 @@ class PackageFulfiller:
         """Allocates aircraft for a proposed mission and returns its package.
 
         Returns None if aircraft are missing. Raises PlanningError if a flight plan
-        could not be made. Either way `refusal` says why, and no aircraft stay
-        claimed.
+        could not be made; any other error is raised too. Either way `refusal` says
+        why, and no aircraft of the package's flights stay claimed.
         """
         self.refusal = None
         builder = PackageBuilder(
@@ -201,7 +200,7 @@ class PackageFulfiller:
             return self._plan_package(
                 mission, builder, purchase_multiplier, now, tracer, ignore_range
             )
-        except PlanningError:
+        except Exception:
             builder.release_planned_aircraft()
             self.refusal = Refusal.PLAN_FAILED
             raise
