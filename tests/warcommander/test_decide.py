@@ -19,6 +19,7 @@ from game.ato.flightplans.patrolling import PatrollingFlightPlan
 from game.ato.flightplans.planningerror import PlanningError
 from game.ato.flighttype import FlightType
 from game.ato.package import Package
+from game.ato.starttype import StartType
 from game.game import Game
 from game.settings import AutoAtoBehavior
 from game.sim import GameUpdateEvents
@@ -318,7 +319,8 @@ def escorted_strike(game: Game) -> Package:
 
 @pytest.mark.parametrize("by_hand", [False, True])
 def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
-    """The only two fighters escort a strike."""
+    """The only two fighters escort a strike. A package ranked below it, without
+    any, stays."""
     game.settings.commander_limit_blue = 200
     unblock_all(game)
     disband_all(game)
@@ -337,6 +339,15 @@ def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
     strike_key = strike.need
     assert strike_key is not None
     assert fighters.untasked_aircraft == 0
+    ships = next(
+        s.need for s in side(game).statuses if s.need.key.kind is NeedKind.ANTISHIP
+    )
+    other = Package(ships.target, game.db.flights)
+    other.need = ships.key
+    other.add_flight(
+        Flight(other, strikers, 2, FlightType.ANTISHIP, StartType.COLD, None)
+    )
+    game.blue.ato.add_package(other)
     if by_hand:
         strike.need = None
         side(game).forbidden_kinds.add(NeedKind.STRIKE)
@@ -347,13 +358,53 @@ def test_cap_pushes_out_a_waiting_strike(game: Game, by_hand: bool) -> None:
     caps = [s for s in side(game).statuses if s.need.key.kind is NeedKind.CAP]
     if by_hand:
         assert result == PassResult([], [])
-        assert game.blue.ato.packages == [strike]
+        assert game.blue.ato.packages == [strike, other]
         assert caps[0].reason is Reason.NO_AIRCRAFT
         assert status(game, strike_key).package is strike
     else:
         assert result.cancelled == [strike]
         assert result.added[0] is caps[0].package
         assert side(game).packages.get(strike_key) is not strike
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_no_push_out_that_helps_nobody(game: Game, full: bool) -> None:
+    """No squadron flies AWACS, so cancelling a waiting package gets none."""
+    waiting = fill_queue(game, 4 if full else 1)
+    for squadron in game.blue.air_wing.iter_squadrons():
+        squadron.auto_assignable_mission_types.discard(FlightType.AEWC)
+    side(game).forbidden_kinds = set(NeedKind) - {NeedKind.AWACS}
+
+    assert decide(game) == PassResult([], [])
+
+    assert game.blue.ato.packages == waiting
+    awacs = status(game, NeedKey(NeedKind.AWACS, ""))
+    assert awacs.reason is (Reason.QUEUE if full else Reason.NO_AIRCRAFT)
+    assert (awacs.need.key in side(game).cooldowns) != full
+
+
+def test_awacs_pushes_into_a_full_queue(game: Game) -> None:
+    """Its aircraft are free, so it takes the place of the lowest-ranked."""
+    waiting = fill_queue(game, 4)
+    side(game).forbidden_kinds = set(NeedKind) - {NeedKind.AWACS}
+
+    result = decide(game)
+
+    assert result.cancelled == waiting[-1:]
+    assert [package.need for package in result.added] == [NeedKey(NeedKind.AWACS, "")]
+
+
+def fill_queue(game: Game, count: int) -> list[Package]:
+    """The commander's only packages: so many that wait, in their order."""
+    game.settings.commander_limit_blue = 200
+    only(game, NeedKind.DEAD)
+    packages = decide(game).added
+    assert len(packages) == 4
+    for package in packages[count:]:
+        game.blue.ato.remove_package(package)
+        del side(game).packages[package.need]  # type: ignore[arg-type]
+    side(game).cooldowns.clear()
+    return packages[:count]
 
 
 @pytest.mark.parametrize("why_not", ["launched", "launching", "in a dialog"])

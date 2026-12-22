@@ -14,9 +14,11 @@ that fails is the need's reason. A package refused after it was planned gives
 its aircraft back.
 
 `CAP`, `AWACS`, `CAS` and pinned needs that find the queue full or no aircraft
-push out the commander's lowest-ranked waiting offence package and are tried
-once more. A package of a need ranked above the one that pushes, which only a
-pin can bring about, stays.
+push out the commander's lowest-ranked waiting offence package that helps, and
+are tried once more. It helps when, with its aircraft back, the need's flights
+can find squadrons to fly them (`_helps`); if none does, nothing is cancelled. A
+package of a need ranked above the one that pushes, which only a pin can bring
+about, stays.
 
 A package that is to take over a station counts towards neither the queue nor a
 share, so its need never finds the queue full, and is refused for the share only
@@ -39,11 +41,12 @@ from datetime import datetime, timedelta
 from typing import Optional, Protocol, TYPE_CHECKING
 
 from game.ato.flightplans.planningerror import PlanningError
-from game.commander.missionproposals import ProposedMission
+from game.commander.missionproposals import ProposedFlight, ProposedMission
 from game.commander.packagefulfiller import PackageFulfiller, Refusal
 from game.orderedset import OrderedSet
 from game.profiling import MultiEventTracer
 from game.settings import AutoAtoBehavior
+from game.squadrons import Squadron
 from game.theater import Airfield, ControlPoint, MissionTarget, OffMapSpawn, Player
 from game.warcommander.limit import (
     Share,
@@ -167,6 +170,7 @@ class _Pass:
         self.result = PassResult()
         #: In the fixed order.
         self.needs: list[Need] = []
+        self._proposals: dict[NeedKey, list[ProposedFlight]] = {}
 
     @property
     def packages(self) -> list[Package]:
@@ -226,7 +230,7 @@ class _Pass:
         may_push = pinned or need.key.kind in _PUSHING
         package, reason = self._attempt(need, pinned)
         if reason in (Reason.QUEUE, Reason.NO_AIRCRAFT) and may_push:
-            if self._push_out(need):
+            if self._push_out(need, reason):
                 package, reason = self._attempt(need, pinned)
         if reason in _REFUSALS.values():
             self.side.cooldowns[need.key] = self.now + COOLDOWN
@@ -296,7 +300,7 @@ class _Pass:
         self.coalition.procurement_requests = OrderedSet()
         try:
             package = fulfiller.plan_mission(
-                ProposedMission(need.target, propose(need)),
+                ProposedMission(need.target, self._proposal(need)),
                 purchase_multiplier=1,
                 now=self.now,
                 tracer=MultiEventTracer(),
@@ -358,9 +362,16 @@ class _Pass:
         )
         return True
 
-    def _push_out(self, need: Need) -> bool:
-        """Cancels the lowest-ranked waiting offence package ranked below the
-        need. Its own need is open again."""
+    def _proposal(self, need: Need) -> list[ProposedFlight]:
+        """The flights proposed for the need, the same for the whole pass: some
+        are of a random size."""
+        if need.key not in self._proposals:
+            self._proposals[need.key] = propose(need)
+        return self._proposals[need.key]
+
+    def _push_out(self, need: Need, reason: Reason) -> bool:
+        """Cancels the lowest-ranked waiting offence package that is ranked below
+        the need and helps it. Its own need is open again."""
         waiting = {package.need: package for package in self._waiting()}
         for other in reversed(self.needs):
             if other is need:
@@ -368,10 +379,46 @@ class _Pass:
             package = waiting.get(other.key)
             if package is None or share_of(other.key.kind) is not Share.OFFENCE:
                 continue
+            if not self._helps(package, need, reason):
+                continue
             if self._cancel(package, f"makes room for {_describe(need)}"):
                 other.cover = next((p for p in self.packages if covers(p, other)), None)
                 return True
         return False
+
+    def _helps(self, package: Package, need: Need, reason: Reason) -> bool:
+        """Whether the need, refused for `reason`, may be planned once the
+        package is cancelled.
+
+        With the package's aircraft back, each main flight must have a squadron
+        that can fly it, as the planner judges squadrons; one refused for want of
+        aircraft must get some for a main flight. An estimate: each flight is
+        looked at on its own.
+        """
+        held = Counter[Squadron]()
+        for flight in package.flights:
+            held[flight.squadron] += flight.count
+
+        frees_aircraft = False
+        for proposed in self._proposal(need):
+            if proposed.escort_type is not None:
+                continue  # left out when it is not needed
+            able = [
+                squadron
+                for squadron in self.coalition.air_wing.iter_squadrons()
+                if squadron.can_auto_assign_mission(
+                    need.target,
+                    proposed.task,
+                    # Of these it must have as many free, with their pilots.
+                    size=max(0, proposed.num_aircraft - held[squadron]),
+                    heli=False,
+                    this_turn=True,
+                )
+            ]
+            if not able:
+                return False
+            frees_aircraft |= any(held[squadron] for squadron in able)
+        return frees_aircraft or reason is Reason.QUEUE
 
     def _waiting(self) -> list[Package]:
         """The commander's packages of which no flight is launched or on its
