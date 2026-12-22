@@ -73,6 +73,13 @@ earlier campaign in the same mission, or this one before Retribution was
 restarted. When they cannot be had, the launch goes on without them (logged
 once until they can again). A group the companion holds is never a spare.
 
+The first launch of a package reserves a group id and a name for each of its
+flights (`reserve_package`), so a launched escort names the flight it protects
+whichever goes first; a later launch, also after a save was opened, uses them.
+A failed launch keeps its reservation, but for a group that is or may come in
+the mission all the same (an unconfirmed spawn): tried again, the flight gets
+another id and name, since the mission refuses an id in use.
+
 Each flight is launched at most once at a time; several flights may be on
 their way at once. The ids, names and parking claims handed out belong to one
 mission (the snapshot's boot and session) and start afresh with a new mission.
@@ -84,7 +91,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 from typing import Optional
 
@@ -104,10 +111,14 @@ from game.companionlink.commands import (
     despawn_and_spawn,
 )
 from game.companionlink.flightspawn import (
+    Generated,
     IdAllocator,
+    Reservation,
     TargetGone,
     generate_flight_table,
     prepare_spawn,
+    refresh_name,
+    reserve_package,
     unit_names,
 )
 from game.companionlink import flightstatus
@@ -387,6 +398,8 @@ class FlightLauncher(QObject):
         if mission != self._mission:
             self._forget_mission()
             self._mission = mission
+            for _, reservation in _reservations(game, mission):
+                self._ids.above(reservation.group_id)
         held = self._held_names()
         try:
             start_type, plan = self._plan_start(game, flight, snapshot, held)
@@ -397,13 +410,13 @@ class FlightLauncher(QObject):
                 start_type=start_type,
                 parking=plan.slots if plan is not None else None,
             )
+            self._reserve(game, flight, generated, snapshot, held)
             request = prepare_spawn(
                 generated,
+                flight=flight,
                 snapshot=snapshot,
                 ids=self._ids,
-                sent_names=self._sent_names,
                 model_time=model_time,
-                held_names=held,
             )
         except TargetGone as e:
             self._fail(flight, f"{flight} was not launched: {e}")
@@ -432,6 +445,7 @@ class FlightLauncher(QObject):
             now.isoformat(sep=" ", timespec="seconds"),
             model_time,
         )
+        self._sent_names.add(request.name)
         self._sent_as[flight] = request.name
         self._sent_into[flight] = mission
         self._sent_start[flight] = start_type
@@ -453,6 +467,41 @@ class FlightLauncher(QObject):
             daemon=True,
         )
         worker.start()
+
+    def _reserve(
+        self,
+        game: Game,
+        flight: Flight,
+        generated: Generated,
+        snapshot: LiveSnapshot,
+        held: frozenset[str],
+    ) -> None:
+        """Reserves an id and a name for the flight, and for the others of its
+        package that have none; the flight's name is free now."""
+        mission = (snapshot.boot, snapshot.session)
+        own = flight.reservation
+        if own is not None and (
+            own.group_id in snapshot.group_ids.values()
+            or (own.name in held and own.name in self._sent_names)
+        ):
+            # An earlier launch of the flight, not confirmed, has them.
+            flight.reservation = None
+        used = snapshot.names | held
+        reserved = {r.name for _, r in _reservations(game, mission)}
+        reserve_package(
+            flight.package,
+            generated,
+            mission=mission,
+            snapshot=snapshot,
+            ids=self._ids,
+            taken={*used, *self._sent_names, *reserved},
+        )
+        # The flight's own name is not taken by its reservation, nor by a
+        # launch sent under it that the companion refused.
+        others = {r.name for f, r in _reservations(game, mission) if f is not flight}
+        if flight.reservation is not None:
+            others |= self._sent_names - {flight.reservation.name}
+        refresh_name(flight, used | others)
 
     def _send(
         self,
@@ -725,6 +774,18 @@ class FlightLauncher(QObject):
         self._status = status
         if self.receiving != was:
             self.receiving_changed.emit(self.receiving)
+
+
+def _reservations(
+    game: Game, mission: tuple[str, int]
+) -> Iterator[tuple[Flight, Reservation]]:
+    """The flights of both ATOs with a reservation for the mission."""
+    for ato in (game.blue.ato, game.red.ato):
+        for package in ato.packages:
+            for flight in package.flights:
+                reservation = flight.reservation
+                if reservation is not None and reservation.mission == mission:
+                    yield flight, reservation
 
 
 def _transient(e: CommandError) -> bool:

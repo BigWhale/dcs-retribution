@@ -5,12 +5,20 @@ clock's time into a throwaway mission that holds only the flight's package,
 with the flight in the start type it is launched with (on given parking slots
 for a Cold or Warm start), and lifts the flight's pydcs group table out
 (`Group.dict()`), with the names of everything the throwaway mission gave an
-id. `prepare_spawn` then makes that table fit the running mission: new group
-and unit ids, the running mission's ids for what it names there (the ids of
-the two missions differ once a group is dead), a name the mission does not
-use, AI skills and mission times turned into the live mission's model times.
-The result is the `POST /v1/spawn` request for DCS Companion; `unit_names`
-gives its unit names, which a confirmed launch adds to the name map.
+id and which of it is the package's.
+
+The flights of a package name each other (an escort the flight it protects)
+but are launched one by one, so `reserve_package` gives each a group id and a
+name in the running mission when the first is launched. A `Reservation` is
+saved with its flight and holds for that mission alone. `refresh_name` changes
+a reserved name that was taken since.
+
+`prepare_spawn` then makes the table fit the running mission: the flight's
+reserved group id and name, new unit ids, the running mission's ids for what
+it names there (the ids of the two missions differ once a group is dead), AI
+skills and mission times turned into the live mission's model times. The
+result is the `POST /v1/spawn` request for DCS Companion; `unit_names` gives
+its unit names, which a confirmed launch adds to the name map.
 
 Only a dynamic campaign's launcher calls these.
 """
@@ -21,11 +29,11 @@ import logging
 import re
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Optional
 
 from dcs.task import TargetType
 from dcs.terrain import ParkingSlot
@@ -39,6 +47,7 @@ from game.companionlink.snapshot import LiveSnapshot
 if TYPE_CHECKING:
     from game import Game
     from game.ato.flight import Flight
+    from game.ato.package import Package
     from game.missiongenerator import MissionGenerator
 
 log = logging.getLogger("game.companionlink")
@@ -65,6 +74,25 @@ class TargetGone(RuntimeError):
 
 
 @dataclass(frozen=True)
+class Reservation:
+    """The group id and name a flight has in one mission, launched or not."""
+
+    #: The mission they are for: the snapshot's boot and session.
+    mission: tuple[str, int]
+    group_id: int
+    name: str
+
+
+@dataclass(frozen=True)
+class GeneratedGroup:
+    """A flight's group in the throwaway mission: its id and names there."""
+
+    group_id: int
+    name: str
+    unit_names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Generated:
     """A flight's group as the throwaway mission has it."""
 
@@ -79,6 +107,9 @@ class Generated:
     #: The name of every unit and static of the throwaway mission, by its id
     #: there.
     units: Mapping[int, str]
+    #: The groups of the package's flights, this one's too. A flight the
+    #: throwaway mission leaves out (its plan is over by then) is not here.
+    package: Mapping[Flight, GeneratedGroup]
 
 
 class IdAllocator:
@@ -96,15 +127,22 @@ class IdAllocator:
         self._group = 0
         self._unit = 0
 
-    def take(self, snapshot: LiveSnapshot, units: int) -> tuple[int, list[int]]:
-        """A group id and `units` unit ids, none of them handed out before."""
-        group = max(snapshot.max_group_id, self._group) + self.GAP + 1
+    def above(self, group_id: int) -> None:
+        """Every group id from now on is above `group_id`."""
+        self._group = max(self._group, group_id)
+
+    def reserve_group(self, snapshot: LiveSnapshot) -> int:
+        """A group id, not handed out before."""
+        self._group = max(snapshot.max_group_id, self._group) + self.GAP + 1
+        return self._group
+
+    def take_units(self, snapshot: LiveSnapshot, count: int) -> list[int]:
+        """`count` unit ids, none of them handed out before."""
         first = max(snapshot.max_unit_id, self._unit) + self.GAP + 1
-        unit_ids = list(range(first, first + units))
-        self._group = group
+        unit_ids = list(range(first, first + count))
         if unit_ids:
             self._unit = unit_ids[-1]
-        return group, unit_ids
+        return unit_ids
 
 
 def generate_flight_table(
@@ -162,7 +200,8 @@ def generate_flight_table(
         flight.start_type = start_type
         flight.parking_override = parking
         flight.set_state(WaitingForStart(flight, flight.squadron.settings, now))
-        flight.group_id = 0
+        for f in package.flights:
+            f.group_id = 0  # not an earlier mission's
 
         generator = MissionGenerator(game, now)
         with tempfile.TemporaryDirectory(prefix="retribution-launch-") as tmp:
@@ -173,7 +212,9 @@ def generate_flight_table(
             raise RuntimeError(f"{flight} was not generated")
         country, category = _country_and_category(generator, group)
         table = group.dict()
+        _name_escorted(table, package)
         groups, units = _names_by_id(generator)
+        members = _package_groups(generator, package)
     finally:
         (
             settings.perf_disable_untasked_blufor_aircraft,
@@ -189,7 +230,38 @@ def generate_flight_table(
 
     table.pop("lateActivation", None)
     table.pop("uncontrolled", None)
-    return Generated(table, country, category, groups, units)
+    return Generated(table, country, category, groups, units, members)
+
+
+def _name_escorted(table: dict[str, Any], package: Package) -> None:
+    """Gives the table's `Escort` tasks the id of the package's primary flight.
+
+    The generator writes 0 when the package lists the escort before the flight
+    it protects, which has no group yet then.
+    """
+    primary = package.primary_flight
+    if primary is None:
+        return
+
+    def name(container: Any, key: Any, value: Any) -> None:
+        if key == "params" and container.get("id") == _ESCORT:
+            value["groupId"] = primary.group_id
+
+    _walk(table, name)
+
+
+def _package_groups(
+    generator: MissionGenerator, package: Package
+) -> dict[Flight, GeneratedGroup]:
+    """The group of each of the package's flights that was generated."""
+    members: dict[Flight, GeneratedGroup] = {}
+    for f in package.flights:
+        group = generator.mission.find_group_by_id(f.group_id) if f.group_id else None
+        if group is not None:
+            members[f] = GeneratedGroup(
+                group.id, str(group.name), tuple(str(u.name) for u in group.units)
+            )
+    return members
 
 
 def _country_and_category(
@@ -226,56 +298,111 @@ def _names_by_id(
     return groups, units
 
 
+def reserve_package(
+    package: Package,
+    generated: Generated,
+    *,
+    mission: tuple[str, int],
+    snapshot: LiveSnapshot,
+    ids: IdAllocator,
+    taken: set[str],
+) -> None:
+    """Reserves a group id and a name for each flight of the package that is
+    not launched and has none for `mission`, the snapshot's.
+
+    The names are the generated ones with Retribution's `<n>` raised until
+    they are free of `taken`, which each joins: the names in the snapshot,
+    those sent or held by the companion, and those reserved for `mission` in
+    both ATOs (two packages on one target are generated with the same names).
+    A flight edited since (its type, its custom name) keeps its reserved id
+    under its new name, by which a pick-up knows its group.
+    """
+    for flight in package.flights:
+        group = generated.package.get(flight)
+        if flight.launched or group is None:
+            continue
+        reservation = _reservation(flight, mission)
+        if reservation is None:
+            group_id = ids.reserve_group(snapshot)
+        elif _numberless(reservation.name) != _numberless(group.name):
+            group_id = reservation.group_id
+        else:
+            continue
+        name = _free_name(group.name, taken)
+        taken.add(name)
+        flight.reservation = Reservation(mission, group_id, name)
+
+
+def refresh_name(flight: Flight, taken: Collection[str]) -> None:
+    """Gives the flight's reservation the next free name when its own is in
+    `taken` by now: the companion would refuse it at every try.
+
+    `taken` is as for `reserve_package`, without the flight's own reservation.
+    """
+    reservation = flight.reservation
+    if reservation is None:
+        return
+    name = _free_name(reservation.name, taken)
+    flight.reservation = replace(reservation, name=name)
+
+
+def _reservation(flight: Flight, mission: tuple[str, int]) -> Optional[Reservation]:
+    """The flight's reservation, if it is for `mission`."""
+    reservation = flight.reservation
+    if reservation is None or reservation.mission != mission:
+        return None
+    return reservation
+
+
 def prepare_spawn(
     generated: Generated,
     *,
+    flight: Flight,
     snapshot: LiveSnapshot,
     ids: IdAllocator,
-    sent_names: set[str],
     model_time: float,
-    held_names: Collection[str] = frozenset(),
 ) -> SpawnRequest:
-    """The spawn request for a generated group table, at once (no `at`).
+    """The spawn request for the flight's generated group table, at once (no
+    `at`). The flight has a reservation for the snapshot's mission.
 
     The table is copied, never changed. In the copy:
-    - the group and its units get new ids (`ids`), and references to them
-      follow;
-    - a reference to another group, unit or static of the throwaway mission
-      gets the id its name has in the snapshot. When the snapshot lacks the
-      name, a task on such a group and a datalink entry are left out, while a
-      ship or pad to land on stays as it is. An `Escort` task keeps the
-      throwaway mission's id;
-    - the group gets a name used neither by the snapshot, nor by `sent_names`,
-      nor by `held_names` (the names the companion's spawns hold, which it
-      refuses to spawn again even when the group is gone from the mission;
-      Retribution's `<n>` raised until the name and its unit names are free),
-      in every string that named it; the name is added to `sent_names`;
+    - the group gets its reserved id and its units new ones (`ids`), and
+      references to them follow;
+    - a reference to another flight of the package, or to its units, gets the
+      id its `live_group_name` has in the snapshot when it is launched, else,
+      for the group, its reserved id;
+    - a reference to any other group, unit or static of the throwaway mission
+      gets the id its name has in the snapshot;
+    - when neither gives an id, a task on such a group and a datalink entry
+      are left out, while a ship or pad to land on stays as it is;
+    - the group gets its reserved name, in every string that named it;
     - a Client or Player skill becomes an AI skill;
     - every waypoint ETA and every task condition's time move by `model_time`,
       from the generated mission's times to the live mission's.
     Raises `TargetGone` when the flight had `AttackGroup` tasks and none is
-    left; nothing is taken from `ids` or `sent_names` then.
+    left; nothing is taken from `ids` then.
     """
+    reservation = _reservation(flight, (snapshot.boot, snapshot.session))
+    if reservation is None:
+        raise RuntimeError(f"{flight} has no group id reserved")
     group = _plain(generated.table)
 
     units = _units(group)
     group_map = _live_ids(generated.groups, snapshot.group_ids)
     unit_map = _live_ids(generated.units, snapshot.unit_ids)
+    _map_package(generated, snapshot, group_map, unit_map)
     own_units = [u["unitId"] for u in units]
-    _drop_gone_tasks(group, {group["groupId"], *group_map})
+    _drop_gone_tasks(group, group_map)
     _drop_gone_members(group, {*own_units, *unit_map})
 
     # The flight's own ids go in the same maps, so that one pass translates
     # each id once: a live id may equal another of the throwaway mission's.
-    new_group, new_units = ids.take(snapshot, len(units))
-    group_map[group["groupId"]] = new_group
-    unit_map.update(zip(own_units, new_units))
-    group["groupId"] = new_group
+    unit_map.update(zip(own_units, ids.take_units(snapshot, len(units))))
+    group["groupId"] = reservation.group_id
 
     def reid(container: Any, key: Any, value: Any) -> None:
         if key == "params" and isinstance(value, dict) and "groupId" in value:
-            if container.get("id") != _ESCORT:
-                value["groupId"] = group_map.get(value["groupId"], value["groupId"])
+            value["groupId"] = group_map.get(value["groupId"], value["groupId"])
         elif key in _UNIT_KEYS:
             if value in unit_map:
                 container[key] = unit_map[value]
@@ -291,11 +418,7 @@ def prepare_spawn(
     _walk(group, reid)
 
     old_name = group["name"]
-    name = _free_name(
-        old_name,
-        [u["name"] for u in units],
-        snapshot.names | sent_names | frozenset(held_names),
-    )
+    name = reservation.name
     if name != old_name:
 
         def rename(container: Any, key: Any, value: Any) -> None:
@@ -322,7 +445,6 @@ def prepare_spawn(
 
     _walk(group, shift)
 
-    sent_names.add(name)
     return SpawnRequest(
         name=name,
         country=generated.country,
@@ -337,9 +459,35 @@ def _live_ids(names: Mapping[int, str], live: Mapping[str, int]) -> dict[int, in
     return {i: live[name] for i, name in names.items() if name in live}
 
 
+def _map_package(
+    generated: Generated,
+    snapshot: LiveSnapshot,
+    group_map: dict[int, int],
+    unit_map: dict[int, int],
+) -> None:
+    """Puts the ids of the package's flights in the maps, which go by the
+    throwaway mission's names: in the running mission a flight has a name of
+    its own, and the generated one may be another flight's."""
+    unit_ids = {name: i for i, name in generated.units.items()}
+    for flight, group in generated.package.items():
+        group_map.pop(group.group_id, None)
+        reservation = _reservation(flight, (snapshot.boot, snapshot.session))
+        live_name = flight.live_group_name if flight.launched else None
+        if live_name is not None and live_name in snapshot.group_ids:
+            group_map[group.group_id] = snapshot.group_ids[live_name]
+        elif reservation is not None:
+            group_map[group.group_id] = reservation.group_id
+        for name in group.unit_names:
+            unit_map.pop(unit_ids[name], None)
+            if live_name is not None:
+                live_unit = snapshot.unit_ids.get(name.replace(group.name, live_name))
+                if live_unit is not None:
+                    unit_map[unit_ids[name]] = live_unit
+
+
 def _drop_gone_tasks(group: dict[str, Any], there: Collection[int]) -> None:
-    """Leaves out the waypoint tasks on a group whose id is not in `there`,
-    escorts apart; raises `TargetGone` when that takes the last attack."""
+    """Leaves out the waypoint tasks on a group whose id is not in `there`;
+    raises `TargetGone` when that takes the last attack."""
     attacks = attacks_left = 0
     for point in _values(group.get("route", {}).get("points")):
         combo = point.get("task", {}).get("params", {})
@@ -348,7 +496,7 @@ def _drop_gone_tasks(group: dict[str, Any], there: Collection[int]) -> None:
         for t in tasks:
             inner = t["params"]["task"] if t["id"] == "ControlledTask" else t
             target = inner["params"].get("groupId")
-            keep = target is None or target in there or inner["id"] == _ESCORT
+            keep = target is None or target in there
             if keep:
                 kept.append(t)
             if inner["id"] == "AttackGroup":
@@ -387,8 +535,14 @@ def unit_names(request: SpawnRequest) -> list[str]:
     return [u["name"] for u in _units(request.group)]
 
 
-def _free_name(name: str, unit_names: list[str], taken: frozenset[str]) -> str:
-    """`name`, or its next number whose group and unit names are all free."""
+def _numberless(name: str) -> str:
+    """Retribution's group name without its `<n>`; another name as it is."""
+    return _NAME.sub(r"\g<head>\g<tail>", name)
+
+
+def _free_name(name: str, taken: Collection[str]) -> str:
+    """`name`, or its next number that begins no name in `taken` (its units'
+    names begin with the group's)."""
     m = _NAME.match(name)
     first = int(m.group("n")) if m else 1
     for n in range(first, first + 10000):
@@ -396,8 +550,7 @@ def _free_name(name: str, unit_names: list[str], taken: frozenset[str]) -> str:
             candidate = f"{m.group('head')}{n}{m.group('tail')}"
         else:
             candidate = name if n == 1 else f"{name} #{n}"
-        names = [candidate] + [u.replace(name, candidate) for u in unit_names]
-        if not any(x in taken for x in names):
+        if not any(x.startswith(candidate) for x in taken):
             return candidate
     raise RuntimeError(f"no free name for {name}")
 

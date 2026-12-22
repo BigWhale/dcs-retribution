@@ -34,6 +34,7 @@ from ..sidc import (
 if TYPE_CHECKING:
     from dcs.terrain import ParkingSlot
 
+    from game.companionlink.flightspawn import Reservation
     from game.companionlink.flightstatus import FlightStatus
     from game.sim.gameupdateevents import GameUpdateEvents
     from game.sim.simulationresults import SimulationResults
@@ -89,6 +90,9 @@ class Flight(
         self.launched = False
         # The group name it was spawned as in the live mission, once launched.
         self.live_group_name: Optional[str] = None
+        # The group id and name it has or will be launched with in one live
+        # mission, taken when the first flight of its package is launched.
+        self.reservation: Optional[Reservation] = None
         # What its aircraft are doing in the live mission, once launched: from
         # its start type at the spawn, then from each followed snapshot.
         self.live_status: Optional[FlightStatus] = None

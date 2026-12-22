@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from dcs import Mission, task
@@ -22,11 +23,14 @@ from dcs.planes import F_16C_50
 from dcs.terrain import PersianGulf
 from dcs.unit import Skill
 
+from game.ato.flight import Flight
 from game.companionlink.flightspawn import (
     Generated,
+    GeneratedGroup,
     IdAllocator,
     TargetGone,
     prepare_spawn,
+    reserve_package,
     unit_names,
 )
 from game.companionlink.snapshot import LiveSnapshot
@@ -57,12 +61,16 @@ def make_table(targets: tuple[int, ...] = (311,)) -> Generated:
     strike = group.add_waypoint(Point(40000, 0, mission.terrain), 6000)
     for target in targets:
         strike.tasks.append(task.AttackGroup(target))
+    flight = Mock(spec=Flight, launched=False, reservation=None)
+    flight.package = SimpleNamespace(flights=[flight])
+    names = tuple(str(u.name) for u in group.units)
     return Generated(
         table=group.dict(),
         country=2,
         category="plane",
         groups={group.id: NAME, 311: FISH, 312: SAILFISH},
         units={u.id: str(u.name) for u in group.units},
+        package={flight: GeneratedGroup(group.id, NAME, names)},
     )
 
 
@@ -94,14 +102,22 @@ def spawn(
     model_time: float = 1000.0,
     held: frozenset[str] = frozenset(),
 ) -> Any:
-    return prepare_spawn(
+    """The request for the flight, its group id and name reserved first; the
+    name joins `sent`."""
+    [flight] = generated.package
+    reserve_package(
+        flight.package,
         generated,
+        mission=(snap.boot, snap.session),
         snapshot=snap,
         ids=ids,
-        sent_names=sent,
-        held_names=held,
-        model_time=model_time,
+        taken={*snap.names, *sent, *held},
     )
+    request = prepare_spawn(
+        generated, flight=flight, snapshot=snap, ids=ids, model_time=model_time
+    )
+    sent.add(request.name)
+    return request
 
 
 def units(group: dict[str, Any]) -> list[dict[str, Any]]:
@@ -198,7 +214,6 @@ def test_name_taken_picks_next_number() -> None:
         "Uzi 1|2|2|F-16C_50| Pilot #1",
         "Uzi 1|2|2|F-16C_50| Pilot #2",
     ]
-    assert request.name in sent
     assert spawn(make_table(), snap, ids, sent).name == "Uzi 1|2|3|F-16C_50|"
 
 
