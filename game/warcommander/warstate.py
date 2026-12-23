@@ -1,8 +1,8 @@
 """What a dynamic campaign's commanders keep from one pass to the next.
 
 It is saved with the game (`Game.war`): the user's pins and forbids, the needs
-that wait, the packages the commander planned, and what became of each need in
-the newest pass.
+that wait, the packages the commander planned, what became of each need in the
+newest pass, and the state of the general (`general.py`).
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import Optional, TYPE_CHECKING
 
 from game.ato.flighttype import FlightType
 from game.theater.player import Player
+from game.warcommander.general import GeneralState
 
 if TYPE_CHECKING:
     from game.ato.flight import Flight
@@ -79,6 +80,8 @@ class SideWar:
     packages: dict[NeedKey, Package] = field(default_factory=dict)
     #: The needs of the newest pass, in the order they were decided in.
     statuses: list[NeedStatus] = field(default_factory=list)
+    #: What the side's general knows and does.
+    general: GeneralState = field(default_factory=GeneralState)
 
     def forbids(self, need: NeedKey) -> bool:
         """Whether the user forbids the need's target or its kind."""

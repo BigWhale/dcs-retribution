@@ -8,7 +8,7 @@ ask whether the side's commander is switched on; its caller does.
 First the needs whose package has left the ATO start to wait (`COOLDOWN`), and
 the commander's waiting packages whose need is gone are cancelled. Then each
 need that no package covers goes through the rules, in the fixed order
-(`_in_order`): forbidden, waiting, blocked, queue full; then its package is
+(`in_order`): forbidden, waiting, blocked, queue full; then its package is
 planned; then its size is held against the limit and the share. The first rule
 that fails is the need's reason. A package refused after it was planned gives
 its aircraft back.
@@ -117,7 +117,7 @@ _PUSHING = _STATIONS | {NeedKind.CAS}
 
 #: The kinds' place in the fixed order. `DEAD` on a site that blocks nothing
 #: comes last, `ANTISHIP` on ships that block something with the `DEAD`s that do
-#: (`_in_order`).
+#: (`in_order`).
 _RANKS = {
     NeedKind.AWACS: 1,
     NeedKind.CAP: 2,
@@ -245,7 +245,7 @@ class _Pass:
     def run(self) -> None:
         self._start_cooldowns()
         found = find_needs(self.game, self.player, self.now, reattack=self.staff)
-        self.needs = _in_order(self.game, self.player, found, self.side.pins)
+        self.needs = in_order(self.game, self.player, found, self.side.pins)
         self._end_handovers()
         keys = {need.key for need in self.needs}
         for package in self._waiting():
@@ -592,7 +592,7 @@ def _pilots(flight: Flight) -> list[Pilot]:
     return [pilot for pilot in flight.roster.iter_pilots() if pilot is not None]
 
 
-def _in_order(
+def in_order(
     game: Game, player: Player, needs: list[Need], pins: list[NeedKey]
 ) -> list[Need]:
     """The needs in the fixed order: the pinned ones, the oldest pin first, then

@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import dataclasses
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -215,6 +216,11 @@ class PackagePlanner:
         return f"Commander: {side_name(self.player)}: no plan for {describe(need)}"
 
 
+def has_sizes(kind: NeedKind) -> bool:
+    """Whether a general's size counts for the kind; the others are `NORMAL`."""
+    return kind not in (NeedKind.AWACS, NeedKind.CAP)
+
+
 def resized(proposals: Proposals, size: Size) -> Proposals:
     """The packages in another size than proposed, `NORMAL`.
 
@@ -276,6 +282,21 @@ def restore(books: list[SquadronBook]) -> None:
         recruits = book.squadron.current_roster[book.roster_size :]
         book.squadron.untasked_aircraft = book.aircraft
         book.squadron.available_pilots = book.pilots + recruits
+
+
+@contextmanager
+def trial_run(coalition: Coalition) -> Iterator[None]:
+    """For packages that are only tried, each taken apart again: afterwards the
+    squadrons are as before, the pilots in their order and nobody recruited."""
+    books = squadron_books(coalition)
+    pools = [book.squadron.pilot_pool for book in books]
+    try:
+        yield
+    finally:
+        for book, pool in zip(books, pools):
+            del book.squadron.current_roster[book.roster_size :]
+            book.squadron.pilot_pool = pool
+        restore(books)
 
 
 def side_name(player: Player) -> str:

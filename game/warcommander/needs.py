@@ -179,10 +179,7 @@ def find_needs(
         if key.kind in _NEVER_BLOCKED:
             continue
         blocked_by[key] = tuple(
-            site_key
-            for site_key, site in sites
-            if weighted_distance_to_threat(site, place, player, game.settings)
-            < meters(0)
+            site_key for site_key, site in sites if reaches(game, player, site, place)
         )
         for site_key in blocked_by[key]:
             opens[site_key].append(key)
@@ -212,6 +209,16 @@ def find_needs(
         elif covering:
             need.cover = covering[0]
     return needs
+
+
+def reaches(
+    game: Game,
+    player: Player,
+    site: IadsGroundObject | NavalGroundObject,
+    place: Point,
+) -> bool:
+    """Whether the site, the enemy's, blocks the place for the player."""
+    return weighted_distance_to_threat(site, place, player, game.settings) < meters(0)
 
 
 def propose(need: Need) -> list[ProposedFlight]:

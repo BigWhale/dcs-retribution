@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from game import Game
     from game.ato.flight import Flight
     from game.ato.package import Package
+    from game.warcommander.needs import Need
 
 log = logging.getLogger("game.warcommander")
 
@@ -187,6 +188,17 @@ def aircraft_committed(game: Game, player: Player) -> int:
         for package in game.coalition_for(player).ato.packages
         if not package.takes_over
     )
+
+
+def room_for(game: Game, player: Player, need: Need) -> int:
+    """How many aircraft a package for the need may have under a general, whose
+    waiting packages count too. One that is to take over a station counts only once
+    the one before it has left."""
+    limit = limit_of(game, player)
+    committed = aircraft_committed(game, player)
+    if need.on_station_until is None:
+        return limit - committed
+    return limit if committed <= limit else 0
 
 
 def has_begun(package: Package, launching: Collection[Flight]) -> bool:
