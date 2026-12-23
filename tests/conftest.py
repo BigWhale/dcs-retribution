@@ -5,8 +5,8 @@ The link fake (`FakeCompanion`) serves `GET /v1/hello`, `GET /v1/stream` and
 `GET /v1/events` from a real HTTP server on 127.0.0.1, one script per stream
 connection, with the field names of the companion's minute snapshots and of
 its event log. The command fake (`FakeCommands`) answers `POST /v1/spawn`,
-`GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn`, `POST /v1/damage`
-and `POST /v1/mission/load` as the companion does
+`GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn`, `POST /v1/damage`,
+`POST /v1/mission/load` and `POST /v1/ask` as the companion does
 (`docs/reference/campaign.md`, Command port).
 
 A game is generated from a campaign shipped with Retribution, created as the
@@ -364,7 +364,7 @@ def listed(spawn: SpawnInfo, boot: str, session: int) -> dict[str, Any]:
 
 class FakeCommands:
     """The companion's command port: spawn requests and their records,
-    damage and mission loads."""
+    damage, mission loads and prompts for the model."""
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
@@ -401,6 +401,13 @@ class FakeCommands:
         #: answered 200, or None for 200 always.
         self.damage_refuse: Optional[tuple[int, str]] = None
         self.damage_ok = 0
+        #: The bodies of POST /v1/ask, in order.
+        self.asks: list[dict[str, Any]] = []
+        #: What the model answers to such a body, or the status and error the
+        #: companion does. It runs on the request's thread, so it may wait.
+        self.model: Callable[[dict[str, Any]], Union[tuple[int, str], Any]] = (
+            lambda _body: {"assessment": "", "plan": "", "orders": []}
+        )
         self.server: Optional[ThreadingHTTPServer] = None
         self.thread: Optional[threading.Thread] = None
 
@@ -431,6 +438,9 @@ class FakeCommands:
                     return
                 if self.path == "/v1/damage":
                     self.damage(json.loads(raw))
+                    return
+                if self.path == "/v1/ask":
+                    self.ask(json.loads(raw))
                     return
                 if self.path != "/v1/spawn":
                     self.answer(404, {"error": "not found"})
@@ -502,6 +512,20 @@ class FakeCommands:
                     self.answer(refuse[0], {"error": refuse[1]})
                     return
                 self.answer(202, {"file": body.get("file"), "boot": "b1", "session": 1})
+
+            def ask(self, body: dict[str, Any]) -> None:
+                with fake.lock:
+                    fake.asks.append(body)
+                answer = fake.model(body)
+                try:
+                    if isinstance(answer, tuple):
+                        self.answer(answer[0], {"error": answer[1]})
+                    else:
+                        self.answer(
+                            200, {"answer": answer, "model": "m-1", "seconds": 2.2}
+                        )
+                except OSError:
+                    pass  # the client waits no longer
 
             def damage(self, body: dict[str, Any]) -> None:
                 with fake.lock:

@@ -65,6 +65,9 @@ loggers:
     # A commander's pass that fails or takes over a second, packages
     # cancelled because they cannot launch, and stuck flights removed.
     level: INFO
+  qt_ui.general:
+    # One line per call of a side's general, and when the fixed order stands in.
+    level: INFO
   qt_ui.flightremover:
     # One or two lines per flight removed from the running mission.
     level: INFO

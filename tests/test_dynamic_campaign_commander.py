@@ -272,8 +272,15 @@ def test_switched_off(war: Callable[[], War], game: Game) -> None:
     assert game.blue.ato.packages
 
 
-def test_side_with_a_general(war: Callable[[], War], game: Game) -> None:
-    """Its staff has the regular passes, but none because the war changed."""
+def test_side_with_a_general(
+    war: Callable[[], War],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its staff has the regular passes, but none because the war changed. (The
+    model gives no orders.)"""
+    use_commands(monkeypatch, commands)
     game.settings.commander_mode_blue = CommanderMode.GENERAL
     w = war()
     assert w.at(0) == [RED]

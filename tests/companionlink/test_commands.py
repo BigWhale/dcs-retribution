@@ -1,8 +1,8 @@
 """The client of DCS Companion's command port, against a fake companion.
 
 The fake (`FakeCommands`, in conftest) answers `POST /v1/spawn`,
-`GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn`, `POST /v1/damage`
-and `POST /v1/mission/load` from a real HTTP server on 127.0.0.1 as the
+`GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn`, `POST /v1/damage`,
+`POST /v1/mission/load` and `POST /v1/ask` from a real HTTP server on 127.0.0.1 as the
 companion does (`docs/reference/campaign.md`, Command port): `202 {"id":"s-1"}`,
 the mission's spawns under `spawns`, the spawn record under `spawn`, a
 despawn's `group` and `units`, a damage's `applied`, `skipped` and `entries`,
@@ -332,3 +332,32 @@ def test_reachable(fake: FakeCommands) -> None:
         port = s.getsockname()[1]
     closed = CompanionCommands(f"http://127.0.0.1:{port}", TOKEN, timeout=1.0)
     assert closed.reachable() is LinkStatus.WAITING
+
+
+def test_ask_round_trip(fake: FakeCommands) -> None:
+    fake.model = lambda body: {"plan": body["user"]}
+    commands = CompanionCommands(fake.address, TOKEN)
+    schema = {"type": "object"}
+    assert commands.ask("a general", "TIME 14:20", schema) == {"plan": "TIME 14:20"}
+    assert fake.asks == [
+        {"system": "a general", "user": "TIME 14:20", "schema": schema}
+    ]
+
+
+@pytest.mark.parametrize(
+    "answer, status, text",
+    [
+        ((503, "no model is set up"), 503, "no model is set up"),
+        ((404, "not found"), 404, "no /v1/ask"),
+        (None, 200, "no object"),
+        (["N1"], 200, "no object"),
+    ],
+)
+def test_ask_without_an_answer(
+    fake: FakeCommands, answer: Any, status: int, text: str
+) -> None:
+    fake.model = lambda _body: answer
+    with pytest.raises(CommandError) as failed:
+        CompanionCommands(fake.address, TOKEN).ask("", "report", {})
+    assert failed.value.status == status
+    assert text in failed.value.message

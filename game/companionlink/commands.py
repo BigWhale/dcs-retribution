@@ -11,8 +11,10 @@ now (`200` with its `units`, `404` when there is no such group).
 down to the life they had (`200` with what the hook did; `409` when the
 mission is not the one named).
 `POST /v1/mission/load` asks the server to load a mission from its `Missions/`
-(`202` with the mission it replaces; the load itself is not awaited). Errors come as `{"error": "..."}` with
-a fitting status; a wrong token is `401`.
+(`202` with the mission it replaces; the load itself is not awaited).
+`POST /v1/ask` puts a prompt to the general's model (`200` with its answer; `503`
+without a model, `502` when it failed, `504` when it took too long). Errors come as
+`{"error": "..."}` with a fitting status; a wrong token is `401`.
 
 Every call blocks (the launcher runs them on a worker thread) and fails with
 `CommandError`, whose message never holds the token.
@@ -324,6 +326,32 @@ class CompanionCommands:
             )
         log.info("companion mission load asked: %s", file)
         return boot, session
+
+    def ask(self, system: str, user: str, schema: dict[str, Any]) -> dict[str, Any]:
+        """The model's answer to the prompt, a JSON object of the form of `schema`
+        if the model keeps to it (`POST /v1/ask`). The companion takes up to 25 s, so
+        ask with a longer timeout than the default.
+
+        Any other answer than `200`, no answer, or a `200` whose answer is no object
+        raises CommandError. The caller logs it.
+        """
+        resp = self._send(
+            "POST",
+            "/v1/ask",
+            content=json.dumps(
+                {"system": system, "user": user, "schema": schema},
+                separators=(",", ":"),
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        if resp.status_code == 404:
+            raise CommandError(404, "it is too old for a general (no /v1/ask)")
+        if resp.status_code != 200:
+            raise self._refusal(resp, quiet=True)
+        answer = self._json(resp).get("answer")
+        if not isinstance(answer, dict):
+            raise CommandError(resp.status_code, "the model's answer is no object")
+        return answer
 
     def reachable(self) -> LinkStatus:
         """Whether the command port answers (`GET /v1/spawns`): LINKED on 200,

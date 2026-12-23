@@ -10,17 +10,21 @@ at once, at most every `EXTRA_INTERVAL`, after the war changed
 cancelled; what a pass cancels itself asks for none. These extra passes do not
 move the regular ones.
 
-A side whose commander is a general (`CommanderMode.GENERAL`) has only staff passes,
-at its regular times and when the user asks for one, none because the war changed.
+A side whose commander is a general (`CommanderMode.GENERAL`) is asked and carries out
+its orders in `General` (`qt_ui.general`), at each check before the passes. While it is
+in command the side has only staff passes, at the regular times, none because the war
+changed. While its fixed order stands in (`General.in_command` is False) it has all of
+the fixed order's passes, the first one at once. What the launches and removals below
+come to, the general is told (`General.note`).
 
 A pass runs only while the campaign's own mission is followed, the link receives,
 the mission's time is known, planning is open (`planning_locked`) and no entry of
 the event log waits to be applied. A side whose commander is switched off has
-none; switched on again, it is due at once. A check runs one pass at most, so the
-window stands still for one at a time. A pass runs on the GUI thread and changes
-the ATO through its Qt models, so the lists and the map follow; one that takes
-over `SLOW_MS` is logged as a warning, one that fails is logged, and the next
-comes at its time.
+none; switched on again, it is due at once. A check runs one pass at most, or has one
+general's report or orders, so the window stands still for one at a time. A pass runs
+on the GUI thread and changes the ATO through its Qt models, so the lists and the map
+follow; one that takes over `SLOW_MS` is logged as a warning, one that fails is logged,
+and the next comes at its time.
 
 Under the same conditions each check also sees to the launches of the packages
 the commanders planned, those planned by hand left alone:
@@ -95,10 +99,12 @@ from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.warcommander.decide import COOLDOWN, run_pass
 from game.warcommander.limit import STANDBY, expired, has_begun, mode_of, release
-from game.warcommander.needs import NeedKind
+from game.warcommander.menu import package_label
+from game.warcommander.needs import NeedKey, NeedKind
 from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
+from qt_ui.general import General
 from qt_ui.livelosses import LiveLosses, shown_in_dialog
 from qt_ui.models import AtoModel, GameModel, PackageModel
 
@@ -129,10 +135,16 @@ class _Times:
     last_extra: Optional[datetime] = None
     #: The war changed since its last pass.
     wanted: bool = False
+    #: Its general was in command at the last check.
+    in_command: bool = True
+    #: Its general has failed, and the fixed order had no pass since.
+    stands_in: bool = False
 
     def due(self, now: datetime, extra: bool) -> Optional[str]:
         """Why the side has its pass at `now`; None while it has none. Without
         `extra` only the regular ones."""
+        if self.stands_in:
+            return "the general failed"
         if now >= self.regular:
             return "regular"
         if (
@@ -150,6 +162,12 @@ class _Times:
         while self.regular <= now:
             self.regular += PASS_INTERVAL
         self.wanted = False
+        self.stands_in = False
+
+    def follow(self, in_command: bool) -> None:
+        """Whether the side's general is in command now."""
+        self.stands_in = not in_command and (self.in_command or self.stands_in)
+        self.in_command = in_command
 
 
 @dataclass
@@ -159,6 +177,8 @@ class _Removal:
     why: str
     #: When to try again.
     retry_at: datetime
+    #: The general was told that it was refused.
+    told: bool = False
 
 
 class WarCommander(QObject):
@@ -175,6 +195,7 @@ class WarCommander(QObject):
         super().__init__(parent)
         self._launcher = launcher
         self._remover = remover
+        self.general = General(lambda player: _ModelAto(self._ato_model(player)), self)
         self._game_model: Optional[GameModel] = None
         self._game: Optional[Game] = None
         # The mission (boot, session) the times below are for; None before the
@@ -195,6 +216,7 @@ class WarCommander(QObject):
         # Those found.
         self._removals: dict[Flight, _Removal] = {}
         remover.removed.connect(self._on_removed)
+        remover.refused.connect(self._on_refused)
         losses.war_changed.connect(self._want_passes)
         self._timer = QTimer(self)
         self._timer.setInterval(CHECK_INTERVAL_MS)
@@ -205,6 +227,7 @@ class WarCommander(QObject):
         """Follows the game on screen: checks every second for a dynamic game.
         Another game starts the times afresh."""
         self._game_model = game_model
+        self.general.set_game(game_model)
         game = game_model.game
         if game is self._game:
             return
@@ -227,9 +250,9 @@ class WarCommander(QObject):
     @Slot()
     def check(self) -> None:
         """Ends turnarounds, removes stuck and astray flights and sees to the launches
-        of both sides' packages, then runs the pass of the first side that is due,
-        red's before blue's. What goes wrong in one step is logged, and the next
-        goes on."""
+        of both sides' packages, then sees to the generals, then runs the pass of the
+        first side that is due, red's before blue's. What goes wrong in one step is
+        logged, and the next goes on."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -250,22 +273,45 @@ class WarCommander(QObject):
             self._see_to_launches(game, player, now)
         # What that cancelled asks for no pass.
         self._flights = _flights(game)
+        if self._see_to_generals(game, now):
+            return
         for player, times in self._times.items():
             mode = mode_of(game, player)
-            why = times.due(now, extra=mode is CommanderMode.FIXED)
+            why = times.due(now, extra=not self.general.in_command(player))
             if why is not None and mode is not CommanderMode.OFF:
                 self._pass(game, player, now, why)
                 return
 
+    def _see_to_generals(self, game: Game, now: datetime) -> bool:
+        """The generals look, are asked and have their orders carried out. Whether
+        one of them took time; the other's turn is at the next check then."""
+        took_time = False
+        for player, times in self._times.items():
+            with _logged(f"the check of {player.name.lower()}'s general"):
+                took_time = self.general.check(
+                    player, now, self._launcher.busy_flights()
+                )
+            if mode_of(game, player) is CommanderMode.GENERAL:
+                times.follow(self.general.in_command(player))
+            if took_time:
+                # What its orders cancelled asks for no pass.
+                self._flights = _flights(game)
+                return True
+        return False
+
     def decide_now(self, player: Player) -> None:
-        """Runs a pass of the side now, whenever it is due; none while no pass
-        may run or its commander is switched off."""
+        """Runs a pass of the side now, whenever it is due, or has its general asked
+        at the next check; nothing while no pass may run or its commander is switched
+        off."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
         now = self._time_to_plan(game)
         if now is None or not switched_on(game, player):
             log.info(f"Commander: no pass for {player.name.lower()} now")
+            return
+        if mode_of(game, player) is CommanderMode.GENERAL:
+            self.general.ask_now(player)
             return
         self._pass(game, player, now, "asked for by the user")
 
@@ -373,7 +419,8 @@ class WarCommander(QObject):
                         # Off the ground or on its route after all, if it was found.
                         self._removals.pop(flight, None)
                     elif before is None or now >= before.retry_at:
-                        self._removals[flight] = _Removal(why, now + RETRY_AFTER)
+                        told = before is not None and before.told
+                        self._removals[flight] = _Removal(why, now + RETRY_AFTER, told)
                         self._remover.remove(flight, by_user=False)
 
     @Slot(object)
@@ -385,6 +432,32 @@ class WarCommander(QObject):
         log.info(
             f"Commander: {flight.blue.name.lower()}: removed {need.kind.name} "
             f"{flight.package.target.name}: {flight}: {removal.why}"
+        )
+        self._tell(flight, need, f"removed from the mission: {removal.why}")
+
+    @Slot(object, str)
+    def _on_refused(self, flight: Flight, _why: str) -> None:
+        """Tells the general once; the removal is tried again."""
+        need = flight.package.need
+        removal = self._removals.get(flight)
+        if removal is None or need is None or self._remover.by_user(flight):
+            return
+        if not removal.told:
+            removal.told = True
+            self._tell(
+                flight, need, f"{removal.why}, and cannot be removed from the mission"
+            )
+
+    def _tell(self, flight: Flight, need: NeedKey, what: str) -> None:
+        """The flight's general is told what came of it."""
+        now = LiveStateContext.clock().now()
+        if self._game is None or now is None:
+            return
+        label = package_label(self._game, flight.blue, flight.package)
+        self.general.note(
+            flight.blue,
+            now,
+            f"{label} {need.kind.name} {flight.package.target.name}: {flight} {what}",
         )
 
     def _see_to_launches(self, game: Game, player: Player, now: datetime) -> None:
@@ -517,17 +590,20 @@ class WarCommander(QObject):
             return
         side = game.war.side(player)
         what = f"{need.kind.name} {package.target.name}"
+        part = ""
         if len(flights) == len(package.flights):
             port.cancel(package)
             if side.packages.get(need) is package:
                 del side.packages[need]
         else:
-            what = f"{len(flights)} of the {len(package.flights)} flights of {what}"
+            part = f"{len(flights)} of the {len(package.flights)} flights of "
             package_model: PackageModel = ato_model.package_models.acquire(package)
             for flight in flights:
                 package_model.cancel_or_abort_flight(flight)
         side.cooldowns[need] = now + COOLDOWN
-        log.info(f"Commander: {player.name.lower()}: cancelled {what}: {why}")
+        log.info(f"Commander: {player.name.lower()}: cancelled {part}{what}: {why}")
+        label = package_label(game, player, package)
+        self.general.note(player, now, f"cancelled {part}{label} {what}: {why}")
 
     def _ato_model(self, player: Player) -> AtoModel:
         assert self._game_model is not None
@@ -547,7 +623,7 @@ class WarCommander(QObject):
                 _ModelAto(ato_model),
                 self._launcher.busy_flights(),
                 why,
-                staff=mode_of(game, player) is CommanderMode.GENERAL,
+                staff=self.general.in_command(player),
             )
             _show_moved(ato_model, tots)
         except Exception:
