@@ -139,11 +139,11 @@ def test_custom_payload_targeting_pods_do_not_fall_back_to_unknown() -> None:
 UNCORRECTED = {
     # pydcs lacks these: DCS has the ids on these pylons.
     ("Mi-8MT", "Retribution Air Assault"): {3, 4},
+    # pydcs has the Mistrals but no weapon on these pylons: DCS loads them.
     ("SA342Mistral", "CAP"): {1, 2, 3, 4},
     ("SA342Mistral", "CAS"): {1, 2, 3, 4},
     ("SA342Mistral", "SEAD"): {1, 2, 3, 4},
     ("SA342Mistral", "STRIKE"): {1, 2, 3, 4},
-    # A single Mistral where DCS has another Mistral id, which pydcs lacks.
     ("SA342Mistral", "ANTISHIP"): {1, 2, 3, 4},
     # The aircraft never carried the HARM in pydcs.
     ("F-16A", "SEAD"): {3, 8},

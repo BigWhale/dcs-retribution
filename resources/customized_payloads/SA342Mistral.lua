@@ -5,19 +5,19 @@ local unitPayloads = {
 			["name"] = "CAS",
 			["pylons"] = {
 				[1] = {
-					["CLSID"] = "{MBDA_MistralD}",
+					["CLSID"] = "{SA342_Mistral_R1}",
 					["num"] = 1,
 				},
 				[2] = {
-					["CLSID"] = "{MBDA_MistralG}",
+					["CLSID"] = "{SA342_Mistral_L1}",
 					["num"] = 2,
 				},
 				[3] = {
-					["CLSID"] = "{MBDA_MistralD}",
+					["CLSID"] = "{SA342_Mistral_R1}",
 					["num"] = 3,
 				},
 				[4] = {
-					["CLSID"] = "{MBDA_MistralG}",
+					["CLSID"] = "{SA342_Mistral_L1}",
 					["num"] = 4,
 				},
 				[5] = {
@@ -37,19 +37,19 @@ local unitPayloads = {
 			["name"] = "SEAD",
 			["pylons"] = {
 				[1] = {
-					["CLSID"] = "{MBDA_MistralD}",
+					["CLSID"] = "{SA342_Mistral_R1}",
 					["num"] = 1,
 				},
 				[2] = {
-					["CLSID"] = "{MBDA_MistralG}",
+					["CLSID"] = "{SA342_Mistral_L1}",
 					["num"] = 2,
 				},
 				[3] = {
-					["CLSID"] = "{MBDA_MistralD}",
+					["CLSID"] = "{SA342_Mistral_R1}",
 					["num"] = 3,
 				},
 				[4] = {
-					["CLSID"] = "{MBDA_MistralG}",
+					["CLSID"] = "{SA342_Mistral_L1}",
 					["num"] = 4,
 				},
 				[5] = {
@@ -69,19 +69,19 @@ local unitPayloads = {
 			["name"] = "CAP",
 			["pylons"] = {
 				[1] = {
-					["CLSID"] = "{MBDA_MistralD}",
+					["CLSID"] = "{SA342_Mistral_R1}",
 					["num"] = 1,
 				},
 				[2] = {
-					["CLSID"] = "{MBDA_MistralG}",
+					["CLSID"] = "{SA342_Mistral_L1}",
 					["num"] = 2,
 				},
 				[3] = {
-					["CLSID"] = "{MBDA_MistralD}",
+					["CLSID"] = "{SA342_Mistral_R1}",
 					["num"] = 3,
 				},
 				[4] = {
-					["CLSID"] = "{MBDA_MistralG}",
+					["CLSID"] = "{SA342_Mistral_L1}",
 					["num"] = 4,
 				},
 				[5] = {
@@ -133,19 +133,19 @@ local unitPayloads = {
 			["name"] = "STRIKE",
 			["pylons"] = {
 				[1] = {
-					["CLSID"] = "{MBDA_MistralD}",
+					["CLSID"] = "{SA342_Mistral_R1}",
 					["num"] = 1,
 				},
 				[2] = {
-					["CLSID"] = "{MBDA_MistralG}",
+					["CLSID"] = "{SA342_Mistral_L1}",
 					["num"] = 2,
 				},
 				[3] = {
-					["CLSID"] = "{MBDA_MistralD}",
+					["CLSID"] = "{SA342_Mistral_R1}",
 					["num"] = 3,
 				},
 				[4] = {
-					["CLSID"] = "{MBDA_MistralG}",
+					["CLSID"] = "{SA342_Mistral_L1}",
 					["num"] = 4,
 				},
 				[5] = {
