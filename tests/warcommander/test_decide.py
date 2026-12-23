@@ -958,6 +958,54 @@ def test_cap_on_station_is_lost(game: Game, by_hand: bool) -> None:
         assert start == clock(game, minutes + 1)
 
 
+def test_staff_plans_only_awacs(game: Game) -> None:
+    """The rest is the general's to order; no need waits."""
+
+    def staff(minutes: float) -> PassResult:
+        ato = PlainAto(game, Player.BLUE)
+        return run_pass(
+            game, Player.BLUE, clock(game, minutes), ato, launching=(), staff=True
+        )
+
+    game.settings.commander_limit_blue = 200
+    [dead, *_] = [
+        s.need
+        for s in only(game, NeedKind.DEAD)
+        if not s.need.blocked_by and isinstance(s.need.target, IadsGroundObject)
+    ]
+    squadron = blue_squadron(game, FlightType.STRIKE)
+    waiting = let_wait(game, dead, squadron, 2, FlightType.DEAD)
+    side(game).forbidden_kinds = {NeedKind.STRIKE}
+    site = dead.target
+    assert isinstance(site, TheaterGroundObject)
+    for unit in site.units:
+        unit.alive = False
+
+    result = staff(0)
+
+    assert result.cancelled == [waiting]
+    [awacs] = result.added
+    assert awacs.need is not None and awacs.need.kind is NeedKind.AWACS
+    reasons: dict[NeedKind, set[Reason | None]] = {}
+    for s in side(game).statuses:
+        if not s.need.blocked_by:
+            reasons.setdefault(s.need.key.kind, set()).add(s.reason)
+    assert reasons.pop(NeedKind.AWACS) == {None}
+    assert reasons.pop(NeedKind.STRIKE) == {Reason.FORBIDDEN}
+    assert reasons[NeedKind.CAP] == {Reason.NOT_ORDERED}
+    assert set().union(*reasons.values()) == {Reason.NOT_ORDERED}
+
+    game.blue.ato.remove_package(awacs)
+    [again] = staff(1).added
+    assert again.need == awacs.need
+    assert side(game).cooldowns == {}
+    game.blue.ato.remove_package(again)
+    disband_all(game)
+    assert staff(2).added == []
+    assert status(game, awacs.need).reason is Reason.NO_AIRCRAFT
+    assert side(game).cooldowns == {}
+
+
 def test_need_gone_cancels_a_waiting_package(game: Game) -> None:
     only(game, NeedKind.DEAD)
     package = decide(game).added[0]

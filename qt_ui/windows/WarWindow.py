@@ -72,6 +72,7 @@ _REFUSALS = {
     Reason.TOO_BIG: "Over the limit",
     Reason.NO_AIRCRAFT: "No aircraft",
     Reason.PLAN_FAILED: "No route",
+    Reason.NOT_ORDERED: "Not ordered",
 }
 
 

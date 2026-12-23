@@ -31,6 +31,7 @@ from typing import Optional, TYPE_CHECKING
 from game.ato.flighttype import FlightType
 from game.ato.packageschedule import package_start_time
 from game.companionlink.launching import OVERDUE_S
+from game.settings import CommanderMode
 from game.theater.player import Player
 from game.warcommander.needs import NeedKind
 
@@ -59,6 +60,13 @@ def limit_of(game: Game, player: Player) -> int:
     if player.is_blue:
         return game.settings.commander_limit_blue
     return game.settings.commander_limit_red
+
+
+def mode_of(game: Game, player: Player) -> CommanderMode:
+    """Who commands the side."""
+    if player.is_blue:
+        return game.settings.commander_mode_blue
+    return game.settings.commander_mode_red
 
 
 def aircraft_up(game: Game, player: Player, launching: Collection[Flight]) -> int:

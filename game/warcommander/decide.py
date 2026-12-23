@@ -34,6 +34,12 @@ stay as far as the limit and the share have room. An `AWACS` flies without its
 escort when no fighters are left for it, or when it would take those of a `CAP` that
 is due (`_spare_fighters`).
 
+A staff pass is for a side whose general gives the orders. It cancels the waiting
+packages whose need is gone, ends the handovers of reliefs that have nobody to
+relieve, and plans `AWACS`; every other open need is `NOT_ORDERED`. No need waits for
+it, none starts to, and it pushes no package out. An attack that is over covers its
+need no more (`Package.attack_over`).
+
 Packages planned by hand (`Package.need` is None) are counted and cover needs,
 but are never changed; neither is a package with a flight launched or on its
 way.
@@ -159,17 +165,20 @@ def run_pass(
     ato: AtoPort,
     launching: Collection[Flight],
     why: str = "regular",
+    staff: bool = False,
 ) -> PassResult:
     """Plans for the side's needs at `now`. `launching` holds the flights on
-    their way into the mission; `why` says in the log why there is a pass."""
+    their way into the mission; `why` says in the log why there is a pass. With
+    `staff` it is a staff pass, under a general."""
     started = time.perf_counter()
-    decision = _Pass(game, player, now, ato, launching)
+    decision = _Pass(game, player, now, ato, launching, staff)
     decision.run()
     ms = (time.perf_counter() - started) * 1000
     result = decision.result
     states = Counter(_state(status) for status in decision.side.statuses)
     log.info(
-        f"Commander: {side_name(player)} pass ({why}), {len(decision.needs)} needs "
+        f"Commander: {side_name(player)} {'staff ' if staff else ''}pass ({why}), "
+        f"{len(decision.needs)} needs "
         f"({', '.join(f'{count} {state}' for state, count in states.items())}), "
         f"{len(result.added)} added, {len(result.cancelled)} cancelled, {ms:.0f} ms"
     )
@@ -207,12 +216,14 @@ class _Pass:
         now: datetime,
         ato: AtoPort,
         launching: Collection[Flight],
+        staff: bool,
     ) -> None:
         self.game = game
         self.player = player
         self.now = now
         self.ato = ato
         self.launching = launching
+        self.staff = staff
         self.coalition = game.coalition_for(player)
         self.side = game.war.side(player)
         self.limit = limit_of(game, player)
@@ -233,7 +244,7 @@ class _Pass:
 
     def run(self) -> None:
         self._start_cooldowns()
-        found = find_needs(self.game, self.player, self.now)
+        found = find_needs(self.game, self.player, self.now, reattack=self.staff)
         self.needs = _in_order(self.game, self.player, found, self.side.pins)
         self._end_handovers()
         keys = {need.key for need in self.needs}
@@ -244,7 +255,8 @@ class _Pass:
 
     def _start_cooldowns(self) -> None:
         """The needs whose package has left the ATO, or has no flight left (the user
-        cancelled them all), wait; those whose wait is over are forgotten."""
+        cancelled them all), wait, but not in a staff pass; those whose wait is over
+        are forgotten."""
         side = self.side
         for key, until in list(side.cooldowns.items()):
             if until <= self.now:
@@ -254,6 +266,8 @@ class _Pass:
             if package.flights and id(package) in in_ato:
                 continue
             del side.packages[key]
+            if self.staff:
+                continue
             if key.kind not in _STATIONS or not package.came_home:
                 side.cooldowns[key] = self.now + COOLDOWN
 
@@ -299,13 +313,15 @@ class _Pass:
             return NeedStatus(need, None, reason, pinned)
 
         package: Optional[Package]
-        if pinned or need.key.kind in _PUSHING:
+        if self.staff:
+            package, reason = self._attempt(need, pinned)
+        elif pinned or need.key.kind in _PUSHING:
             package, reason = self._plan_pushing(need, pinned)
         elif self._queue_full_for(need):
             package, reason = None, Reason.QUEUE
         else:
             package, reason = self._attempt(need, pinned)
-        if reason in REFUSALS.values():
+        if reason in REFUSALS.values() and not self.staff:
             self.side.cooldowns[need.key] = self.now + COOLDOWN
         if package is not None:
             self._add(package, need)
@@ -318,10 +334,12 @@ class _Pass:
         side = self.side
         if side.forbids(need.key):
             return Reason.FORBIDDEN
-        if need.key in side.cooldowns:
+        if need.key in side.cooldowns and not self.staff:
             return Reason.COOLDOWN
         if need.blocked_by:
             return Reason.BLOCKED
+        if self.staff and need.key.kind is not NeedKind.AWACS:
+            return Reason.NOT_ORDERED
         return None
 
     def _plan_pushing(

@@ -72,6 +72,19 @@ def test_sizes(game: Game) -> None:
     assert flights(Size.HEAVY) == normal + Counter([(FlightType.DEAD, 2)])
 
 
+def test_light_cas_keeps_its_sead_sweep(game: Game) -> None:
+    """Though the sweep is not proposed as an escort."""
+    [cas, *_] = only(game, NeedKind.CAS)
+    proposals = PackagePlanner(game, Player.BLUE, clock(game, 0)).proposals(cas.need)
+
+    [normal], [light] = proposals, resized(proposals, Size.LIGHT)
+
+    [sweep] = [f for f in normal if f.task is FlightType.SEAD_SWEEP]
+    assert sweep in light
+    assert [f.task for f in light] == [f.task for f in normal]
+    assert light[0].num_aircraft == 2
+
+
 def test_planning_leaves_nothing_behind(game: Game) -> None:
     need = dead_need(game)
     planner = PackagePlanner(game, Player.BLUE, clock(game, 0))

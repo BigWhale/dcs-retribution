@@ -41,6 +41,8 @@ class Reason(Enum):
     NO_AIRCRAFT = auto()
     NO_ESCORT = auto()
     PLAN_FAILED = auto()
+    #: Only the general orders it, and has not.
+    NOT_ORDERED = auto()
 
 
 @dataclass

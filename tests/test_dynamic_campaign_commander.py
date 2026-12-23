@@ -43,6 +43,7 @@ from game.companionlink.livestate import LiveStateContext  # noqa: E402
 from game import persistency  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.server.waypoints.routes import router  # noqa: E402
+from game.settings import CommanderMode  # noqa: E402
 from game.squadrons import Squadron  # noqa: E402
 from game.theater import MissionTarget, Player  # noqa: E402
 from game.theater.theatergroundobject import (  # noqa: E402
@@ -256,7 +257,7 @@ def test_commanders_plan_when_the_mission_is_followed(
 
 
 def test_switched_off(war: Callable[[], War], game: Game) -> None:
-    game.settings.commander_blue = False
+    game.settings.commander_mode_blue = CommanderMode.OFF
     w = war()
     w.send(0)
     w.commander.decide_now(RED)
@@ -264,8 +265,32 @@ def test_switched_off(war: Callable[[], War], game: Game) -> None:
     assert w.at(200) == []
     assert game.red.ato.packages and not game.blue.ato.packages
 
-    game.settings.commander_blue = True
+    game.settings.commander_mode_blue = CommanderMode.FIXED
     assert w.check() == [BLUE]
+    assert game.blue.ato.packages
+
+
+def test_side_with_a_general(war: Callable[[], War], game: Game) -> None:
+    """Its staff has the regular passes, but none because the war changed."""
+    game.settings.commander_mode_blue = CommanderMode.GENERAL
+    w = war()
+    assert w.at(0) == [RED]
+    assert w.at(165) == [BLUE]
+    assert game.red.ato.packages and not game.blue.ato.packages
+    reasons = [
+        s.reason
+        for s in game.war.side(BLUE).statuses
+        if s.need.key.kind is NeedKind.CAP
+    ]
+    assert reasons and set(reasons) == {Reason.NOT_ORDERED}
+
+    [site] = sam_sites(game, 1)
+    w.kill(1, site)
+    assert w.at(230) == [RED]
+    assert w.at(465) == [RED, BLUE]
+
+    game.settings.commander_mode_blue = CommanderMode.FIXED
+    assert w.at(765) == [RED, BLUE]
     assert game.blue.ato.packages
 
 
@@ -355,7 +380,7 @@ def test_package_in_a_dialog_is_left(
 ) -> None:
     w = war()
     assert w.at(0) == [RED]
-    game.settings.commander_red = False
+    game.settings.commander_mode_red = CommanderMode.OFF
     game.war.side(BLUE).forbidden_kinds.clear()
     monkeypatch.setattr(decide, "MAX_ADDED", 0)
     [site] = sam_sites(game, 1)
@@ -496,7 +521,7 @@ def airborne(
     monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
     use_commands(monkeypatch, commands)
     commands.statuses = ["spawned"]
-    game.settings.commander_red = False
+    game.settings.commander_mode_red = CommanderMode.OFF
     # Nothing is forbidden: that would cancel the packages the tests plan.
     game.war.side(BLUE).forbidden_kinds.clear()
     monkeypatch.setattr(decide, "MAX_ADDED", 0)
@@ -531,7 +556,7 @@ def test_limit_holds(airborne: Airborne, game: Game, commands: FakeCommands) -> 
     assert not any(up(low) + up(high)), "half of the first is still up"
 
     airborne.land(seq, first.flights[0])
-    game.settings.commander_blue = False  # what it has planned goes on
+    game.settings.commander_mode_blue = CommanderMode.OFF  # what it has planned goes on
     airborne.w.map_events.clear()
     planned = low.time_over_target
     airborne.send(520)
@@ -611,11 +636,11 @@ def test_standby_ends_after_twenty_minutes(
     airborne.fly(210 + 19 * 60)
     assert ato_text(airborne.w, package.flights[0]) == "Standby"
 
-    game.settings.commander_blue = False
+    game.settings.commander_mode_blue = CommanderMode.OFF
     airborne.fly(210 + 21 * 60)
     assert game.blue.ato.packages == [package], "switched off, it cancels nothing"
 
-    game.settings.commander_blue = True
+    game.settings.commander_mode_blue = CommanderMode.FIXED
     dialog = open_dialog(airborne, package, monkeypatch)
     airborne.fly(215 + 21 * 60)
     game.settings.commander_limit_blue = 30
@@ -1041,10 +1066,10 @@ def test_stuck_flight_removed(
     airborne.commander.check()
     assert not airborne.remover.removing
     # The second has landed, which the log does not say yet.
-    game.settings.commander_blue = False
+    game.settings.commander_mode_blue = CommanderMode.OFF
     seen(46, 0, 0, 0)
     assert not commands.despawns, "switched off, it removes nothing"
-    game.settings.commander_blue = True
+    game.settings.commander_mode_blue = CommanderMode.FIXED
     spawned, flights[0].launched_at = flights[0].launched_at, None
     seen(46.3, 0, 0, 0)
     assert not commands.despawns, "nobody saw when it was spawned"
@@ -1111,9 +1136,9 @@ def test_astray_flight_removed(
     assert not seen(missing), "nobody knows where the other is"
     assert not seen(group_of(game, other, 2, 900, 900)), "planned by hand"
     assert not seen()
-    game.settings.commander_blue = False
+    game.settings.commander_mode_blue = CommanderMode.OFF
     assert not seen(group_of(game, flight, 2, 201, 201)), "switched off"
-    game.settings.commander_blue = True
+    game.settings.commander_mode_blue = CommanderMode.FIXED
 
     airborne.entries(entry(1, "dead", unit={"name": names[1], "type": "Plane"}))
     owned = flight.squadron.owned_aircraft
@@ -1331,6 +1356,7 @@ def test_war_window_shows_the_pass(airborne: Airborne, game: Game) -> None:
         Reason.TOO_BIG: "Over the limit",
         Reason.NO_AIRCRAFT: "No aircraft",
         Reason.PLAN_FAILED: "No route",
+        Reason.NOT_ORDERED: "Not ordered",
         # Forbidden at the pass, and no more since.
         Reason.FORBIDDEN: "Open",
         None: "Open",

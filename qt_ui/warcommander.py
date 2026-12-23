@@ -10,6 +10,9 @@ at once, at most every `EXTRA_INTERVAL`, after the war changed
 cancelled; what a pass cancels itself asks for none. These extra passes do not
 move the regular ones.
 
+A side whose commander is a general (`CommanderMode.GENERAL`) has only staff passes,
+at its regular times and when the user asks for one, none because the war changed.
+
 A pass runs only while the campaign's own mission is followed, the link receives,
 the mission's time is known, planning is open (`planning_locked`) and no entry of
 the event log waits to be applied. A side whose commander is switched off has
@@ -87,10 +90,11 @@ from game.companionlink.flightstatus import (
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.snapshot import LiveSnapshot
 from game.server import EventStream
+from game.settings import CommanderMode
 from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.warcommander.decide import COOLDOWN, run_pass
-from game.warcommander.limit import STANDBY, expired, has_begun, release
+from game.warcommander.limit import STANDBY, expired, has_begun, mode_of, release
 from game.warcommander.needs import NeedKind
 from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
@@ -126,12 +130,15 @@ class _Times:
     #: The war changed since its last pass.
     wanted: bool = False
 
-    def due(self, now: datetime) -> Optional[str]:
-        """Why the side has its pass at `now`; None while it has none."""
+    def due(self, now: datetime, extra: bool) -> Optional[str]:
+        """Why the side has its pass at `now`; None while it has none. Without
+        `extra` only the regular ones."""
         if now >= self.regular:
             return "regular"
-        if self.wanted and (
-            self.last_extra is None or now >= self.last_extra + EXTRA_INTERVAL
+        if (
+            extra
+            and self.wanted
+            and (self.last_extra is None or now >= self.last_extra + EXTRA_INTERVAL)
         ):
             return "the war changed"
         return None
@@ -244,8 +251,9 @@ class WarCommander(QObject):
         # What that cancelled asks for no pass.
         self._flights = _flights(game)
         for player, times in self._times.items():
-            why = times.due(now)
-            if why is not None and switched_on(game, player):
+            mode = mode_of(game, player)
+            why = times.due(now, extra=mode is CommanderMode.FIXED)
+            if why is not None and mode is not CommanderMode.OFF:
                 self._pass(game, player, now, why)
                 return
 
@@ -539,6 +547,7 @@ class WarCommander(QObject):
                 _ModelAto(ato_model),
                 self._launcher.busy_flights(),
                 why,
+                staff=mode_of(game, player) is CommanderMode.GENERAL,
             )
             _show_moved(ato_model, tots)
         except Exception:
@@ -626,8 +635,7 @@ def _show_moved(ato_model: AtoModel, tots: list[tuple[Package, datetime]]) -> No
 
 def switched_on(game: Game, player: Player) -> bool:
     """Whether the side's commander is switched on."""
-    settings = game.settings
-    return settings.commander_blue if player.is_blue else settings.commander_red
+    return mode_of(game, player) is not CommanderMode.OFF
 
 
 def _flights(game: Game) -> list[Flight]:

@@ -216,11 +216,12 @@ class PackagePlanner:
 
 
 def resized(proposals: Proposals, size: Size) -> Proposals:
-    """The packages in another size than proposed, `NORMAL`; the escorts stay.
+    """The packages in another size than proposed, `NORMAL`.
 
-    The main flights are those that are no escorts (`escort_type` None). `LIGHT`
-    keeps the first of them, with 2 aircraft at most; `HEAVY` has one more of 2,
-    with the task of the first.
+    The main flights are those with the task of the first that are no escorts
+    (`escort_type` None). `LIGHT` keeps the first of them, with 2 aircraft at most;
+    `HEAVY` has one more of 2. All other flights stay as proposed, such as the
+    `SEAD_SWEEP` of a `CAS`, which has no escort type.
     """
     if size is Size.NORMAL:
         return proposals
@@ -229,8 +230,12 @@ def resized(proposals: Proposals, size: Size) -> Proposals:
         first = next(f for f in flights if f.escort_type is None)
         if size is Size.LIGHT:
             light = dataclasses.replace(first, num_aircraft=min(first.num_aircraft, 2))
-            escorts = [f for f in flights if f.escort_type is not None]
-            packages.append([light, *escorts])
+            others = [
+                f
+                for f in flights
+                if f.escort_type is not None or f.task is not first.task
+            ]
+            packages.append([light, *others])
         else:
             packages.append([*flights, dataclasses.replace(first, num_aircraft=2)])
     return packages

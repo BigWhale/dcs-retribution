@@ -57,6 +57,15 @@ class DefaultPlayerLaserCode(Enum):
     ALLOCATE_OWN = "Allocate own (unique per flight)"
 
 
+@unique
+class CommanderMode(Enum):
+    """Who commands a side of a dynamic campaign."""
+
+    OFF = "Off"
+    FIXED = "Fixed order"
+    GENERAL = "General"
+
+
 DIFFICULTY_PAGE = "Difficulty"
 
 AI_DIFFICULTY_SECTION = "AI Difficulty"
@@ -844,22 +853,26 @@ class Settings:
     )
 
     # War commander
-    commander_blue: bool = boolean_option(
+    commander_mode_blue: CommanderMode = choices_option(
         "Commander for OWNFOR",
         CAMPAIGN_MANAGEMENT_PAGE,
         WAR_COMMANDER_SECTION,
-        default=True,
+        default=CommanderMode.GENERAL,
+        choices={mode.value: mode for mode in CommanderMode},
         detail=(
-            "Dynamic campaigns only. If checked, a commander keeps planning AI flights "
-            "for this side while the mission runs. Switched off, it plans nothing new; "
-            "the packages it has planned go on."
+            "Dynamic campaigns only. A commander keeps planning AI flights for this side "
+            "while the mission runs. "
+            "Fixed order: by rules, always in the same order. "
+            "General: a model gives the orders. "
+            "Off: nothing new is planned; the packages planned before go on."
         ),
     )
-    commander_red: bool = boolean_option(
+    commander_mode_red: CommanderMode = choices_option(
         "Commander for OPFOR",
         CAMPAIGN_MANAGEMENT_PAGE,
         WAR_COMMANDER_SECTION,
-        default=True,
+        default=CommanderMode.GENERAL,
+        choices={mode.value: mode for mode in CommanderMode},
         detail="See Commander for OWNFOR",
     )
     commander_limit_blue: int = bounded_int_option(

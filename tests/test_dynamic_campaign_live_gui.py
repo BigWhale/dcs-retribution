@@ -55,6 +55,7 @@ from game.companionlink.snapshot import LiveSnapshot, parse_snapshot  # noqa: E4
 from game.game import Game  # noqa: E402
 from game.server import EventStream  # noqa: E402
 from game.server.eventstream.models import GameUpdateEventsJs  # noqa: E402
+from game.settings import CommanderMode  # noqa: E402
 from game.sim import GameUpdateEvents  # noqa: E402
 from game.theater import Player  # noqa: E402
 from game.theater.controlpoint import Airfield  # noqa: E402
@@ -116,8 +117,11 @@ def app() -> QApplication:
 
 @pytest.fixture
 def game(saved_games: Path, tmp_path: Path) -> Game:
-    """Begin Campaign's game: its mission written with a marker."""
+    """Begin Campaign's game: its mission written with a marker. Both sides have the
+    fixed order."""
     game = new_game(dynamic=True, squadrons_start_full=True, campaign_file=CAMPAIGN)
+    game.settings.commander_mode_blue = CommanderMode.FIXED
+    game.settings.commander_mode_red = CommanderMode.FIXED
     game.pass_turn(no_action=True)
     game.live.new_marker()
     sim = generate_starting_mission(game, tmp_path)
@@ -1449,7 +1453,8 @@ def main_window(
             )
             monkeypatch.setattr(liberation_install, "companion_token", lambda: TOKEN)
         # Their packages are not what these tests are about.
-        game.settings.commander_blue = game.settings.commander_red = False
+        game.settings.commander_mode_blue = CommanderMode.OFF
+        game.settings.commander_mode_red = CommanderMode.OFF
         win = QLiberationWindow(
             game, UiFlags(dev_ui_webserver=False, show_sim_speed_controls=False)
         )
@@ -1571,16 +1576,16 @@ def test_failed_launch_shown_when_the_user_is_to_act(
         return shown()
 
     flight.package.need = need
-    game.settings.commander_blue = True
+    game.settings.commander_mode_blue = CommanderMode.FIXED
     launcher.check()
     assert shown() == 0
     assert again() == 0
     launcher.launch_now(flight)
     assert shown() == 1, "the user pressed Launch"
     assert again() == 0
-    game.settings.commander_blue = False
+    game.settings.commander_mode_blue = CommanderMode.OFF
     assert again() == 1, "it waits for the user now"
-    game.settings.commander_blue = True
+    game.settings.commander_mode_blue = CommanderMode.FIXED
     flight.package.need = None
     assert again() == 1, "planned by hand"
 
