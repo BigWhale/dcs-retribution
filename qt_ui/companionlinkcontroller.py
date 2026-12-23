@@ -667,6 +667,7 @@ class CompanionLinkController(QObject):
             if spawn.status == "failed":
                 game.live.name_map.add_launched(flight, ())
                 flight.launched = False
+                flight.launched_at = None
                 flight.live_group_name = None
                 flight.live_status = None
                 check.adopted.remove(flight)
@@ -727,6 +728,7 @@ class CompanionLinkController(QObject):
             for flight in check.adopted:
                 game.live.name_map.add_launched(flight, ())
                 flight.launched = False
+                flight.launched_at = None
                 flight.live_group_name = None
                 flight.live_status = None
             self._hold_matching(game, snapshot)

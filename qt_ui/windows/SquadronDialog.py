@@ -390,12 +390,15 @@ class SquadronDialog(QDialog):
 
     def _aircraft_stats_text(self) -> str:
         s = self.squadron
-        return (
+        text = (
             f"Initial: {s.initial_aircraft}\n"
             f"Current: {s.owned_aircraft}\n"
             f"Destroyed: {s.destroyed_aircraft}\n"
             f"Purchased: {s.purchased_aircraft}"
         )
+        if s.coalition.game.dynamic_campaign:
+            text += f"\nIn turnaround: {s.aircraft_in_turnaround}"
+        return text
 
     @staticmethod
     def _purchase_amount() -> int:

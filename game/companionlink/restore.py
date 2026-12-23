@@ -57,7 +57,7 @@ from dcs.mapping import Point
 from dcs.unitgroup import FlyingGroup, Group, StaticGroup, VehicleGroup
 
 from game.companionlink.damage import DamageEntry, damage_entry, life_to_restore
-from game.companionlink.livelosses import finish_flight
+from game.companionlink.livelosses import begin_turnaround, finish_flight
 from game.companionlink.liverecord import LiveTick
 from game.companionlink.liveunitmap import LiveUnitMap
 from game.companionlink.resume import ResumePlan, plan_resume
@@ -380,9 +380,11 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
             if id(member) not in kept and member.tgp_laser_code is not None:
                 member.release_tgp_laser_code()
     for flight in launched.finished:
+        begin_turnaround(game, flight, tick.abs_time)
         finish_flight(flight)
     for flight in launched.again:
         flight.launched = False
+        flight.launched_at = None
         flight.live_group_name = None
         flight.live_status = None
     for coalition in (game.blue, game.red):

@@ -511,7 +511,9 @@ class FlightLauncher(QObject):
         self._sent_as[flight] = request.name
         self._sent_into[flight] = mission
         self._sent_start[flight] = start_type
-        game.live.name_map.add_launched(flight, unit_names(request))
+        names = unit_names(request)
+        game.live.forget_units(names)
+        game.live.name_map.add_launched(flight, names)
         worker = threading.Thread(
             target=self._send,
             args=(
@@ -724,6 +726,7 @@ class FlightLauncher(QObject):
             return
         self._end_launch(flight)
         flight.launched = True
+        flight.launched_at = LiveStateContext.clock().now()
         flight.live_group_name = self._sent_as.pop(flight, None)
         flight.live_status = flightstatus.start_status(
             self._sent_start.pop(flight, flight.start_type)

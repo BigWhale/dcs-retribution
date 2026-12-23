@@ -642,7 +642,10 @@ def test_restore_writes_only_airborne_flights_and_parks_the_rest(
     assert any(f is planned for f in ato_flights(own)) and not planned.launched
     for s in squadrons(own):
         held = sum(f.count for f in ato_flights(own) if f.squadron is s)
+        held += s is squadron  # "LIVE 3-1" landed: in turnaround
         assert s.untasked_aircraft == s.owned_aircraft - held, s
+    [(_, free_at)] = squadron.turnaround
+    assert free_at == tick.abs_time + timedelta(minutes=30)
     assert all(any(p is q for q in squadron.available_pilots) for p in landed_pilots)
 
 

@@ -18,7 +18,7 @@ followed; the dead would live again in DCS.
 
 The record is saved with the game: its campaign's uuid (`campaign`, made
 with the record), the marker, the name map, the verdicts, the log cursor,
-the names already counted dead or seen landing, the tick (a save from before
+the names already counted dead or seen landing or in the air, the tick (a save from before
 the tick loads with none), where the save stood (`saved_at`), the highest
 spawn asked, the reason a picked-up mission was held (a mismatch) and the
 newest mission file written. The current mission is not saved: a
@@ -85,7 +85,7 @@ from __future__ import annotations
 import logging
 import uuid as uuidlib
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -244,6 +244,8 @@ class LiveRecord:
         self.dead: set[str] = set()
         #: Aircraft names last seen landing.
         self.landed: set[str] = set()
+        #: Aircraft names a followed snapshot has had in the air.
+        self.flown: set[str] = set()
         #: Airfields whose runway this mission destroyed (an airfield's
         #: death): the launcher starts no flight on the ground there.
         self.cratered: set[str] = set()
@@ -428,6 +430,7 @@ class LiveRecord:
                 self.map_marker = uuid
                 self.dead.clear()
                 self.landed.clear()
+                self.flown.clear()
                 self.cratered.clear()
                 # The old map's tick goes with it: the new mission's first
                 # snapshot that can be kept is the tick again.
@@ -482,6 +485,12 @@ class LiveRecord:
         for pair, (verdict, uuid) in self.verdicts.items():
             if verdict.handed_out:
                 self.verdicts[pair] = (MissionVerdict.FOREIGN, uuid)
+
+    def forget_units(self, names: Iterable[str]) -> None:
+        """New aircraft of these names are spawned: what is known of earlier ones
+        (a flight removed from the mission frees its names) is not theirs."""
+        for known in (self.dead, self.landed, self.flown):
+            known.difference_update(names)
 
     def spawn_asked(self, number: int) -> None:
         """The companion gave the spawn id `s-<number>`; the highest is kept."""

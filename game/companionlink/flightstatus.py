@@ -19,6 +19,10 @@ status more than half of those units have; a tie, no majority, or none of its
 units in the snapshot keeps the status it had (`update_statuses`). A launched
 flight without one (adopted by a pick-up, before a snapshot) is `IN_FLIGHT`.
 
+A launched flight is stuck (`stuck`) when a snapshot from `STUCK_AFTER` after its
+spawn or later has none of its aircraft in the air and one on the ground that never
+was: the taxiways are jammed, most likely.
+
 A flight with no status here shows its waiting text (`Waiting For Start At
 ...`) until it launches.
 """
@@ -26,7 +30,7 @@ A flight with no status here shows its waiting text (`Waiting For Start At
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
@@ -41,6 +45,8 @@ if TYPE_CHECKING:
 #: A unit on the ground above this speed (m/s) is taxiing: above a walking
 #: pace, below any taxi speed.
 TAXI_SPEED_MS = 2.0
+#: Mission time from its spawn within which a flight takes off, or is stuck.
+STUCK_AFTER = timedelta(minutes=25)
 
 
 class FlightStatus(Enum):
@@ -86,7 +92,7 @@ def _unit_status(unit: LiveUnit) -> FlightStatus:
 def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
     """Sets each launched flight's status of both ATOs from `snapshot`: the
     status more than half of its living units found in it have, or the one it
-    had."""
+    had. Notes the units in the air (`game.live.flown`)."""
     record = game.live
     units = {u.name: u for u in snapshot.units}
     found: dict[Flight, list[LiveUnit]] = {}
@@ -94,6 +100,8 @@ def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
         unit = units.get(name)
         if unit is not None and name not in record.dead:
             found.setdefault(mapped.flight, []).append(unit)
+            if unit.in_air:
+                record.flown.add(name)
     for ato in (game.blue.ato, game.red.ato):
         for package in ato.packages:
             for flight in package.flights:
@@ -103,6 +111,27 @@ def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
                 status, count = counts.most_common(1)[0]
                 if 2 * count > len(found[flight]):
                     flight.live_status = status
+
+
+def stuck(game: Game, flight: Flight, snapshot: LiveSnapshot) -> bool:
+    """Whether the flight is stuck on the ground by `snapshot`, one of the followed
+    mission. False on missing data: no time of its spawn, a snapshot with a record
+    older than `STUCK_AFTER` after it, or none of its aircraft in the snapshot."""
+    if (
+        not flight.launched
+        or flight.launched_at is None
+        or snapshot.abs_time is None
+        or snapshot.abs_time
+        - timedelta(seconds=snapshot.model_time - snapshot.read_since)
+        < flight.launched_at + STUCK_AFTER
+    ):
+        return False
+    record = game.live
+    names = set(record.name_map.flight_units(flight)) - record.dead
+    units = [u for u in snapshot.units if u.name in names]
+    return not any(u.in_air for u in units) and any(
+        u.name not in record.flown and u.name not in record.landed for u in units
+    )
 
 
 def status_of(

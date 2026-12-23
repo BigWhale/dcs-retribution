@@ -35,6 +35,7 @@ from qt_ui.companionmenu import CompanionMenu
 from qt_ui.dialogs import Dialog
 from qt_ui.dynamicautosave import DynamicAutosave
 from qt_ui.flightlauncher import FlightLauncher
+from qt_ui.flightremover import FlightRemover
 from qt_ui.livelosses import LiveLosses
 from qt_ui.models import GameModel
 from qt_ui.simcontroller import SimController
@@ -98,22 +99,32 @@ class QLiberationWindow(QMainWindow):
         self.flight_launcher = FlightLauncher(self.companion_link, self)
         self.flight_launcher.launch_failed.connect(self.on_launch_failed)
         self.live_losses = LiveLosses(self.companion_link, self)
+        self.flight_remover = FlightRemover(self.live_losses, self)
+        self.flight_remover.refused.connect(self.on_removal_refused)
         # A dynamic campaign's overdue flights are deleted, not launched late.
         self.flight_launcher.overdue.connect(self.live_losses.delete_overdue)
         # Red and blue plan by themselves in a dynamic campaign.
-        self.war_commander = WarCommander(self.flight_launcher, self.live_losses, self)
-        self.dynamic_autosave = DynamicAutosave(
-            self.companion_link, lambda: self.flight_launcher.launching, self
+        self.war_commander = WarCommander(
+            self.flight_launcher, self.live_losses, self.flight_remover, self
         )
-        # A dynamic campaign is autosaved after each launch.
+        self.dynamic_autosave = DynamicAutosave(
+            self.companion_link,
+            lambda: self.flight_launcher.launching or self.flight_remover.removing,
+            self,
+        )
+        # A dynamic campaign is autosaved after each launch and removal: a save
+        # from before a removal would hold a flight the mission has not.
         self.flight_launcher.launched.connect(self.dynamic_autosave.autosave_now)
+        self.flight_remover.removed.connect(self.dynamic_autosave.autosave_now)
         # A dynamic campaign's Begin and Continue, and whether the companion's
         # command port answers for them.
         self.campaign_mission = CampaignMission(
             self.game_model, self.sim_controller, self.companion_link, self
         )
         self.command_watch = CommandWatch(self)
-        self.ato_panel = QAirTaskingOrderPanel(self.game_model, self.flight_launcher)
+        self.ato_panel = QAirTaskingOrderPanel(
+            self.game_model, self.flight_launcher, self.flight_remover
+        )
         # Each snapshot moves the mission clock: the lists' times are dated
         # against it.
         self.companion_link.snapshot_received.connect(self.ato_panel.on_launch_changed)
@@ -716,9 +727,19 @@ class QLiberationWindow(QMainWindow):
             and switched_on(flight.coalition.game, flight.blue)
         ):
             return
+        self._show_warning("Flight not launched", message)
+
+    def on_removal_refused(self, flight: Flight, message: str) -> None:
+        """Shows why the flight the user removes from the mission stays in it; for
+        one the commander removes the log has it."""
+        if self.flight_remover.by_user(flight):
+            self._show_warning("Flight not removed", message)
+
+    def _show_warning(self, title: str, message: str) -> None:
+        """A message box that blocks nothing."""
         box = QMessageBox(
             QMessageBox.Icon.Warning,
-            "Flight not launched",
+            title,
             message,
             QMessageBox.StandardButton.Ok,
             self,

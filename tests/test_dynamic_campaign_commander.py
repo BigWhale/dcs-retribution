@@ -20,13 +20,16 @@ import os
 import threading
 from collections.abc import Iterator
 from datetime import timedelta
-from typing import Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Optional
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QDialog  # noqa: E402
+from PySide6.QtCore import QPoint  # noqa: E402
+from PySide6.QtGui import QContextMenuEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox  # noqa: E402
 
 from game.ato.flight import Flight  # noqa: E402
 from game.ato.flighttype import FlightType  # noqa: E402
@@ -46,24 +49,34 @@ from game.warcommander.warstate import Reason  # noqa: E402
 from qt_ui import flightlauncher, uiconstants, warcommander  # noqa: E402
 from qt_ui.dialogs import Dialog  # noqa: E402
 from qt_ui.flightlauncher import FlightLauncher  # noqa: E402
-from qt_ui.models import AtoModel, PackageModel  # noqa: E402
+from qt_ui.flightremover import FlightRemover  # noqa: E402
+from qt_ui.models import AtoModel, PackageModel, SquadronModel  # noqa: E402
 from qt_ui.warcommander import WarCommander  # noqa: E402
-from qt_ui.widgets.ato import QPackageList  # noqa: E402
+from qt_ui.widgets.ato import QFlightList, QPackageList  # noqa: E402
+from qt_ui.windows.QLiberationWindow import QLiberationWindow  # noqa: E402
+from qt_ui.windows.SquadronDialog import SquadronDialog  # noqa: E402
 from tests.conftest import (  # noqa: E402
     FakeCommands,
     FakeCompanion,
     entry,
     event,
     plan_by_hand,
+    save_and_load,
+    squadrons,
 )
 from tests.test_dynamic_campaign_live_gui import (  # noqa: E402,F401
     Feed,
     Window,
     app,
     ato_text,
+    boxes,
     commands,
     following,
     game,
+    launched_flight,
+    main_window,
+    plane,
+    pumped_until,
     state,
     use_commands,
     window,
@@ -79,7 +92,8 @@ class War(Feed):
     def __init__(self, game: Game, fake: FakeCompanion, w: Window) -> None:
         super().__init__(game, fake, w)
         self.launcher = FlightLauncher(w.link)
-        self.commander = WarCommander(self.launcher, w.losses)
+        self.remover = FlightRemover(w.losses)
+        self.commander = WarCommander(self.launcher, w.losses, self.remover)
         self.commander.set_game(w.game_model)
         #: The sides that had a pass since they were last asked for.
         self.passes: list[Player] = []
@@ -91,15 +105,21 @@ class War(Feed):
         self.send(seconds)
         return self.check()
 
-    def send(self, seconds: float) -> None:
-        """Sends the mission's snapshot of that time and waits for it."""
+    def send(self, seconds: float, *groups: dict[str, Any]) -> None:
+        """Sends the mission's snapshot of that time, with `groups`, and waits for
+        it."""
         self.minute += 1
         minute = self.minute
         start = self.game.conditions.start_time - timedelta(minutes=minute)
         self._next(
             event(
                 "state",
-                state(self.game, minute, start=start + timedelta(seconds=seconds)),
+                state(
+                    self.game,
+                    minute,
+                    start=start + timedelta(seconds=seconds),
+                    groups=list(groups),
+                ),
             )
         )
         self.w.wait_for(
@@ -348,7 +368,12 @@ class Airborne(War):
             self.w.wait_for(lambda: not self.launcher.launching)
 
     def plan(
-        self, need: NeedKey, target: MissionTarget, start: float, *tasks: FlightType
+        self,
+        need: NeedKey,
+        target: MissionTarget,
+        start: float,
+        *tasks: FlightType,
+        start_type: StartType = StartType.IN_FLIGHT,
     ) -> Package:
         """A package of blue's commander in the ATO, a pair for each task, all
         of which start at `start`."""
@@ -356,7 +381,7 @@ class Airborne(War):
         package.need = need
         for task in tasks:
             package.add_flight(
-                Flight(package, self.squadron(task), 2, task, StartType.IN_FLIGHT, None)
+                Flight(package, self.squadron(task), 2, task, start_type, None)
             )
         for flight in package.flights:
             flight.recreate_flight_plan()
@@ -370,7 +395,13 @@ class Airborne(War):
         self.game.war.side(BLUE).packages[need] = package
         return package
 
-    def cap(self, rank: int, start: float, pairs: int = 2) -> Package:
+    def cap(
+        self,
+        rank: int,
+        start: float,
+        pairs: int = 2,
+        start_type: StartType = StartType.IN_FLIGHT,
+    ) -> Package:
         """A CAP for the need in that place of the order."""
         needs = [
             s.need
@@ -378,7 +409,8 @@ class Airborne(War):
             if s.need.key.kind is NeedKind.CAP
         ]
         need = needs[rank]
-        return self.plan(need.key, need.target, start, *[FlightType.BARCAP] * pairs)
+        tasks = [FlightType.BARCAP] * pairs
+        return self.plan(need.key, need.target, start, *tasks, start_type=start_type)
 
     def squadron(self, task: FlightType) -> Squadron:
         return next(
@@ -648,3 +680,231 @@ def test_held_flight_cancelled(
     assert game.blue.ato.packages == [going, by_hand]
     assert ato_text(airborne.w, by_hand.flights[0]) == "Unable to take off"
     assert airborne.reason(package.need) is Reason.COOLDOWN
+
+
+def test_landed_aircraft_turn_around(
+    airborne: Airborne, game: Game, tmp_path: Path
+) -> None:
+    squadron = airborne.squadron(FlightType.BARCAP)
+    owned = squadron.owned_aircraft
+    free, pilots = squadron.untasked_aircraft, len(squadron.available_pilots)
+    package = airborne.cap(0, 200, pairs=1)
+    package.need = None  # planned by hand
+    airborne.fly(210)
+    airborne.land(1, package.flights[0])
+    assert not game.blue.ato.packages
+    assert squadron.untasked_aircraft == free - 2
+    assert (squadron.owned_aircraft, len(squadron.available_pilots)) == (owned, pilots)
+    dialog = SquadronDialog(
+        airborne.model(BLUE),
+        SquadronModel(squadron),
+        game.theater,
+        airborne.w.game_model.sim_controller,
+        None,
+    )
+    assert "In turnaround: 2" in dialog.aircraft_stats_label.text()
+
+    loaded = save_and_load(game, tmp_path / "turnaround.retribution")
+    [reloaded] = [s for s in squadrons(loaded) if s.id == squadron.id]
+    assert reloaded.untasked_aircraft == free - 2
+
+    airborne.fly(210 + 29 * 60)
+    assert squadron.untasked_aircraft == free - 2
+    airborne.fly(215 + 30 * 60)
+    assert squadron.untasked_aircraft == free
+
+
+def test_dead_aircraft_do_not_turn_around(airborne: Airborne, game: Game) -> None:
+    """One of a pair is shot down, the other lands ten minutes before the log is
+    read, and is destroyed on the ramp."""
+    squadron = airborne.squadron(FlightType.BARCAP)
+    free = squadron.untasked_aircraft
+    flight = airborne.cap(0, 200, pairs=1).flights[0]
+    airborne.fly(210)
+    airborne.fly(1000)
+    first, second = game.live.name_map.flight_units(flight)
+    tick = game.live.tick
+    assert tick is not None
+    airborne.entries(
+        plane(1, "dead", first) | {"modelTime": tick.model_time - 700},
+        plane(2, "land", second) | {"modelTime": tick.model_time - 600},
+    )
+    assert squadron.untasked_aircraft == free - 1 - 1
+    saved = list(squadron.turnaround)
+
+    airborne.fly(1000 + 21 * 60)
+    assert squadron.untasked_aircraft == free - 1
+
+    squadron.turnaround = saved
+    airborne.entries(plane(3, "dead", second))
+    assert squadron.untasked_aircraft == free - 2, "gone, and not turning any more"
+
+
+def choose(
+    war: War, flight: Flight, monkeypatch: pytest.MonkeyPatch, entry: str = ""
+) -> dict[str, bool]:
+    """Opens the menu of the flight in the flight list and picks the entry, if
+    any; the menu's entries, and which of them can be picked."""
+    shown = QFlightList(
+        war.w.game_model,
+        war.model(BLUE).package_models.acquire(flight.package),
+        war.launcher,
+        war.remover,
+    )
+    shown.show()
+    entries: dict[str, bool] = {}
+
+    def pick(menu: QMenu, _at: QPoint) -> None:
+        for action in menu.actions():
+            entries[action.text()] = action.isEnabled()
+            if action.text() == entry:
+                action.trigger()
+
+    monkeypatch.setattr(QMenu, "exec_", pick)
+    row = flight.package.flights.index(flight)
+    at = shown.visualRect(shown.model().index(row, 0)).center()
+    shown.contextMenuEvent(
+        QContextMenuEvent(QContextMenuEvent.Reason.Mouse, at, shown.mapToGlobal(at))
+    )
+    shown.close()
+    return entries
+
+
+REMOVE = "Remove from mission"
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_remove_from_mission(
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    known: bool,
+) -> None:
+    game.settings.commander_debug = True
+    squadron = airborne.squadron(FlightType.BARCAP)
+    before = (
+        squadron.untasked_aircraft,
+        len(squadron.available_pilots),
+        squadron.owned_aircraft,
+    )
+    flight = airborne.cap(0, 200, pairs=1).flights[0]
+    airborne.fly(210)
+    name = flight.live_group_name
+    assert name is not None
+    commands.despawns.clear()
+    if known:
+        commands.groups = {name: 2}
+
+    choose(airborne, flight, monkeypatch, REMOVE)
+    airborne.w.wait_for(lambda: not airborne.remover.removing)
+    assert [body for body, _ in commands.despawns] == [{"name": name}]
+    assert rows(airborne.model(BLUE)) == game.blue.ato.packages == []
+    assert any(flight.id in e.deleted_flights for e in airborne.w.map_events)
+    assert before == (
+        squadron.untasked_aircraft,
+        len(squadron.available_pilots),
+        squadron.owned_aircraft,
+    )
+
+
+def test_refused_removal_is_shown(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_commands(monkeypatch, commands)
+    commands.despawn_refuse = 409
+    win = main_window(serve([event("state", state(game, 1))]), game)
+    pumped_until(app, lambda: following(game))
+    flight = launched_flight(game)
+    squadron = flight.squadron
+    free = squadron.untasked_aircraft
+
+    win.flight_remover.remove(flight)
+    pumped_until(app, lambda: not win.flight_remover.removing)
+    assert flight.launched and game.blue.ato.packages == [flight.package]
+    assert squadron.untasked_aircraft == free
+    [box] = win.findChildren(QMessageBox)
+    assert "the companion answered 409" in box.text()
+
+
+def test_menu_only_in_debug_mode(
+    airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    package = airborne.cap(0, 200)
+    package.flights[1].flight_plan.tot_offset += timedelta(minutes=5)
+    airborne.fly(210)
+    flying, waiting = package.flights
+    assert REMOVE not in choose(airborne, flying, monkeypatch)
+    game.settings.commander_debug = True
+    assert choose(airborne, flying, monkeypatch)[REMOVE]
+    assert not choose(airborne, waiting, monkeypatch)[REMOVE]
+
+
+def group_of(game: Game, flight: Flight, in_air: bool) -> dict[str, Any]:
+    """The flight's group as a snapshot has it."""
+    return {
+        "name": flight.live_group_name,
+        "cat": 0,
+        "side": 2,
+        "units": [
+            {"name": name, "type": "Plane", "x": 0.0, "y": 0.0, "inAir": in_air}
+            for name in game.live.name_map.flight_units(flight)
+        ],
+    }
+
+
+def test_stuck_flight_removed(
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO)
+    jammed, home, by_hand = (
+        airborne.cap(rank, 200, pairs=1, start_type=StartType.COLD)
+        for rank in (0, 1, 1)
+    )
+    by_hand.need = None
+    flights = [p.flights[0] for p in (jammed, home, by_hand)]
+    airborne.fly(205)
+    assert all(f.launched for f in flights)
+    commands.despawns.clear()
+
+    def seen(minutes: float, *in_air: Flight) -> None:
+        """The snapshot so long after the spawns, all three groups in it."""
+        airborne.send(
+            205 + 60 * minutes, *(group_of(game, f, f in in_air) for f in flights)
+        )
+        airborne.commander.check()
+        airborne.w.wait_for(lambda: not airborne.remover.removing)
+
+    seen(24, flights[1])
+    airborne.send(205 + 60 * 26)  # without any of them
+    airborne.commander.check()
+    assert not airborne.remover.removing
+    # The second has landed, which the log does not say yet.
+    game.settings.commander_blue = False
+    seen(27)
+    assert not commands.despawns, "switched off, it removes nothing"
+    game.settings.commander_blue = True
+    spawned, flights[0].launched_at = flights[0].launched_at, None
+    seen(27.5)
+    assert not commands.despawns, "nobody saw when it was spawned"
+    flights[0].launched_at = spawned
+    commands.despawn_refuse = 503
+    seen(28)
+    assert len(commands.despawns) == 1
+    assert game.blue.ato.packages == [jammed, home, by_hand]
+
+    commands.despawn_refuse = None
+    seen(31)
+    assert commands.despawns[1][0] == {"name": flights[0].live_group_name}
+    assert game.blue.ato.packages == [home, by_hand]
+    [line] = [r.message for r in caplog.records if "stuck" in r.message]
+    assert line.startswith("Commander: blue: removed CAP ")
+    assert airborne.reason(jammed.need) is Reason.COOLDOWN

@@ -61,8 +61,11 @@ loggers:
     # cancelled, moved, on standby or released.
     level: INFO
   qt_ui.warcommander:
-    # A commander's pass that fails or takes over a second, and packages
-    # cancelled because they cannot launch.
+    # A commander's pass that fails or takes over a second, packages
+    # cancelled because they cannot launch, and stuck flights removed.
+    level: INFO
+  qt_ui.flightremover:
+    # One or two lines per flight removed from the running mission.
     level: INFO
   qt_ui.dynamicautosave:
     # One line per dynamic campaign autosave (every 10 minutes).

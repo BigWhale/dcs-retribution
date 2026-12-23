@@ -42,6 +42,7 @@ from game.sim import GameUpdateEvents
 from .QLabeledWidget import QLabeledWidget
 from ..delegates import TwoColumnRowDelegate
 from ..flightlauncher import FlightLauncher, flight_locked, package_locked
+from ..flightremover import FlightRemover
 from ..models import AtoModel, GameModel, NullListModel, PackageModel
 
 
@@ -118,11 +119,13 @@ class QFlightList(QListView):
         game_model: GameModel,
         package_model: Optional[PackageModel],
         launcher: Optional[FlightLauncher] = None,
+        remover: Optional[FlightRemover] = None,
     ) -> None:
         super().__init__()
         self.game_model = game_model
         self.package_model = package_model
         self.launcher = launcher
+        self.remover = remover
         self.set_package(package_model)
         if package_model is not None:
             self.setItemDelegate(FlightDelegate(package_model.package, game_model))
@@ -238,6 +241,21 @@ class QFlightList(QListView):
         delete_action.setEnabled(not locked)
         menu.addAction(delete_action)
 
+        remover = self.remover
+        game = self.game_model.game
+        if (
+            remover is not None
+            and self.package_model is not None
+            and game is not None
+            and game.dynamic_campaign
+            and game.settings.commander_debug
+        ):
+            flight = self.package_model.flight_at_index(index)
+            remove_action = QAction("Remove from mission")
+            remove_action.triggered.connect(lambda: remover.remove(flight))
+            remove_action.setEnabled(remover.may_remove(flight))
+            menu.addAction(remove_action)
+
         menu.exec_(event.globalPos())
 
 
@@ -253,6 +271,7 @@ class QFlightPanel(QGroupBox):
         game_model: GameModel,
         package_model: Optional[PackageModel] = None,
         launcher: Optional[FlightLauncher] = None,
+        remover: Optional[FlightRemover] = None,
     ) -> None:
         super().__init__("Flights")
         self.game_model = game_model
@@ -268,7 +287,7 @@ class QFlightPanel(QGroupBox):
         )
         self.vbox.addWidget(self.tip)
 
-        self.flight_list = QFlightList(game_model, package_model, launcher)
+        self.flight_list = QFlightList(game_model, package_model, launcher, remover)
         self.vbox.addWidget(self.flight_list)
 
         self.button_row = QHBoxLayout()
@@ -702,7 +721,10 @@ class QAirTaskingOrderPanel(QSplitter):
     """
 
     def __init__(
-        self, game_model: GameModel, launcher: Optional[FlightLauncher] = None
+        self,
+        game_model: GameModel,
+        launcher: Optional[FlightLauncher] = None,
+        remover: Optional[FlightRemover] = None,
     ) -> None:
         super().__init__(Qt.Orientation.Vertical)
         self.game_model = game_model
@@ -723,7 +745,7 @@ class QAirTaskingOrderPanel(QSplitter):
         self.package_panel.current_changed.connect(self.on_package_change)
         self.addWidget(self.package_panel)
 
-        self.flight_panel = QFlightPanel(game_model, launcher=launcher)
+        self.flight_panel = QFlightPanel(game_model, launcher=launcher, remover=remover)
         self.addWidget(self.flight_panel)
 
         if launcher is not None:

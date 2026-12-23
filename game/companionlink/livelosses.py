@@ -22,17 +22,20 @@ remove (the GUI through its models, `finish_flight` headless), then `settle`
 frees the squadrons' aircraft and pilots and redraws the threat zones. A
 finished flight's landed aircraft keep no pilot in the map: the pilots went
 home with the flight, so one destroyed on the ramp later costs the aircraft
-only, as a parked aircraft does.
+only, as a parked aircraft does. They are not free for `TURNAROUND`
+(`begin_turnaround`).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Optional, Sequence, TYPE_CHECKING, Union
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Iterable, Optional, Sequence, TYPE_CHECKING, Union
 
 from game.ato.flight import Flight
 from game.companionlink.eventlog import LogEntry, LogPos, LogRef
 from game.companionlink.liverecord import LiveRecord
+from game.companionlink.livestate import LiveStateContext
 from game.companionlink.liveunitmap import LiveUnitMap
 from game.debriefing import Debriefing
 from game.sim.gameupdateevents import GameUpdateEvents
@@ -50,6 +53,9 @@ DEATHS = frozenset({"dead", "unit_lost", "crash", "pilot_dead", "ejection"})
 #: A dead object whose type holds one of these is debris, not a wreck (as
 #: Retribution's mission script filters its `destroyed_objects_positions`).
 CRASH_MODELS = ("_CRASH", "GENERIC_CRASH_MODEL")
+
+#: Mission time from a flight's end until its landed aircraft are free again.
+TURNAROUND = timedelta(minutes=30)
 
 #: Control points Retribution cannot capture.
 UNCAPTURABLE = (Carrier, Lha, OffMapSpawn)
@@ -72,6 +78,9 @@ class LiveBatch:
     #: A unit of an air-defence ground object died, or a base was captured.
     threat_changed: bool
     events: GameUpdateEvents
+    #: When each finished flight ended, by the mission's clock; without those
+    #: whose time is not known.
+    finished_at: dict[Flight, datetime] = field(default_factory=dict)
 
 
 def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
@@ -82,13 +91,14 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
     dead: list[str] = []
     wrecks: list[dict[str, Union[float, str]]] = []
     captures: list[str] = []
-    touched: list[str] = []  # aircraft dead or landed in this batch
+    # Aircraft dead or landed in this batch, and the model time of it.
+    touched: dict[str, Optional[float]] = {}
     unknown_dead: set[str] = set()  # names the map does not know, dead here
     for e in sorted(entries, key=lambda e: e.seq):
         if e.kind == "land":
             if e.unit is not None and e.unit.name in name_map.aircraft:
                 record.landed.add(e.unit.name)
-                touched.append(e.unit.name)
+                touched[e.unit.name] = e.model_time
         elif e.kind == "takeoff":
             if e.unit is not None:
                 record.landed.discard(e.unit.name)
@@ -117,7 +127,7 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
                 record.dead.add(name)
                 dead.append(name)
                 if name in name_map.aircraft:
-                    touched.append(name)
+                    touched[name] = e.model_time
             if e.pos is not None and lost.type and not _crash_model(lost.type):
                 wrecks.append(
                     {
@@ -158,12 +168,18 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
     squadrons = {loss.flight.squadron for loss in debriefing.air_losses.losses}
 
     MissionResultsProcessor(game).commit_live(debriefing, events)
+    _lose_in_turnaround(record, dead)
 
     finished = _finished(record, touched)
+    finished_at: dict[Flight, datetime] = {}
     for flight in finished:
         for name in name_map.flight_units(flight):
             if name in record.landed:
                 name_map.aircraft[name] = FlyingUnit(flight, None)
+        times = [touched[n] for n in name_map.flight_units(flight) if n in touched]
+        ended = _mission_time(game, times)
+        if ended is not None:
+            finished_at[flight] = ended
     squadrons.update(f.squadron for f in finished + stranded)
     return LiveBatch(
         entries=len(entries),
@@ -174,7 +190,23 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
         squadrons=squadrons,
         threat_changed=threat_changed,
         events=events,
+        finished_at=finished_at,
     )
+
+
+def begin_turnaround(game: Game, flight: Flight, ended: datetime) -> None:
+    """The aircraft with which the flight, finished at `ended`, came home are not
+    free before `TURNAROUND` has passed. For a flight that leaves the ATO now:
+    until then it holds them itself. The caller settles its squadron."""
+    record = game.live
+    home = [
+        n
+        for n in record.name_map.flight_units(flight)
+        if n in record.landed and n not in record.dead
+    ]
+    if home:
+        flight.turned_around_at = ended + TURNAROUND
+        flight.squadron.begin_turnaround(len(home), flight.turned_around_at)
 
 
 def finish_flight(flight: Flight) -> None:
@@ -268,7 +300,34 @@ def _control_point(game: Game, place: str) -> Optional[ControlPoint]:
     return None
 
 
-def _finished(record: LiveRecord, touched: list[str]) -> list[Flight]:
+def _lose_in_turnaround(record: LiveRecord, dead: Sequence[str]) -> None:
+    """An aircraft of a finished flight destroyed on the ramp is not owned any
+    more, so it is not in turnaround either."""
+    for name in dead:
+        unit = record.name_map.aircraft.get(name)
+        if unit is None or name not in record.landed:
+            continue
+        until = unit.flight.turned_around_at
+        if until is not None:
+            unit.flight.squadron.lose_in_turnaround(until)
+
+
+def _mission_time(
+    game: Game, model_times: Sequence[Optional[float]]
+) -> Optional[datetime]:
+    """The latest of these model times of the name map's mission by its clock: read
+    from the tick, which belongs to it, since a catch-up applies entries long
+    past. Never later than now, which it is when a time is missing."""
+    now = LiveStateContext.clock().now()
+    tick = game.live.tick
+    known = [t for t in model_times if t is not None]
+    if tick is None or not known:
+        return now
+    at = tick.abs_time + timedelta(seconds=max(known) - tick.model_time)
+    return at if now is None else min(at, now)
+
+
+def _finished(record: LiveRecord, touched: Iterable[str]) -> list[Flight]:
     """Launched flights still in their package with a unit dead or landed in
     this batch, whose every unit is now dead or landed."""
     finished: list[Flight] = []

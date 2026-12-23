@@ -90,6 +90,11 @@ class Flight(
         self.launched = False
         # The group name it was spawned as in the live mission, once launched.
         self.live_group_name: Optional[str] = None
+        # The mission clock when its spawn was confirmed; None for one a pick-up
+        # adopted, whose spawn nobody here saw.
+        self.launched_at: Optional[datetime] = None
+        # When its landed aircraft are free again, once it has finished.
+        self.turned_around_at: Optional[datetime] = None
         # The group id and name it has or will be launched with in one live
         # mission, taken when the first flight of its package is launched.
         self.reservation: Optional[Reservation] = None

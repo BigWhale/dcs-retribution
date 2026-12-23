@@ -1,24 +1,24 @@
 """Autosaves a dynamic campaign every 10 minutes while its mission runs,
-after each launch and on quit.
+after each launch or removal of a launched flight, and on quit.
 
 While the campaign's own mission is followed (a link runs and
 `game.live.following_own_mission`), the game is autosaved every `AUTOSAVE_S`
 into its rolling autosave (`persistency.autosave`, written whole or not at
 all). The time counts from when the game is set on screen or from the last
-autosave here. While a flight is launching (`busy`) the autosave waits
-`RETRY_S` and tries again. The timer runs on the GUI thread, so the game does
-not change while it is pickled.
+autosave here. While a flight is launching or being removed (`busy`) the
+autosave waits `RETRY_S` and tries again. The timer runs on the GUI thread, so
+the game does not change while it is pickled.
 
 A campaign that has begun is also autosaved at once, whatever mission is
-followed: after each launch (`autosave_now`; skipped while another flight is
-launching, the timer then trying `RETRY_S` later) and when the main window
-closes (`autosave_on_quit`; a launch on its way is waited for up to
-`QUIT_WAIT_S`, then the autosave is written anyway). So an accidental close
-finds an autosave the running mission has not moved past. The quit autosave
-is skipped when this load has followed no mission of the campaign
+followed: after each launch or removal (`autosave_now`; skipped while another
+flight is on its way in or out, the timer then trying `RETRY_S` later) and when
+the main window closes (`autosave_on_quit`; a launch on its way is waited for
+up to `QUIT_WAIT_S`, then the autosave is written anyway). So an accidental
+close finds an autosave the running mission has not moved past. The quit
+autosave is skipped when this load has followed no mission of the campaign
 (`game.live.followed_since_load`: its own mission never followed, no Begin or
-Continue): a save opened while nothing of the campaign runs, then closed,
-does not overwrite the autosave.
+Continue): a save opened while nothing of the campaign runs, then closed, does
+not overwrite the autosave.
 """
 
 from __future__ import annotations

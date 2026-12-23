@@ -73,6 +73,11 @@ class Squadron:
     owned_aircraft: int = field(init=False, hash=False, compare=False, default=0)
     untasked_aircraft: int = field(init=False, hash=False, compare=False, default=0)
     pending_deliveries: int = field(init=False, hash=False, compare=False, default=0)
+    #: Aircraft that landed in a dynamic campaign's running mission and are made
+    #: ready again: how many, and when they are free (mission time).
+    turnaround: list[tuple[int, datetime]] = field(
+        init=False, hash=False, compare=False, default_factory=list
+    )
 
     #: Aircraft the squadron started the campaign with (set at turn 0).
     initial_aircraft: int = field(init=False, hash=False, compare=False, default=0)
@@ -272,7 +277,8 @@ class Squadron:
         """Returns the pilots and aircraft that the given flights do not hold.
 
         A dynamic campaign keeps its ATO across turn initializations: its flights,
-        launched or not, keep their aircraft and pilots, the rest is free again.
+        launched or not, keep their aircraft and pilots, the rest is free again, but
+        for the aircraft in turnaround.
         """
         held_aircraft = 0
         held_pilots: set[int] = set()
@@ -286,7 +292,38 @@ class Squadron:
         self.available_pilots = [
             p for p in self.active_pilots if id(p) not in held_pilots
         ]
-        self.untasked_aircraft = max(0, self.owned_aircraft - held_aircraft)
+        self.untasked_aircraft = max(
+            0, self.owned_aircraft - held_aircraft - self.aircraft_in_turnaround
+        )
+
+    @property
+    def aircraft_in_turnaround(self) -> int:
+        return sum(count for count, _ in self.turnaround)
+
+    def begin_turnaround(self, count: int, until: datetime) -> None:
+        """So many aircraft, landed and held by no flight any more, are not free
+        before `until`; counted by the next `return_all_but_held_by`."""
+        self.turnaround.append((count, until))
+
+    def lose_in_turnaround(self, until: datetime) -> None:
+        """One of the aircraft that would be free at `until` was destroyed."""
+        for idx, (count, free_at) in enumerate(self.turnaround):
+            if free_at == until:
+                if count > 1:
+                    self.turnaround[idx] = (count - 1, free_at)
+                else:
+                    del self.turnaround[idx]
+                return
+
+    def end_turnaround(self, now: datetime) -> None:
+        """The aircraft whose turnaround is over at `now` are free."""
+        turning = [entry for entry in self.turnaround if entry[1] > now]
+        if len(turning) == len(self.turnaround):
+            return
+        self.turnaround = turning
+        self.return_all_but_held_by(
+            f for package in self.coalition.ato.packages for f in package.flights
+        )
 
     @staticmethod
     def send_on_leave(pilot: Pilot) -> None:

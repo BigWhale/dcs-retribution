@@ -392,6 +392,7 @@ def test_losses_applied_in_chunks(
     assert package.came_home
     squadron = flight.squadron
     held = sum(f.count for f in ato_flights(game) if f.squadron is squadron)
+    held += 1  # the landed one, in turnaround
     assert squadron.untasked_aircraft == squadron.owned_aircraft - held
 
 
@@ -1061,6 +1062,7 @@ def test_package_dialog_defers_finished_flight(
     assert flight not in ato_flights(game)
     assert any(flight.id in e.deleted_flights for e in w.map_events)
     held = sum(f.count for f in ato_flights(game) if f.squadron is squadron)
+    held += 1  # the landed one, in turnaround
     assert squadron.untasked_aircraft == squadron.owned_aircraft - held
 
 
