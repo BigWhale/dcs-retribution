@@ -40,12 +40,14 @@ class QtCallbacks:
         show_control_point_info: Callable[[ControlPoint], None],
         select_flight: Callable[[Flight], None],
         deselect_flight: Callable[[], None],
+        flight_edited: Callable[[Flight], None],
     ) -> None:
         self.create_new_package = create_new_package
         self.show_tgo_info = show_tgo_info
         self.show_control_point_info = show_control_point_info
         self.select_flight = select_flight
         self.deselect_flight = deselect_flight
+        self.flight_edited = flight_edited
 
 
 class QtContext:

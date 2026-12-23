@@ -3,8 +3,8 @@
 It lists the needs of a side's last pass in the order they were decided in, blue's,
 and in debug mode red's too. A need's state is as of now: what its package does, or
 why the pass refused it, unless the user has changed that since. The rows are drawn
-again after each pass, at each snapshot, when flights were removed from the mission,
-and when the window comes to the front.
+again after each pass, at each snapshot, when the link's status changes, when flights
+were removed from the mission, and when the window comes to the front.
 
 The user pins needs, forbids targets and kinds (`game.war`), which count from the next
 pass on; what is forbidden also cancels the commander's waiting packages for it at
@@ -95,6 +95,10 @@ class SidePanel(QWidget):
         self.launcher = launcher
         self.remover = remover
 
+        # The theme's disabled buttons are white on light grey.
+        self.setStyleSheet(
+            "QPushButton:disabled { color: #B7C0C6; background: #435466; }"
+        )
         layout = QVBoxLayout()
         self.setLayout(layout)
 
@@ -140,7 +144,6 @@ class SidePanel(QWidget):
             "leave none for the CAPs."
         )
         self.forbid_button = QPushButton("Forbid target")
-        self.forbid_button.setProperty("style", "btn-danger")
         self.forbid_button.setToolTip(
             "Nothing is planned for the target any more, and the commander's packages "
             "that wait for it are cancelled. Those planned by hand stay."
@@ -368,6 +371,7 @@ class WarWindow(QDialog):
 
         commander.passed.connect(self.refresh)
         link.snapshot_received.connect(self.refresh)
+        link.status_changed.connect(self.refresh)
         remover.removed.connect(self.refresh)
         remover.many_refused.connect(self.refresh)
 

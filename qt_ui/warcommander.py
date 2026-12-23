@@ -53,9 +53,10 @@ is neither cancelled, moved nor removed as stuck; a check or pass after the dial
 has closed does that.
 
 What the user forbids in the War window (`qt_ui.windows.WarWindow`) also cancels the
-commander's waiting packages for it (`cancel_forbidden`), whether or not a pass may
-run or the commander is switched on. Their needs do not wait, and the side has a pass
-for the aircraft that are free again.
+commander's waiting packages for it at once (`cancel_forbidden`), whether or not a
+pass may run or the commander is switched on. Each check does so again, for one that a
+dialog kept. Their needs do not wait, and the side has a pass for the aircraft that are
+free again.
 """
 
 from __future__ import annotations
@@ -165,8 +166,6 @@ class WarCommander(QObject):
         self._searched: Optional[LiveSnapshot] = None
         # The flights found stuck: when to try again to remove them.
         self._stuck: dict[Flight, datetime] = {}
-        # The sides with a forbidden package that a dialog kept.
-        self._forbidden_kept: set[Player] = set()
         remover.removed.connect(self._on_removed)
         losses.war_changed.connect(self._want_passes)
         self._timer = QTimer(self)
@@ -187,7 +186,6 @@ class WarCommander(QObject):
         self._flights = []
         self._retries = {}
         self._stuck = {}
-        self._forbidden_kept = set()
         if game is not None and game.dynamic_campaign:
             self._flights = _flights(game)
             self._timer.start()
@@ -206,11 +204,11 @@ class WarCommander(QObject):
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
-        for player in list(self._forbidden_kept):
-            self.cancel_forbidden(player)
         now = self._time_to_plan(game)
         if now is None:
             return
+        for player in self._times:
+            self.cancel_forbidden(player)
         for coalition in (game.blue, game.red):
             for squadron in coalition.air_wing.iter_squadrons():
                 squadron.end_turnaround(now)
@@ -252,9 +250,7 @@ class WarCommander(QObject):
 
     def cancel_forbidden(self, player: Player) -> None:
         """Cancels the side's waiting packages of the commander whose need the user
-        forbids; one shown in a dialog when that has closed, if it is still the
-        commander's and forbidden then."""
-        self._forbidden_kept.discard(player)
+        forbids, but for one shown in a dialog."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -268,7 +264,6 @@ class WarCommander(QObject):
                 continue
             flights = list(package.flights)
             if not port.cancel(package):
-                self._forbidden_kept.add(player)
                 continue
             if side.packages.get(need) is package:
                 del side.packages[need]

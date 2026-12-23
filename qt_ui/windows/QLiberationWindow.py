@@ -71,6 +71,7 @@ class QLiberationWindow(QMainWindow):
     control_point_info_signal = Signal(ControlPoint)
     select_flight_signal = Signal(Flight)
     deselect_flight_signal = Signal()
+    flight_edited_signal = Signal(Flight)
 
     def __init__(self, game: Game | None, ui_flags: UiFlags) -> None:
         super().__init__()
@@ -89,6 +90,7 @@ class QLiberationWindow(QMainWindow):
         self.control_point_info_signal.connect(self.open_control_point_info_dialog)
         self.select_flight_signal.connect(self.on_select_flight)
         self.deselect_flight_signal.connect(self.on_deselect_flight)
+        self.flight_edited_signal.connect(self.on_flight_edited)
         QtContext.set_callbacks(
             QtCallbacks(
                 lambda target: self.new_package_signal.emit(target),
@@ -96,6 +98,7 @@ class QLiberationWindow(QMainWindow):
                 lambda cp: self.control_point_info_signal.emit(cp),
                 lambda flight: self.select_flight_signal.emit(flight),
                 lambda: self.deselect_flight_signal.emit(),
+                lambda flight: self.flight_edited_signal.emit(flight),
             )
         )
         Dialog.set_game(self.game_model)
@@ -747,6 +750,14 @@ class QLiberationWindow(QMainWindow):
     def on_deselect_flight(self) -> None:
         self.ato_panel.deselect_flight_on_map()
 
+    def on_flight_edited(self, flight: Flight) -> None:
+        """The user moved a waypoint of the flight on the map. Nothing for one of a
+        game that was closed meanwhile: its package is not in the ATO."""
+        ato_model = self.game_model.ato_model_for(flight.blue)
+        package_model = ato_model.find_matching_package_model(flight.package)
+        if package_model is not None:
+            package_model.edited_by_user()
+
     def on_launch_failed(self, flight: Flight, message: str) -> None:
         """Shows a failed launch once, without blocking the launch check.
 
@@ -824,6 +835,8 @@ class QLiberationWindow(QMainWindow):
             self.command_watch.stop()
             self.companion_link.stop()
             self._save_window_geometry()
+            if self.war_window is not None:
+                self.war_window.close()
             super().closeEvent(event)
             self.dialog = None
             self.debriefing = None

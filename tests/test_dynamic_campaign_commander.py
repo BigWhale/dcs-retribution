@@ -27,6 +27,8 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from fastapi import FastAPI  # noqa: E402
+from fastapi.testclient import TestClient  # noqa: E402
 from PySide6.QtCore import QPoint  # noqa: E402
 from PySide6.QtGui import QContextMenuEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QMenu, QMessageBox  # noqa: E402
@@ -40,15 +42,14 @@ from game.companionlink import follow  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
 from game import persistency  # noqa: E402
 from game.game import Game  # noqa: E402
-from game.server import GameContext  # noqa: E402
-from game.server.leaflet import LeafletPoint  # noqa: E402
-from game.server.waypoints.routes import set_position  # noqa: E402
+from game.server.waypoints.routes import router  # noqa: E402
 from game.squadrons import Squadron  # noqa: E402
 from game.theater import MissionTarget, Player  # noqa: E402
 from game.theater.theatergroundobject import (  # noqa: E402
     SamGroundObject,
     TheaterGroundObject,
 )
+from game.warcommander import decide  # noqa: E402
 from game.warcommander.needs import Need, NeedKey, NeedKind  # noqa: E402
 from game.warcommander.warstate import NeedStatus, Reason  # noqa: E402
 from qt_ui import (  # noqa: E402
@@ -348,7 +349,8 @@ def test_package_in_a_dialog_is_left(
     w = war()
     assert w.at(0) == [RED]
     game.settings.commander_red = False
-    game.war.side(BLUE).forbidden_kinds = set(NeedKind)
+    game.war.side(BLUE).forbidden_kinds.clear()
+    monkeypatch.setattr(decide, "MAX_ADDED", 0)
     [site] = sam_sites(game, 1)
     squadron = next(
         s for s in game.blue.air_wing.iter_squadrons() if s.untasked_aircraft >= 2
@@ -488,7 +490,9 @@ def airborne(
     use_commands(monkeypatch, commands)
     commands.statuses = ["spawned"]
     game.settings.commander_red = False
-    game.war.side(BLUE).forbidden_kinds = set(NeedKind)
+    # Nothing is forbidden: that would cancel the packages the tests plan.
+    game.war.side(BLUE).forbidden_kinds.clear()
+    monkeypatch.setattr(decide, "MAX_ADDED", 0)
     fake = serve([threading.Event()])
     a = Airborne(game, fake, window(fake))
     a.fly(0)
@@ -1070,6 +1074,7 @@ def test_war_window_shows_the_pass(airborne: Airborne, game: Game) -> None:
     by_hand = airborne.plan(key, first, 5000, FlightType.DEAD)
     by_hand.need = None
     airborne.fly(210)
+    game.war.side(BLUE).forbidden_targets = {str(second.id)}
     win = war_window(airborne)
     panel = win.panels[BLUE]
     airborne.commander.decide_now(BLUE)
@@ -1089,7 +1094,7 @@ def test_war_window_shows_the_pass(airborne: Airborne, game: Game) -> None:
 
     # What a pass can say of a need that has no package.
     side = game.war.side(BLUE)
-    side.forbidden_kinds.clear()
+    side.forbidden_targets.clear()
     now = game.conditions.start_time + timedelta(seconds=210)
     side.cooldowns = {other: now + timedelta(minutes=10)}
     strike = NeedKey(NeedKind.STRIKE, "a factory")
@@ -1150,13 +1155,11 @@ def test_pin_and_forbid(
     waiting, in_dialog = airborne.cap(0, 5000, pairs=1), airborne.cap(1, 5000, pairs=1)
     by_hand = airborne.cap(0, 5100, pairs=1)
     by_hand.need = None
-    game.settings.commander_limit_blue = 0  # a pass plans nothing
     side = game.war.side(BLUE)
     win = war_window(airborne)
     panel = win.panels[BLUE]
     box = panel.kind_boxes[NeedKind.CAP]
-    assert not box.isChecked()
-    box.setChecked(True)
+    assert box.isChecked()
     airborne.commander.decide_now(BLUE)
 
     last = side.statuses[-1].need.key
@@ -1189,6 +1192,13 @@ def test_pin_and_forbid(
     panel.clear_button.click()
     assert not side.pins and not side.forbidden_targets
 
+    # Forbidden in a save that was loaded, its package kept by a dialog then.
+    side.forbidden_kinds.clear()
+    airborne.cap(0, 5000, pairs=1)
+    side.forbidden_kinds.add(NeedKind.CAP)
+    airborne.commander.check()
+    assert game.blue.ato.packages == [by_hand]
+
 
 def test_edited_package_is_the_users(
     airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch
@@ -1218,9 +1228,7 @@ def test_edited_package_is_the_users(
     assert (status.package, status.reason) == (package, None)
 
 
-@pytest.mark.parametrize(
-    "edit", ["size", "clone", "cancel one", "cancel all", "drag a waypoint"]
-)
+@pytest.mark.parametrize("edit", ["size", "task", "clone", "cancel one", "cancel all"])
 def test_edits_that_hand_a_package_over(
     airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch, edit: str
 ) -> None:
@@ -1232,7 +1240,12 @@ def test_edits_that_hand_a_package_over(
     airborne.send(500)
     model: PackageModel = airborne.model(BLUE).package_models.acquire(package)
     flights = QFlightList(airborne.w.game_model, model, airborne.launcher)
-    if edit == "size":
+    if edit == "task":
+        dialog = open_flight_dialog(airborne, package.flights[0], monkeypatch)
+        # By itself: with the new task the dialog plans a new route too.
+        package.flights[0].flight_type = FlightType.TARCAP
+        dialog.reject()
+    elif edit == "size":
         dialog = open_flight_dialog(airborne, package.flights[0], monkeypatch)
         dialog.reject()
         assert package.need == need, "opened and closed unchanged"
@@ -1243,16 +1256,9 @@ def test_edits_that_hand_a_package_over(
     elif edit == "clone":
         flights.clone_flight(model.index(0))
         assert len(package.flights) == 3
-    elif edit.startswith("cancel"):
+    else:
         for _ in range(1 if edit == "cancel one" else 2):
             flights.cancel_or_abort_flight(model.index(0))
-    else:
-        monkeypatch.setattr(
-            GameContext, "_game_model", airborne.w.game_model, raising=False
-        )
-        flight = package.flights[0]
-        at = flight.flight_plan.waypoints[1].position.latlng()
-        set_position(flight.id, 2, LeafletPoint(lat=at.lat + 0.1, lng=at.lng), game)
 
     assert package.need is None and package.standby_since is None
     if edit == "cancel all":
@@ -1295,6 +1301,43 @@ def test_what_others_change_is_no_edit(
         assert second.flight_plan.followed["arrival"] == sailed
     dialog.reject()
     assert package.need == need
+
+
+def test_dragged_waypoint_hands_over_on_the_gui_thread(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    game: Game,
+) -> None:
+    """The map's request comes on a thread of the server, maybe during a pass."""
+    main_window(serve([event("state", state(game, 1))]), game)
+    pumped_until(app, lambda: following(game))
+    flight = plan_by_hand(game, 2)
+    package = flight.package
+    need = package.need = NeedKey(NeedKind.CAP, str(package.target.id))  # type: ignore[attr-defined]
+    since = package.standby_since = game.conditions.start_time
+    waypoint = flight.flight_plan.waypoints[1]
+    at = waypoint.position.latlng()
+    server = FastAPI()
+    server.include_router(router)
+    answers: list[int] = []
+
+    def drag() -> None:
+        reply = TestClient(server).post(
+            f"/waypoints/{flight.id}/2/position",
+            json={"lat": at.lat + 0.1, "lng": at.lng},
+        )
+        answers.append(reply.status_code)
+
+    thread = threading.Thread(target=drag)
+    thread.start()
+    thread.join()
+    assert answers == [204] and waypoint.position.latlng().lat > at.lat + 0.05
+    assert (package.need, package.standby_since) == (need, since)
+
+    app.processEvents()
+    assert (package.need, package.standby_since) == (None, None)
+    assert game.blue.ato.packages == [package]
 
 
 def test_remove_all(

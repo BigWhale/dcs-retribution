@@ -314,7 +314,9 @@ def test_blank_map_click_deselects_flight_and_keeps_package(
     events.clear()
     unused = lambda *_: None  # noqa: E731
     deselect_flight(
-        QtCallbacks(unused, unused, unused, unused, panel.deselect_flight_on_map)
+        QtCallbacks(
+            unused, unused, unused, unused, panel.deselect_flight_on_map, unused
+        )
     )
     app.processEvents()
 

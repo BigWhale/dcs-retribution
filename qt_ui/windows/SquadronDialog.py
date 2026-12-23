@@ -33,6 +33,7 @@ from qt_ui.delegates import TwoColumnRowDelegate
 from qt_ui.errorreporter import report_errors
 from qt_ui.models import AtoModel, SquadronModel
 from qt_ui.simcontroller import SimController
+from qt_ui.useredits import not_the_users
 from qt_ui.windows.GameUpdateSignal import GameUpdateSignal
 from qt_ui.widgets.combos.QSquadronLiverySelector import SquadronLiverySelector
 from qt_ui.widgets.combos.primarytaskselector import PrimaryTaskSelector
@@ -459,6 +460,7 @@ class SquadronDialog(QDialog):
             self._refresh_aircraft_controls()
             GameUpdateSignal.get_instance().updateBudget(self.ato_model.game)
 
+    @not_the_users()  # it moves the squadron, not a package
     def _instant_relocate(self, destination: ControlPoint) -> None:
         self.squadron.relocate_to(destination)
         for _, f in self.squadron.flight_db.objects.items():

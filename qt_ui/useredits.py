@@ -41,6 +41,8 @@ class _Watch:
 
 
 _watches: list[_Watch] = []
+#: How many `not_the_users` are running, one inside the other.
+_depth = 0
 
 
 def watch(dialog: QDialog, model: PackageModel) -> None:
@@ -60,18 +62,24 @@ def _end(watched: _Watch, *_args: object) -> None:
     if watched not in _watches:
         return
     _watches.remove(watched)
-    watched.compare()
+    if not _depth:
+        watched.compare()
     if watched.edited:
         watched.model.edited_by_user()
 
 
 @contextmanager
 def not_the_users() -> Iterator[None]:
-    """What is changed inside is not the user's edit."""
-    for watched in _watches:
-        watched.compare()
+    """What is changed inside is not the user's edit. One may run inside another."""
+    global _depth
+    if not _depth:
+        for watched in _watches:
+            watched.compare()
+    _depth += 1
     try:
         yield
     finally:
-        for watched in _watches:
-            watched.signature = edit_signature(watched.model.package)
+        _depth -= 1
+        if not _depth:
+            for watched in _watches:
+                watched.signature = edit_signature(watched.model.package)

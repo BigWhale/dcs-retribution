@@ -88,8 +88,8 @@ class WarState:
 
 def edit_signature(package: Package) -> tuple[object, ...]:
     """What the user can edit of a package: its time over target, and each flight's
-    size, times, pilots, loadouts and route. Two of them, taken in one session, are
-    equal when nothing was edited in between."""
+    task, size, times, pilots, loadouts and route. Two of them, taken in one session,
+    are equal when nothing was edited in between."""
     return package.time_over_target, *(_flight_signature(f) for f in package.flights)
 
 
@@ -97,6 +97,7 @@ def _flight_signature(flight: Flight) -> tuple[object, ...]:
     plan = flight.flight_plan
     return (
         flight.id,
+        flight.flight_type,
         flight.count,
         flight.start_type,
         flight.fuel,
