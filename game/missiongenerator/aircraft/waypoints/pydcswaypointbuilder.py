@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Iterable, Union
+from typing import Any, Iterable, Optional, Union
 
 from dcs import Mission
 from dcs.planes import AJS37, F_14A_135_GR, F_14B, JF_17, F_15ESE
@@ -10,6 +10,7 @@ from dcs.task import RunScript
 from dcs.unitgroup import FlyingGroup
 
 from game.ato import Flight, FlightWaypoint
+from game.ato.flightplans.waypointbuilder import WaypointBuilder
 from game.ato.flightwaypointtype import FlightWaypointType
 from game.ato.starttype import StartType
 from game.ato.traveltime import GroundSpeed
@@ -107,6 +108,16 @@ class PydcsWaypointBuilder:
             self.set_waypoint_tot(waypoint, tot)
         self.add_tasks(waypoint)
         return waypoint
+
+    def altitude_below_clouds(self, waypoint: MovingPoint) -> Optional[int]:
+        """The altitude for an attack task that otherwise leaves it to DCS.
+
+        That is the waypoint's below a closed cloud layer, else None. A task's altitude
+        is above sea level, so None too for a waypoint above ground level.
+        """
+        if waypoint.alt_type != "BARO" or not WaypointBuilder(self.flight).is_overcast:
+            return None
+        return waypoint.alt
 
     def switch_to_baro_if_in_sea(self, waypoint: MovingPoint) -> None:
         if waypoint.alt_type == "RADIO" and (

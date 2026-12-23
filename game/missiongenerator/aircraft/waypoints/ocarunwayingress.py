@@ -52,6 +52,7 @@ class OcaRunwayIngressBuilder(PydcsWaypointBuilder):
             BombingRunway(
                 airport_id=target.airport.id,
                 weapon_type=DcsWeaponType.Bombs,
+                altitude=self.altitude_below_clouds(waypoint),
                 group_attack=True,
             )
         )

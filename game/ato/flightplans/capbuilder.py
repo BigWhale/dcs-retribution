@@ -10,7 +10,7 @@ from shapely.geometry import LineString, Point as ShapelyPoint
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
-from game.utils import Heading, meters, nautical_miles
+from game.utils import Distance, Heading, meters, nautical_miles
 from .flightplan import FlightPlan
 from .patrolling import PatrollingLayout
 from ..closestairfields import ObjectiveDistanceCache
@@ -18,10 +18,28 @@ from ..flightplans.ibuilder import IBuilder
 from ..flightplans.planningerror import PlanningError
 
 if TYPE_CHECKING:
+    from game.ato.flight import Flight
     from game.theater import ControlPoint, MissionTarget
 
 FlightPlanT = TypeVar("FlightPlanT", bound=FlightPlan[Any])
 LayoutT = TypeVar("LayoutT", bound=PatrollingLayout)
+
+#: How far a CAP goes after an enemy even when the enemy's threat zone is nearer.
+MIN_CAP_ENGAGEMENT_RANGE = nautical_miles(20)
+
+
+def cap_engagement_distance(flight: Flight, layout: PatrollingLayout) -> Distance:
+    """How far from its racetrack a CAP goes after enemies: the doctrine's range, but
+    no further than the enemy's threat zone (the reach of its air defenses and
+    airfields), so that it does not chase them deep into their territory."""
+    start, end = layout.patrol_start.position, layout.patrol_end.position
+    track = LineString([(start.x, start.y), (end.x, end.y)])
+    threat_zone = flight.coalition.opponent.threat_zone.all
+    doctrine_range = flight.coalition.doctrine.cap_engagement_range
+    if threat_zone.is_empty:
+        return doctrine_range
+    to_threat = meters(track.distance(threat_zone))
+    return min(doctrine_range, max(MIN_CAP_ENGAGEMENT_RANGE, to_threat))
 
 
 class CapBuilder(IBuilder[FlightPlanT, LayoutT], ABC):
@@ -29,8 +47,8 @@ class CapBuilder(IBuilder[FlightPlanT, LayoutT], ABC):
         """A racetrack across the line from the location to the nearest enemy airfield.
 
         It lies in front of the location, never behind it, and keeps out of the
-        reach of the enemy's air defenses. The CAP may still go after enemies that
-        fly in that reach.
+        reach of the enemy's air defenses. How far the CAP goes after enemies
+        is limited by `cap_engagement_distance`.
         """
         enemy_airfield = self._closest_enemy_airfield(location)
         heading = Heading.from_degrees(

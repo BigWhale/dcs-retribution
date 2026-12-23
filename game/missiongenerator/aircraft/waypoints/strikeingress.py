@@ -65,7 +65,11 @@ class StrikeIngressBuilder(PydcsWaypointBuilder):
         bomber = self.group.units[0].unit_type in [B_1B, B_52H]
         ratio = len(self.group.units) / len(self.waypoint.targets)
         for target in self.waypoint.targets:
-            bombing = Bombing(target.position, weapon_type=weapon_type)
+            bombing = Bombing(
+                target.position,
+                weapon_type=weapon_type,
+                altitude=self.altitude_below_clouds(waypoint),
+            )
             # If there is only one target, drop all ordnance in one pass with group attack.
             if len(self.waypoint.targets) == 1:
                 bombing.params["expend"] = Expend.All.value

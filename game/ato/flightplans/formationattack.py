@@ -86,9 +86,10 @@ class FormationAttackFlightPlan(FormationFlightPlan, ABC):
 
     @property
     def join_time(self) -> datetime:
+        lineup = self.layout.lineup or self.layout.join
         travel_time = self.total_time_between_waypoints(
-            self.layout.join, self.layout.ingress
-        )
+            self.layout.join, lineup
+        ) + self.total_time_between_waypoints(lineup, self.layout.ingress)
         return self.ingress_time - travel_time
 
     @property
@@ -197,7 +198,11 @@ class FormationAttackBuilder(IBuilder[FlightPlanT, LayoutT], ABC):
         if self.flight.is_helo:
             join_pos = self.package.waypoints.ingress
             join_pos = WaypointBuilder.perturb(join_pos, feet(500))
-        join = builder.join(join_pos)
+        # The descent below a closed cloud layer starts on the way to the join: the AI
+        # may need 65 km for it, and turns up to 9 km before the ingress point.
+        cruise_altitude = builder.get_cruise_altitude
+        join_altitude = builder.attack_altitude(ingress_type, cruise_altitude)
+        join = builder.join(join_pos, join_altitude)
         split = builder.split(self._get_split())
         refuel = self._build_refuel(builder)
 
@@ -212,10 +217,19 @@ class FormationAttackBuilder(IBuilder[FlightPlanT, LayoutT], ABC):
             initial = builder.sead_sweep(self.package.target)
 
         lineup = None
-        if self.flight.flight_type == FlightType.STRIKE:
+        lineup_distance = nautical_miles(10)
+        # A join at the ingress point leaves no room for the descent.
+        short_descent = (
+            join_altitude < cruise_altitude
+            and join.position.distance_to_point(ingress.position)
+            < lineup_distance.meters
+        )
+        if self.flight.flight_type == FlightType.STRIKE or short_descent:
             hdg = self.package.target.position.heading_between_point(ingress.position)
-            pos = ingress.position.point_from_heading(hdg, nautical_miles(10).meters)
-            lineup = builder.nav(pos, builder.get_combat_altitude)
+            pos = ingress.position.point_from_heading(hdg, lineup_distance.meters)
+            lineup = builder.nav(
+                pos, builder.attack_altitude(ingress_type, builder.get_combat_altitude)
+            )
 
         is_helo = self.flight.is_helo
         ingress_egress_altitude = builder.get_combat_altitude

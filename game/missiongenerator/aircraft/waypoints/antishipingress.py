@@ -78,6 +78,7 @@ class AntiShipIngressBuilder(PydcsWaypointBuilder):
                 group_attack=True,
                 weapon_type=ordnance,
                 expend=Expend.All,
+                altitude=self.altitude_below_clouds(waypoint),
             )
             waypoint.tasks.append(task)
             added += 1

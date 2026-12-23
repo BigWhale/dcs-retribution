@@ -34,5 +34,9 @@ class BaiIngressBuilder(PydcsWaypointBuilder):
                 logging.error("Could not find group for BAI mission %s", group_name)
                 continue
 
-            task = AttackGroup(miz_group.id, weapon_type=WeaponType.Auto)
+            task = AttackGroup(
+                miz_group.id,
+                weapon_type=WeaponType.Auto,
+                altitude=self.altitude_below_clouds(waypoint),
+            )
             waypoint.tasks.append(task)

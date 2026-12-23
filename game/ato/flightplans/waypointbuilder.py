@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import math
 import random
 from dataclasses import dataclass
 from typing import (
@@ -30,6 +29,19 @@ from game.theater.theatergroup import TheaterGroup
 from game.utils import Distance, meters, nautical_miles, feet
 
 AGL_TRANSITION_ALT = 5000
+
+#: Attacks flown below a closed cloud layer. With the clouds between it and the target
+#: when it reaches the INGRESS, DCS's AI drops its attack tasks and flies home.
+BELOW_CLOUDS = (
+    FlightWaypointType.INGRESS_ANTI_SHIP,
+    FlightWaypointType.INGRESS_ARMED_RECON,
+    FlightWaypointType.INGRESS_BAI,
+    FlightWaypointType.INGRESS_CAS,
+    FlightWaypointType.INGRESS_DEAD,
+    FlightWaypointType.INGRESS_OCA_AIRCRAFT,
+    FlightWaypointType.INGRESS_OCA_RUNWAY,
+    FlightWaypointType.INGRESS_STRIKE,
+)
 
 if TYPE_CHECKING:
     from game.transfers import MultiGroupTransport
@@ -199,16 +211,20 @@ class WaypointBuilder:
             pretty_name="Hold",
         )
 
-    def join(self, position: Point) -> FlightWaypoint:
+    def join(
+        self, position: Point, altitude: Optional[Distance] = None
+    ) -> FlightWaypoint:
+        if altitude is None:
+            altitude = self.get_cruise_altitude
         alt_type: AltitudeReference = "BARO"
-        if self.is_helo or self.get_cruise_altitude.feet <= AGL_TRANSITION_ALT:
+        if self.is_helo or altitude.feet <= AGL_TRANSITION_ALT:
             alt_type = "RADIO"
 
         return FlightWaypoint(
             "JOIN",
             FlightWaypointType.JOIN,
             position,
-            self.get_cruise_altitude,
+            altitude,
             alt_type,
             description="Rendezvous with package",
             pretty_name="Join",
@@ -250,13 +266,7 @@ class WaypointBuilder:
         position: Point,
         objective: MissionTarget,
     ) -> FlightWaypoint:
-        alt = self.get_combat_altitude
-        if ingress_type in [
-            FlightWaypointType.INGRESS_CAS,
-            FlightWaypointType.INGRESS_OCA_AIRCRAFT,
-            FlightWaypointType.INGRESS_ARMED_RECON,
-        ]:
-            alt = self._adjust_altitude_for_clouds(alt)
+        alt = self.attack_altitude(ingress_type, self.get_combat_altitude)
 
         alt_type: AltitudeReference = "BARO"
         if self.is_helo or self.flight.is_hercules:
@@ -286,18 +296,28 @@ class WaypointBuilder:
             targets=objective.strike_targets,
         )
 
+    def attack_altitude(
+        self, ingress_type: FlightWaypointType, alt: Distance
+    ) -> Distance:
+        """`alt`, or lower where the attack has to stay below the clouds."""
+        if self.is_helo or ingress_type not in BELOW_CLOUDS:
+            return alt
+        return self._adjust_altitude_for_clouds(alt)
+
+    @property
+    def is_overcast(self) -> bool:
+        clouds = self.flight.coalition.game.conditions.weather.clouds
+        return clouds is not None and (
+            clouds.preset is not None
+            and "overcast" in clouds.preset.description.lower()
+            or clouds.density > 5
+        )
+
     def _adjust_altitude_for_clouds(self, alt: Distance) -> Distance:
-        weather = self.flight.coalition.game.conditions.weather
-        max_alt = feet(math.inf)
-        if weather.clouds and (
-            weather.clouds.preset
-            and "overcast" in weather.clouds.preset.description.lower()
-            or weather.clouds.density > 5
-        ):
-            max_alt = meters(
-                max(feet(500).meters, weather.clouds.base - feet(500).meters)
-            )
-        return min(alt, max_alt)
+        clouds = self.flight.coalition.game.conditions.weather.clouds
+        if clouds is None or not self.is_overcast:
+            return alt
+        return min(alt, meters(max(feet(500).meters, clouds.base - feet(500).meters)))
 
     def egress(self, position: Point, target: MissionTarget) -> FlightWaypoint:
         alt_type: AltitudeReference = "BARO"

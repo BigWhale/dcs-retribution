@@ -5,7 +5,7 @@ from typing import Type
 
 from game.theater import FrontLine
 from game.utils import Distance, Speed
-from .capbuilder import CapBuilder
+from .capbuilder import CapBuilder, cap_engagement_distance
 from .invalidobjectivelocation import InvalidObjectiveLocation
 from .patrolling import PatrollingFlightPlan, PatrollingLayout
 from .waypointbuilder import WaypointBuilder
@@ -28,7 +28,7 @@ class BarCapFlightPlan(PatrollingFlightPlan[PatrollingLayout]):
 
     @property
     def engagement_distance(self) -> Distance:
-        return self.flight.coalition.doctrine.cap_engagement_range
+        return cap_engagement_distance(self.flight, self.layout)
 
 
 class Builder(CapBuilder[BarCapFlightPlan, PatrollingLayout]):

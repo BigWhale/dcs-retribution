@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Type
 
 from game.utils import Distance, Speed
-from .capbuilder import CapBuilder
+from .capbuilder import CapBuilder, cap_engagement_distance
 from .patrolling import PatrollingFlightPlan, PatrollingLayout
 from .waypointbuilder import WaypointBuilder
 
@@ -58,7 +58,7 @@ class TarCapFlightPlan(PatrollingFlightPlan[TarCapLayout]):
 
     @property
     def engagement_distance(self) -> Distance:
-        return self.flight.coalition.doctrine.cap_engagement_range
+        return cap_engagement_distance(self.flight, self.layout)
 
     @staticmethod
     def builder_type() -> Type[Builder]:

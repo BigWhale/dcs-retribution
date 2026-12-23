@@ -1,8 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Type
+from datetime import datetime, timedelta
+from typing import Optional, Type
 
+from .aewc import AewcFlightPlan
 from .airassault import AirAssaultLayout
 from .airlift import AirliftLayout
 from .formationattack import (
@@ -10,6 +11,7 @@ from .formationattack import (
     FormationAttackFlightPlan,
     FormationAttackLayout,
 )
+from .theaterrefueling import TheaterRefuelingFlightPlan
 from .waypointbuilder import WaypointBuilder
 from .. import FlightType
 from ..packagewaypoints import PackageWaypoints
@@ -20,6 +22,65 @@ class EscortFlightPlan(FormationAttackFlightPlan):
     @staticmethod
     def builder_type() -> Type[Builder]:
         return Builder
+
+    @property
+    def _support_plan(self) -> Optional[AewcFlightPlan | TheaterRefuelingFlightPlan]:
+        """The plan of the AWACS or tanker escorted, if it is one."""
+        primary = self.package.primary_flight
+        if primary is None or primary is self.flight:
+            return None
+        plan = primary.flight_plan
+        if isinstance(plan, (AewcFlightPlan, TheaterRefuelingFlightPlan)):
+            return plan
+        return None
+
+    def _takeoff_after(
+        self, plan: AewcFlightPlan | TheaterRefuelingFlightPlan
+    ) -> timedelta:
+        """How long after the AWACS or tanker the escort takes off, to be at the join
+        when it passes there."""
+        leg = plan.travel_time_between_waypoints(
+            plan.layout.departure, self.layout.join
+        )
+        return (
+            timedelta(seconds=int(leg.total_seconds()))
+            + self.tot_offset
+            - self._travel_time_to_waypoint(self.layout.join)
+        )
+
+    @property
+    def tot(self) -> datetime:
+        # The package's time over target is when an AWACS or tanker reaches its track,
+        # far from the join. All times here follow from the join instead.
+        if self._support_plan is None:
+            return super().tot
+        return (
+            self.takeoff_time()
+            + self._travel_time_to_waypoint(self.layout.join)
+            + self.total_time_between_waypoints(self.layout.join, self.layout.ingress)
+            + self.total_time_between_waypoints(
+                self.layout.ingress, self.target_area_waypoint
+            )
+        )
+
+    def takeoff_time(self) -> datetime:
+        plan = self._support_plan
+        if plan is None:
+            return super().takeoff_time()
+        return plan.takeoff_time() + self._takeoff_after(plan)
+
+    def minimum_duration_from_start_to_tot(self) -> timedelta:
+        plan = self._support_plan
+        if plan is None:
+            return super().minimum_duration_from_start_to_tot()
+        return (
+            plan._travel_time_to_waypoint(plan.tot_waypoint)
+            - plan.tot_offset
+            - self._takeoff_after(plan)
+            + self.estimate_startup()
+            + self.estimate_ground_ops()
+            + self.estimate_takeoff_time()
+        )
 
     @property
     def split_time(self) -> datetime:
