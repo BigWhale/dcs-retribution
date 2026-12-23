@@ -26,17 +26,15 @@ from datetime import datetime
 from enum import Enum, auto
 from typing import Optional, TYPE_CHECKING
 
-from game.commander.missionproposals import ProposedFlight
 from game.theater import Player
 from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
 from game.warcommander.decide import in_order
-from game.warcommander.limit import ai_aircraft, has_begun, room_for
+from game.warcommander.limit import has_begun, room_for
 from game.warcommander.needs import Need, NeedKey, NeedKind, find_needs, reaches
 from game.warcommander.planner import (
     PackagePlanner,
     Proposals,
     Size,
-    drop_sead,
     has_sizes,
     resized,
     take_apart,
@@ -217,28 +215,11 @@ class _Trials:
 
     def _can_plan(self, need: Need, proposals: Proposals) -> bool:
         room = room_for(self.game, self.player, need)
-
-        def fits(package: Package) -> bool:
-            return ai_aircraft(package) <= room
-
-        # Planning takes long, and at the limit no need would pass.
-        if all(_least_aircraft(flights) > room for flights in proposals):
-            return False
-        package = self.planner.plan(
-            need, proposals, lambda package: drop_sead(package, fits)
-        ).package
+        package = self.planner.plan_within(need, proposals, room).package
         if package is None:
             return False
-        fitted = fits(package)
         take_apart(package)
-        return fitted
-
-
-def _least_aircraft(flights: list[ProposedFlight]) -> int:
-    """The aircraft of the flights that the package always has."""
-    return sum(
-        f.num_aircraft for f in flights if f.escort_type is None and not f.optional
-    )
+        return True
 
 
 def _plan_text(

@@ -183,6 +183,41 @@ def run_pass(
     return result
 
 
+def add_package(
+    game: Game, player: Player, ato: AtoPort, package: Package, need: Need
+) -> None:
+    """Puts the package planned for the need into the ATO, as the commander's."""
+    package.need = need.key
+    ato.add(package)
+    game.war.side(player).packages[need.key] = package
+    flights = ", ".join(
+        f"{f.flight_type} {f.count} x {f.unit_type}" for f in package.flights
+    )
+    log.info(
+        f"Commander: {side_name(player)}: added {describe(need)}: {flights}, "
+        f"TOT {package.time_over_target:%H:%M:%S}"
+    )
+
+
+def cancel_package(
+    game: Game, player: Player, ato: AtoPort, package: Package, why: str
+) -> bool:
+    """Cancels a waiting package of the commander, so its need does not wait; False
+    when it is left alone."""
+    key = package.need
+    assert key is not None
+    if not ato.cancel(package):
+        return False
+    packages = game.war.side(player).packages
+    if packages.get(key) is package:
+        del packages[key]
+    log.info(
+        f"Commander: {side_name(player)}: cancelled {key.kind.name} "
+        f"{package.target.name}: {why}"
+    )
+    return True
+
+
 def hand_over(player: Player, package: Package, now: datetime) -> None:
     """The commander's package is the user's, who edited it, from now on: as one
     planned by hand, it is neither cancelled nor held to the limit any more.
@@ -505,32 +540,13 @@ class _Pass:
                 package.remove_flight(flight)
 
     def _add(self, package: Package, need: Need) -> None:
-        package.need = need.key
-        self.ato.add(package)
-        self.side.packages[need.key] = package
+        add_package(self.game, self.player, self.ato, package, need)
         self.result.added.append(package)
-        flights = ", ".join(
-            f"{f.flight_type} {f.count} x {f.unit_type}" for f in package.flights
-        )
-        log.info(
-            f"Commander: {side_name(self.player)}: added {describe(need)}: {flights}, "
-            f"TOT {package.time_over_target:%H:%M:%S}"
-        )
 
     def _cancel(self, package: Package, why: str) -> bool:
-        """Cancels a waiting package of the commander, so its need does not
-        wait; False when it is left alone."""
-        key = package.need
-        assert key is not None
-        if not self.ato.cancel(package):
+        if not cancel_package(self.game, self.player, self.ato, package, why):
             return False
-        if self.side.packages.get(key) is package:
-            del self.side.packages[key]
         self.result.cancelled.append(package)
-        log.info(
-            f"Commander: {side_name(self.player)}: cancelled {key.kind.name} "
-            f"{package.target.name}: {why}"
-        )
         return True
 
     def _below(self, need: Need) -> list[Package]:

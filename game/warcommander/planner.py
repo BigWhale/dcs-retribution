@@ -36,7 +36,7 @@ from game.profiling import MultiEventTracer
 from game.settings import AutoAtoBehavior
 from game.squadrons import Pilot, Squadron
 from game.theater import Player
-from game.warcommander.limit import earliest_tot
+from game.warcommander.limit import ai_aircraft, earliest_tot
 from game.warcommander.needs import Need, NeedKey, NeedKind, propose
 from game.warcommander.warstate import Reason
 
@@ -186,6 +186,22 @@ class PackagePlanner:
             settings.auto_ato_behavior = behavior
             self.coalition.procurement_requests = requests
 
+    def plan_within(self, need: Need, proposals: Proposals, room: int) -> Planned:
+        """As `plan`, with at most `room` aircraft: SEAD flights that the package can
+        do without are dropped for it; `TOO_BIG` when that is not enough."""
+
+        def fits(package: Package) -> bool:
+            return ai_aircraft(package) <= room
+
+        # Planning takes long, and at the limit no package would fit.
+        if proposals and all(_least_aircraft(flights) > room for flights in proposals):
+            return Planned(None, Reason.TOO_BIG)
+        planned = self.plan(need, proposals, lambda package: drop_sead(package, fits))
+        if planned.package is not None and not fits(planned.package):
+            take_apart(planned.package)
+            return Planned(None, Reason.TOO_BIG)
+        return planned
+
     def _plan_first(
         self, need: Need, proposals: Proposals, fulfiller: PackageFulfiller
     ) -> tuple[Optional[Package], tuple[FlightType, ...]]:
@@ -255,6 +271,13 @@ def drop_sead(package: Package, fits: Callable[[Package], bool]) -> None:
         if fits(package):
             return
         package.remove_flight(flight)
+
+
+def _least_aircraft(flights: list[ProposedFlight]) -> int:
+    """The aircraft of the flights that the package always has."""
+    return sum(
+        f.num_aircraft for f in flights if f.escort_type is None and not f.optional
+    )
 
 
 def take_apart(package: Package) -> None:

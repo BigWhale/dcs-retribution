@@ -77,7 +77,12 @@ def decide(
     ato = PlainAto(game, player)
     ato.in_dialog = in_dialog
     result = run_pass(game, player, clock(game, minutes), ato, launching)
+    assert_books_hold(game)
+    return result
 
+
+def assert_books_hold(game: Game) -> None:
+    """The flights in the ATOs hold all the aircraft and pilots that are not free."""
     held: dict[Squadron, int] = {s: 0 for s in squadrons(game)}
     flights = {f for c in game.coalitions for p in c.ato.packages for f in p.flights}
     for flight in flights:
@@ -86,7 +91,6 @@ def decide(
         assert squadron.untasked_aircraft == squadron.owned_aircraft - count
         assert len(squadron.available_pilots) == len(squadron.active_pilots) - count
     assert set(game.db.flights.objects.values()) == flights
-    return result
 
 
 def clock(game: Game, minutes: float) -> datetime:

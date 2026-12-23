@@ -20,6 +20,7 @@ from tests.conftest import plan_by_hand
 from tests.warcommander.test_decide import (
     blue_squadron,
     clock,
+    disband_all,
     equip,
     game,  # noqa: F401
     let_wait,
@@ -176,6 +177,21 @@ def test_report(game: Game) -> None:
     offered = [f"  {line.id} {line.text}" for line in menu.lines]
     assert part(report, "MENU") == [*offered, "  (12 more targets left out)"]
     assert any("tried 13:10: not destroyed, 3 of 8 lost" in line for line in offered)
+
+
+@pytest.mark.parametrize("task", [FlightType.SEAD_ESCORT, FlightType.SEAD_SWEEP])
+def test_report_counts_sead_squadrons(game: Game, task: FlightType) -> None:
+    disband_all(game)
+    squadron = blue_squadron(game, FlightType.STRIKE)
+    equip(game, squadron, 5, FlightType.STRIKE, task)
+    squadron.primary_task = task
+
+    report = write_report(
+        game, Player.BLUE, clock(game, 0), Menu([], 0), in_the_air(game), launching=()
+    )
+
+    ready = part(report, "READY AIRCRAFT")
+    assert ready == [f"  {squadron.location.name}: SEAD 5 (+0)"]
 
 
 def test_report_has_no_empty_parts(game: Game) -> None:

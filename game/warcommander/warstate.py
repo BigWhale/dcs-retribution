@@ -36,7 +36,7 @@ class Reason(Enum):
     SHARE = auto()
     #: Enough of the commander's packages wait already.
     QUEUE = auto()
-    #: Its package alone is over the limit.
+    #: Its package alone is over the limit; a general's, with all that waits and flies.
     TOO_BIG = auto()
     #: As `game.commander.packagefulfiller.Refusal`.
     NO_AIRCRAFT = auto()

@@ -66,6 +66,16 @@ _SYSTEM_TEXT = Path("resources/commander/orders.md")
 
 _AirDefence = Union[IadsGroundObject, NavalGroundObject]
 
+#: The primary tasks of the squadrons that count as SEAD.
+_SEAD_TASKS = frozenset(
+    {
+        FlightType.SEAD,
+        FlightType.SEAD_ESCORT,
+        FlightType.SEAD_SWEEP,
+        FlightType.DEAD,
+    }
+)
+
 #: The kinds whose packages stay for a time.
 _STAYING = STATIONS | {NeedKind.CAS}
 
@@ -379,7 +389,7 @@ def _role(squadron: Squadron) -> Optional[str]:
     task = squadron.primary_task
     if task.is_air_to_air:
         return "fighter"
-    if task in (FlightType.SEAD, FlightType.DEAD):
+    if task in _SEAD_TASKS:
         return "SEAD"
     return "strike" if task.is_air_to_ground else None
 
