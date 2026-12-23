@@ -134,22 +134,79 @@ def test_custom_payload_targeting_pods_do_not_fall_back_to_unknown() -> None:
     )
 
 
-@pytest.mark.parametrize("dcs_id", ["Mi-24P", "Su-17M4"])
-def test_loadouts_fit_their_pylons(
-    dcs_id: str, saved_games: Path, monkeypatch: pytest.MonkeyPatch
+# Loadouts of stock aircraft with a pylon that is not corrected, and why. One
+# that starts to fit has to leave this list.
+UNCORRECTED = {
+    # pydcs lacks these: DCS has the ids on these pylons.
+    ("Mi-8MT", "Retribution Air Assault"): {3, 4},
+    ("SA342Mistral", "CAP"): {1, 2, 3, 4},
+    ("SA342Mistral", "CAS"): {1, 2, 3, 4},
+    ("SA342Mistral", "SEAD"): {1, 2, 3, 4},
+    ("SA342Mistral", "STRIKE"): {1, 2, 3, 4},
+    # A single Mistral where DCS has another Mistral id, which pydcs lacks.
+    ("SA342Mistral", "ANTISHIP"): {1, 2, 3, 4},
+    # The aircraft never carried the HARM in pydcs.
+    ("F-16A", "SEAD"): {3, 8},
+    ("F-16A", "Retribution SEAD Sweep"): {4, 7},
+    ("F-16A MLU", "SEAD"): {3, 8},
+    ("F-16A MLU", "Retribution SEAD Sweep"): {4, 7},
+    # DCS took the weapon off the pylon: only another weapon or number fits.
+    ("MQ-9 Reaper", "CAS"): {1, 4},  # 4 Hellfires, now 2
+    ("MiG-25RBT", "Retribution BARCAP"): {1, 4},  # 1 R-60M, now 2
+    ("Mi-28N", "CAS"): {1, 4},  # 8 Shturm, now 8 Ataka
+    ("Mi-28N", "ANTISHIP"): {1, 4},
+    ("Mi-28N", "SEAD"): {1, 4},
+    ("Mi-28N", "CAP"): {1, 4},  # gun pods, now on the inner pylons only
+    # An empty id instead of a weapon.
+    ("MosquitoFBMkVI", "Retribution Anti-ship"): {1, 2},
+    ("MosquitoFBMkVI", "Retribution BAI"): {1, 2},
+    ("MosquitoFBMkVI", "Retribution CAS"): {1, 2},
+    ("MosquitoFBMkVI", "Retribution DEAD"): {1, 2},
+    ("MosquitoFBMkVI", "Retribution OCA/Aircraft"): {1, 2},
+    ("Tornado GR4", "Retribution DEAD"): {4, 9},
+    ("Tornado GR4", "Retribution SEAD"): {5, 6, 7, 8},
+    ("Tornado IDS", "STRIKE"): {5, 6, 7, 8},
+}
+
+
+def test_stock_loadouts_fit_their_pylons(
+    saved_games: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     folder = Path("resources/customized_payloads")
     monkeypatch.setattr(PayloadDirectories, "payload_dirs", lambda: [folder])
     monkeypatch.setattr(FlyingType, "_payload_cache", None)
-    aircraft = next(a for a in AircraftType.iter_all() if a.dcs_unit_type.id == dcs_id)
-    monkeypatch.setattr(aircraft.dcs_unit_type, "payloads", None)
+    stock = {
+        a.dcs_unit_type.id: a
+        for a in AircraftType.iter_all()
+        if a.dcs_unit_type.__module__ in ("dcs.planes", "dcs.helicopters")
+    }
 
-    loadouts = list(Loadout.iter_for_aircraft(aircraft))
+    # Not through Loadout: it skips a whole loadout with an unknown id in it.
+    seen = set()
+    wrong: dict[tuple[str, str], set[int]] = {}
+    for dcs_id, aircraft in stock.items():
+        monkeypatch.setattr(aircraft.dcs_unit_type, "payloads", None)
+        for name, payload in aircraft.dcs_unit_type.load_payloads().items():
+            seen.add(dcs_id)
+            for entry in payload["pylons"].values():
+                weapon = Weapon.with_clsid(entry["CLSID"])
+                pylon = Pylon.for_aircraft(aircraft, entry["num"])
+                if weapon is None or not pylon.can_equip(weapon):
+                    wrong.setdefault((dcs_id, name), set()).add(entry["num"])
 
-    assert loadouts
-    assert [
-        (loadout.name, number, weapon)
-        for loadout in loadouts
-        for number, weapon in loadout.pylons.items()
-        if weapon is None or not Pylon.for_aircraft(aircraft, number).can_equip(weapon)
-    ] == []
+    assert {"Mi-24P", "Su-17M4", "MiG-29 Fulcrum", "Mirage-F1CE"} <= seen
+    assert wrong == UNCORRECTED
+
+
+def test_corrected_loadout_keeps_its_era(saved_games: Path) -> None:
+    fulcrum = next(
+        a for a in AircraftType.iter_all() if a.dcs_unit_type.id == "MiG-29 Fulcrum"
+    )
+    bomb = Weapon.with_clsid("{AB_BETAB-500SHP_BDZ-UMK2-B}")
+    faction = SimpleNamespace(weapons_introduction_year_overrides={})
+
+    degraded = Loadout("Test", {3: bomb}, date=None).degrade_for_date(
+        fulcrum, date(1985, 1, 1), faction  # type: ignore[arg-type]
+    )
+
+    assert degraded.pylons[3] == Weapon.with_clsid("{AB_FAB-500_BDZ-UMK2-B}")
