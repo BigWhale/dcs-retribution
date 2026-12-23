@@ -62,6 +62,7 @@ from game.dcs.groundunittype import GroundUnitType
 from game.game import Game
 from game.migrator import Migrator
 from game.missiongenerator.companionmarker import add_mission_marker
+from game.missiongenerator.motorpoolpopulator import motorpools_at
 from game.sim.missionsimulation import MissionSimulation
 from game.squadrons import Pilot, Squadron
 from game.squadrons.pilot import PilotStatus
@@ -1644,3 +1645,34 @@ def test_wreck_once_per_name(live: Live) -> None:
     wrecks = game.get_destroyed_units()[before:]
     assert [w["x"] for w in wrecks] == [1000.0, 1200.0]
     assert "Script tank 1" not in game.live.dead
+
+
+def test_motorpool_loss_reconciles_the_depot(saved_games: Path, tmp_path: Path) -> None:
+    game = new_game(
+        dynamic=True,
+        squadrons_start_full=True,
+        campaign_file=Path("resources/campaigns/exercise_bright_star.yaml"),
+    )
+    game.settings.motorpool_spawn_cap = 1000  # every reserve vehicle is drawn
+    game.pass_turn(no_action=True)
+    game.live.new_marker()
+    depots = [
+        tgo
+        for cp in game.theater.controlpoints
+        if cp.captured is not Player.NEUTRAL
+        for tgo in motorpools_at(cp)
+    ]
+    base = depots[0].control_point
+    base.base.commission_units({next(iter(game.red.faction.frontline_units)): 4})
+    sim = generate_starting_mission(game, tmp_path)
+    assert sim.unit_map is not None
+    game.live.name_map = LiveUnitMap.from_generation(sim.unit_map, game)
+    name = next(n for n, u in sim.unit_map.motorpool_units.items() if u.origin is base)
+    armor = base.base.total_armor
+    drawn = sum(1 for tgo in motorpools_at(base) for _ in tgo.units)
+
+    batch = apply_entries(game, [log(1, "dead", name)])
+
+    assert base.base.total_armor == armor - 1
+    assert sum(1 for tgo in motorpools_at(base) for _ in tgo.units) == drawn - 1
+    assert depots[0] in batch.events.updated_tgos

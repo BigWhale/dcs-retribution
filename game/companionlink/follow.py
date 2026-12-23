@@ -98,9 +98,11 @@ def movements(
     campaign or has no tick or name map. Worked out once per tick, from
     `snapshot` when that is the tick's, else the tick is parsed again."""
     global _memo
+    if not game.dynamic_campaign:
+        return {}
     tick = game.live.tick
     name_map = game.live.name_map
-    if not game.dynamic_campaign or tick is None or not name_map.theater_objects:
+    if tick is None or not name_map.theater_objects:
         return {}
     if _memo is not None and _memo[0] is tick:
         return _memo[1]

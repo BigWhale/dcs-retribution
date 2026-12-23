@@ -52,7 +52,7 @@ from game.game import Game
 from game.missiongenerator import MissionGenerator
 from game.sim.missionsimulation import MissionSimulation
 from game.squadrons import Squadron
-from game.theater import Airfield, ControlPoint, Fob
+from game.theater import Airfield, ControlPoint, Fob, Player
 from game.theater.theatergroundobject import ShipGroundObject
 from game.transfers import TransferOrder
 from qt_ui.dialogs import planning_locked
@@ -826,12 +826,15 @@ def sea(saved_games: Path, sea_miz: Path) -> Game:
     dhafra, maktoum = base(game, "Al Dhafra AFB"), base(game, "FOB Al Maktoum")
     red_types = list(dhafra.base.armor)
     game.red.transfers.new_transfer(
-        TransferOrder(dhafra, maktoum, {red_types[0]: 2, red_types[-1]: 2}),
+        TransferOrder(
+            dhafra, maktoum, {red_types[0]: 2, red_types[-1]: 2}, player=Player.RED
+        ),
         game.conditions.start_time,
     )
     bandar.base.commission_units({red_types[0]: 4})
     game.blue.transfers.new_transfer(
-        TransferOrder(bandar, kish, {red_types[0]: 4}), game.conditions.start_time
+        TransferOrder(bandar, kish, {red_types[0]: 4}, player=Player.BLUE),
+        game.conditions.start_time,
     )
     game.live.new_marker()
     sim = generate_starting_mission(game, sea_miz.parent)

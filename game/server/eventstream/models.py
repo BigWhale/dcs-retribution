@@ -146,7 +146,7 @@ class GameUpdateEventsJs(BaseModel):
             deleted_front_lines=events.deleted_front_lines,
             updated_tgos=[
                 TgoJs.for_tgo(tgo, marker_movement(tgo, moves))
-                for tgo in events.updated_tgos
+                for tgo in sorted(events.updated_tgos, key=lambda tgo: tgo.id)
             ],
             updated_control_points=[
                 ControlPointJs.for_control_point(cp, marker_movement(cp, moves))

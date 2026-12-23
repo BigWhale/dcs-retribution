@@ -62,7 +62,12 @@ def send(game: Game, origin: str, destination: str) -> None:
     start = base(game, origin)
     start.base.commission_units({tank(game): 2})
     game.coalition_for(start.captured).transfers.new_transfer(
-        TransferOrder(start, base(game, destination), {tank(game): 2}),
+        TransferOrder(
+            start,
+            base(game, destination),
+            {tank(game): 2},
+            player=start.captured,
+        ),
         game.conditions.start_time,
     )
 

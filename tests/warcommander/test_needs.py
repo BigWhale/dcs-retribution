@@ -259,7 +259,8 @@ def send_convoy(game: Game) -> tuple[Convoy, GroundUnitType]:
     tank = next(iter(game.red.faction.frontline_units))
     origin.base.commission_units({tank: 2})
     game.red.transfers.new_transfer(
-        TransferOrder(origin, front, {tank: 2}), game.conditions.start_time
+        TransferOrder(origin, front, {tank: 2}, player=Player.RED),
+        game.conditions.start_time,
     )
     [convoy] = game.red.transfers.convoys
     return convoy, tank

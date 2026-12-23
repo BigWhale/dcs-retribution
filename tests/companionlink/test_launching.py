@@ -19,6 +19,7 @@ from game.ato.flight import Flight
 from game.coalition import Coalition
 from game.companionlink.launching import due_flights, overdue_flights
 from game.companionlink.liveunitmap import LiveUnitMap
+from game.sim import GameUpdateEvents
 from game.transfers import TransferOrder
 from game.unitmap import UnitMap
 
@@ -249,7 +250,7 @@ def coalition(dynamic: bool, calls: list[str]) -> Coalition:
 
 def test_dynamic_initialize_turn_keeps_ato() -> None:
     calls: list[str] = []
-    coalition(True, calls).initialize_turn(is_turn_0=False)
+    coalition(True, calls).initialize_turn(False, GameUpdateEvents())
     assert "ato.clear" not in calls
     assert "air_wing.reset" not in calls
     assert "air_wing.reset_keeping_ato" in calls
@@ -257,7 +258,7 @@ def test_dynamic_initialize_turn_keeps_ato() -> None:
     assert "plan_procurement" in calls
 
     calls = []
-    coalition(False, calls).initialize_turn(is_turn_0=False)
+    coalition(False, calls).initialize_turn(False, GameUpdateEvents())
     assert "ato.clear" in calls
     assert "air_wing.reset" in calls
     assert "air_wing.reset_keeping_ato" not in calls
