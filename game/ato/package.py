@@ -73,6 +73,9 @@ class Package(RadioFrequencyContainer):
         # One of its aircraft has been in the air, in the dynamic campaign's running
         # mission.
         self.flown = False
+        # The attack of its main flight is over, in the dynamic campaign's running
+        # mission; its aircraft may still be on their way home.
+        self.attack_over = False
         # Since when a commander's package waits, though due, for room under the
         # limit of aircraft in the air; None while it does not.
         self.standby_since: Optional[datetime] = None

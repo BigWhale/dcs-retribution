@@ -13,7 +13,9 @@ refused.
 The shares are on what it has planned: waiting, on standby and flying, packages
 planned by hand included (`aircraft_planned`). Defence is CAP and CAS, AWACS has
 no share, all else is offence; escorts count with their package. A package that
-is to take over a station counts once the one before it has left.
+is to take over a station counts once the one before it has left. The same
+packages without the split are what the side is committed to
+(`aircraft_committed`).
 
 `earliest_tot` is the time over target of a package that is to go at once.
 """
@@ -166,6 +168,16 @@ def aircraft_planned(game: Game, player: Player, share: Share) -> int:
         ai_aircraft(package)
         for package in game.coalition_for(player).ato.packages
         if not package.takes_over and _package_share(package) is share
+    )
+
+
+def aircraft_committed(game: Game, player: Player) -> int:
+    """The side's AI aircraft that wait, are on standby or fly, those of packages
+    planned by hand too."""
+    return sum(
+        ai_aircraft(package)
+        for package in game.coalition_for(player).ato.packages
+        if not package.takes_over
     )
 
 

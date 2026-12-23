@@ -29,11 +29,10 @@ one, holds the places that come free: no need below it is planned, or small
 packages would take each place before there are enough. The side holds places for
 `HOLD`, whichever needs that helps, then lets go for as long.
 
-Of the SEAD flights proposed for a package only one is required, the first of
-`_SEAD` that can fly now; the others come with it when aircraft are left, as far as
-the limit and the share have room. An `AWACS` flies without its escort when no
-fighters are left for it, or when it would take those of a `CAP` that is due
-(`_spare_fighters`).
+Packages are planned by `PackagePlanner`. SEAD flights that a package can do without
+stay as far as the limit and the share have room. An `AWACS` flies without its
+escort when no fighters are left for it, or when it would take those of a `CAP` that
+is due (`_spare_fighters`).
 
 Packages planned by hand (`Package.need` is None) are counted and cover needs,
 but are never changed; neither is a package with a flight launched or on its
@@ -42,7 +41,6 @@ way.
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 import math
 import time
@@ -52,19 +50,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Optional, Protocol, TYPE_CHECKING
 
-from game.ato.flightplans.planningerror import PlanningError
 from game.ato.flighttype import FlightType
 from game.ato.packageschedule import package_start_time
-from game.commander.missionproposals import (
-    EscortType,
-    ProposedFlight,
-    ProposedMission,
-)
-from game.commander.packagefulfiller import PackageFulfiller, Refusal
-from game.orderedset import OrderedSet
-from game.profiling import MultiEventTracer
-from game.settings import AutoAtoBehavior
-from game.squadrons import Pilot, Squadron
+from game.squadrons import Pilot
 from game.theater import Airfield, ControlPoint, MissionTarget, OffMapSpawn, Player
 from game.warcommander.limit import (
     Share,
@@ -83,8 +71,18 @@ from game.warcommander.needs import (
     NeedKind,
     covers,
     find_needs,
-    propose,
     relieves,
+)
+from game.warcommander.planner import (
+    REFUSALS,
+    PackagePlanner,
+    SquadronBook,
+    describe,
+    drop_sead,
+    restore,
+    side_name,
+    squadron_books,
+    take_apart,
 )
 from game.warcommander.warstate import NeedStatus, Reason, escort_name
 
@@ -110,18 +108,6 @@ _STATIONS = frozenset({NeedKind.AWACS, NeedKind.CAP})
 
 #: The kinds that may push out a waiting offence package, as pinned needs may.
 _PUSHING = _STATIONS | {NeedKind.CAS}
-
-#: Which SEAD flight a package must have when radar SAMs reach its route: the first
-#: of these that is proposed and with which it can be planned. The SEAD escort goes
-#: with the main flight from join to split and fires at any SAM near it. The sweep
-#: covers only the surroundings of the target, SEAD only the target itself.
-_SEAD = (FlightType.SEAD_ESCORT, FlightType.SEAD_SWEEP, FlightType.SEAD)
-
-_REFUSALS = {
-    Refusal.NO_AIRCRAFT: Reason.NO_AIRCRAFT,
-    Refusal.NO_ESCORT: Reason.NO_ESCORT,
-    Refusal.PLAN_FAILED: Reason.PLAN_FAILED,
-}
 
 #: The kinds' place in the fixed order. `DEAD` on a site that blocks nothing
 #: comes last, `ANTISHIP` on ships that block something with the `DEAD`s that do
@@ -183,7 +169,7 @@ def run_pass(
     result = decision.result
     states = Counter(_state(status) for status in decision.side.statuses)
     log.info(
-        f"Commander: {_name(player)} pass ({why}), {len(decision.needs)} needs "
+        f"Commander: {side_name(player)} pass ({why}), {len(decision.needs)} needs "
         f"({', '.join(f'{count} {state}' for state, count in states.items())}), "
         f"{len(result.added)} added, {len(result.cancelled)} cancelled, {ms:.0f} ms"
     )
@@ -208,19 +194,9 @@ def hand_over(player: Player, package: Package, now: datetime) -> None:
         package.standby_since = None
     package.need = None
     log.info(
-        f"Commander: {_name(player)}: {key.kind.name} {package.target.name} is the "
+        f"Commander: {side_name(player)}: {key.kind.name} {package.target.name} is the "
         "user's now: they edited it"
     )
-
-
-@dataclass(frozen=True)
-class _SquadronBook:
-    """What a squadron had free at one moment."""
-
-    squadron: Squadron
-    aircraft: int
-    pilots: list[Pilot]
-    roster_size: int
 
 
 class _Pass:
@@ -243,7 +219,7 @@ class _Pass:
         self.result = PassResult()
         #: In the fixed order.
         self.needs: list[Need] = []
-        self._proposed: dict[NeedKey, list[list[ProposedFlight]]] = {}
+        self.planner = PackagePlanner(game, player, now)
         #: The escorts that the first plan of a need found no aircraft for; of its
         #: tries with one SEAD flight or another, the fewest.
         self._missing: dict[NeedKey, tuple[FlightType, ...]] = {}
@@ -301,7 +277,7 @@ class _Pass:
                 package.time_over_target = min(planned, earliest_tot(package, self.now))
                 if package.time_over_target < planned:
                     log.info(
-                        f"Commander: {_name(self.player)}: {package.need.kind.name} "
+                        f"Commander: {side_name(self.player)}: {package.need.kind.name} "
                         f"{package.target.name} goes at once, the one before it is "
                         f"gone: TOT {package.time_over_target:%H:%M:%S}"
                     )
@@ -329,7 +305,7 @@ class _Pass:
             package, reason = None, Reason.QUEUE
         else:
             package, reason = self._attempt(need, pinned)
-        if reason in _REFUSALS.values():
+        if reason in REFUSALS.values():
             self.side.cooldowns[need.key] = self.now + COOLDOWN
         if package is not None:
             self._add(package, need)
@@ -361,7 +337,7 @@ class _Pass:
         if queue_full and not below:
             return None, Reason.QUEUE
 
-        books = self._squadron_books()
+        books = squadron_books(self.coalition)
         package, reason = self._attempt(need, pinned)
         if package is not None:
             if not queue_full or self._replace(below, package, need, books):
@@ -375,7 +351,7 @@ class _Pass:
                 _lend_aircraft(other)
                 package, _ = self._attempt(need, pinned)
                 if package is None:
-                    _restore(books)
+                    restore(books)
                 elif self._replace([other], package, need, books):
                     return package, None
         return None, Reason.QUEUE if queue_full else reason
@@ -385,7 +361,7 @@ class _Pass:
         waiting: list[Package],
         package: Package,
         need: Need,
-        books: list[_SquadronBook],
+        books: list[SquadronBook],
     ) -> bool:
         """Cancels the first of the waiting packages that is not left alone, in
         favour of the need's package. When all are, that one is taken apart and
@@ -395,9 +371,9 @@ class _Pass:
         that the cancelled package gives back its aircraft and pilots, lent or
         not, exactly once; then the new one claims what it holds.
         """
-        _restore(books)
+        restore(books)
         for other in waiting:
-            if self._cancel(other, f"makes room for {_describe(need)}"):
+            if self._cancel(other, f"makes room for {describe(need)}"):
                 _claim_aircraft(package)
                 for uncovered in self.needs:
                     if uncovered.cover is other:
@@ -405,8 +381,8 @@ class _Pass:
                             (p for p in self.packages if covers(p, uncovered)), None
                         )
                 return True
-        _take_apart(package)
-        _restore(books)
+        take_apart(package)
+        restore(books)
         return False
 
     def _has_use_for(self, need: Need, package: Package) -> bool:
@@ -415,7 +391,7 @@ class _Pass:
         return any(
             flight.squadron.can_auto_assign(proposed.task)
             for flight in package.flights
-            for proposed in self._proposals(need)[0]
+            for proposed in self.planner.proposals(need)[0]
         )
 
     def _attempt(
@@ -423,14 +399,27 @@ class _Pass:
     ) -> tuple[Optional[Package], Optional[Reason]]:
         """The need's package, not in the ATO yet, or why there is none; then
         none of its aircraft stay claimed."""
-        package, reason = self._plan(need, pinned)
-        if package is not None:
+
+        def trim(package: Package) -> None:
+            if need.key.kind is NeedKind.AWACS:
+                self._spare_fighters(package)
+            else:
+                drop_sead(
+                    package,
+                    lambda p: self._over(need, ai_aircraft(p), pinned) is None,
+                )
+
+        planned = self.planner.plan(need, self.planner.proposals(need), trim)
+        package, reason = planned.package, planned.reason
+        if package is None:
+            self._missing.setdefault(need.key, planned.missing)
+        else:
             size = ai_aircraft(package)
             reason = self._over(need, size, pinned)
             if reason is Reason.SHARE:
                 self._hold_places(need, size)
             if reason is not None:
-                _take_apart(package)
+                take_apart(package)
                 package = None
         return package, reason
 
@@ -463,91 +452,6 @@ class _Pass:
         if since is None or self.now >= since + 2 * HOLD:
             since = self.side.holding_since = self.now
         return self.now < since + HOLD
-
-    def _plan(
-        self, need: Need, pinned: bool
-    ) -> tuple[Optional[Package], Optional[Reason]]:
-        """Plans the need's package with AI pilots and its time over target.
-
-        Whatever goes wrong, the settings, the purchase requests, and the free
-        aircraft and pilots of the squadrons are as before; pilots recruited for
-        it stay, free.
-        """
-        settings = self.game.settings
-        behavior = settings.auto_ato_behavior
-        requests = self.coalition.procurement_requests
-        books = self._squadron_books()
-        fulfiller = PackageFulfiller(
-            self.coalition, self.game.theater, self.game.db.flights, settings
-        )
-        package: Optional[Package] = None
-        settings.auto_ato_behavior = AutoAtoBehavior.Never
-        self.coalition.procurement_requests = OrderedSet()
-        try:
-            package = self._plan_first(need, fulfiller)
-            if package is None:
-                assert fulfiller.refusal is not None
-                return None, _REFUSALS[fulfiller.refusal]
-            if need.key.kind is NeedKind.AWACS:
-                self._spare_fighters(package)
-            else:
-                self._drop_sead(package, need, pinned)
-            package.time_over_target = earliest_tot(package, self.now)
-            if need.on_station_until is not None:
-                package.takes_over = True
-                package.time_over_target = max(
-                    package.time_over_target, need.on_station_until
-                )
-            return package, None
-        except Exception as ex:
-            if package is not None:
-                _take_apart(package)
-            # A flight that failed while it was created is in no package, but
-            # may hold aircraft.
-            _restore(books)
-            what = f"Commander: {_name(self.player)}: no plan for {_describe(need)}"
-            if isinstance(ex, PlanningError):
-                log.info(f"{what}: {ex}")
-            else:
-                log.exception(what)
-            return None, Reason.PLAN_FAILED
-        finally:
-            settings.auto_ato_behavior = behavior
-            self.coalition.procurement_requests = requests
-
-    def _plan_first(self, need: Need, fulfiller: PackageFulfiller) -> Optional[Package]:
-        """The first of the need's proposals that can be planned. None of them: as the
-        fulfiller left it with the last, a PlanningError included."""
-        proposals = self._proposals(need)
-        missing: list[tuple[FlightType, ...]] = []
-        for flights in proposals:
-            try:
-                package = fulfiller.plan_mission(
-                    ProposedMission(need.target, flights),
-                    purchase_multiplier=1,
-                    now=self.now,
-                    tracer=MultiEventTracer(),
-                )
-            except PlanningError:
-                if flights is proposals[-1]:
-                    raise
-                continue
-            if package is not None:
-                return package
-            missing.append(fulfiller.missing_escorts)
-            if fulfiller.refusal is Refusal.NO_AIRCRAFT:
-                break
-        self._missing.setdefault(need.key, min(missing, key=len))
-        return None
-
-    def _drop_sead(self, package: Package, need: Need, pinned: bool) -> None:
-        """Takes the SEAD flights but the first, the required one, off the package
-        until it fits the limit and the share."""
-        sead = [f for f in package.flights if f.flight_type in _SEAD]
-        for flight in reversed(sead[1:]):
-            if self._over(need, ai_aircraft(package), pinned) is None:
-                return
-            package.remove_flight(flight)
 
     def _spare_fighters(self, package: Package) -> None:
         """Takes the escort off an AWACS's package when fighters are short: its
@@ -593,7 +497,7 @@ class _Pass:
             f"{f.flight_type} {f.count} x {f.unit_type}" for f in package.flights
         )
         log.info(
-            f"Commander: {_name(self.player)}: added {_describe(need)}: {flights}, "
+            f"Commander: {side_name(self.player)}: added {describe(need)}: {flights}, "
             f"TOT {package.time_over_target:%H:%M:%S}"
         )
 
@@ -608,47 +512,10 @@ class _Pass:
             del self.side.packages[key]
         self.result.cancelled.append(package)
         log.info(
-            f"Commander: {_name(self.player)}: cancelled {key.kind.name} "
+            f"Commander: {side_name(self.player)}: cancelled {key.kind.name} "
             f"{package.target.name}: {why}"
         )
         return True
-
-    def _squadron_books(self) -> list[_SquadronBook]:
-        return [
-            _SquadronBook(
-                squadron,
-                squadron.untasked_aircraft,
-                list(squadron.available_pilots),
-                len(squadron.current_roster),
-            )
-            for squadron in self.coalition.air_wing.iter_squadrons()
-        ]
-
-    def _proposals(self, need: Need) -> list[list[ProposedFlight]]:
-        """The packages to try for the need, one for each SEAD flight that may be the
-        required one; the same for the whole pass: some flights are of a random size.
-        Those a package can do without come last."""
-        if need.key not in self._proposed:
-            flights = propose(need)
-            if need.key.kind is NeedKind.AWACS:
-                optional = [{FlightType.ESCORT}]
-            else:
-                sead = {f.task for f in flights if f.escort_type is EscortType.Sead}
-                optional = [
-                    sead - {task}
-                    for task in _SEAD
-                    if task in sead and self.coalition.air_wing.can_auto_plan(task)
-                ]
-            self._proposed[need.key] = [
-                [f for f in flights if f.task not in tasks]
-                + [
-                    dataclasses.replace(f, optional=True)
-                    for f in flights
-                    if f.task in tasks
-                ]
-                for tasks in optional or [set()]
-            ]
-        return self._proposed[need.key]
 
     def _below(self, need: Need) -> list[Package]:
         """The waiting offence packages ranked below the need, the lowest
@@ -682,18 +549,9 @@ class _Pass:
         return waiting >= QUEUE_SIZE
 
 
-def _restore(books: list[_SquadronBook]) -> None:
-    """Puts the squadrons' free aircraft and pilots back as they were; pilots
-    recruited since are free too."""
-    for book in books:
-        recruits = book.squadron.current_roster[book.roster_size :]
-        book.squadron.untasked_aircraft = book.aircraft
-        book.squadron.available_pilots = book.pilots + recruits
-
-
 def _lend_aircraft(package: Package) -> None:
     """Frees the aircraft and pilots of a package that keeps them, until
-    `_restore`."""
+    `restore`."""
     for flight in package.flights:
         flight.squadron.claim_inventory(-flight.count)
         flight.squadron.return_pilots(_pilots(flight))
@@ -714,12 +572,6 @@ def _claim_aircraft(package: Package) -> None:
 
 def _pilots(flight: Flight) -> list[Pilot]:
     return [pilot for pilot in flight.roster.iter_pilots() if pilot is not None]
-
-
-def _take_apart(package: Package) -> None:
-    """Gives the aircraft and pilots of a package outside the ATO back."""
-    for flight in list(package.flights):
-        package.remove_flight(flight)
 
 
 def _in_order(
@@ -760,14 +612,6 @@ def _in_order(
 
 def _is_fleet(target: MissionTarget) -> bool:
     return isinstance(target, ControlPoint) and target.is_fleet
-
-
-def _name(player: Player) -> str:
-    return "blue" if player.is_blue else "red"
-
-
-def _describe(need: Need) -> str:
-    return f"{need.key.kind.name} {need.target.name}"
 
 
 def _state(status: NeedStatus) -> str:

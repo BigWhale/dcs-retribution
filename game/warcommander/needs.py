@@ -157,9 +157,12 @@ class Need:
     on_station_until: Optional[datetime]
 
 
-def find_needs(game: Game, player: Player, now: datetime) -> list[Need]:
+def find_needs(
+    game: Game, player: Player, now: datetime, reattack: bool = False
+) -> list[Need]:
     """Everything the side needs at `now`, covered and blocked needs included,
-    each once; none for a side without bases. Changes nothing in the game."""
+    each once; none for a side without bases. With `reattack` a package whose attack
+    is over covers nothing any more. Changes nothing in the game."""
     finder = ObjectiveFinder(game, player)
     if next(finder.friendly_control_points(), None) is None:
         return []
@@ -195,7 +198,11 @@ def find_needs(game: Game, player: Player, now: datetime) -> list[Need]:
         )
         for key, (target, _) in targets.items()
     ]
-    packages = game.coalition_for(player).ato.packages
+    packages = [
+        package
+        for package in game.coalition_for(player).ato.packages
+        if not (reattack and package.attack_over)
+    ]
     for need in needs:
         covering = [package for package in packages if covers(package, need)]
         if need.key.kind in _STATIONS:
