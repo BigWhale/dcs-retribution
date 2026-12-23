@@ -1,0 +1,248 @@
+"""What a general reads before it orders, and the form of its answer."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from game.ato.flighttype import FlightType
+from game.companionlink.snapshot import LiveSnapshot, LiveUnit
+from game.game import Game
+from game.theater import Player
+from game.theater.theatergroundobject import SamGroundObject
+from game.warcommander.general import GeneralEvent
+from game.warcommander.limit import aircraft_committed
+from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
+from game.warcommander.needs import NeedKind, find_needs
+from game.warcommander.report import answer_schema, system_text, write_report
+from tests.conftest import plan_by_hand
+from tests.warcommander.test_decide import (
+    blue_squadron,
+    clock,
+    equip,
+    game,  # noqa: F401
+    let_wait,
+    only,
+    side,
+)
+from tests.warcommander.test_watch import launch
+
+HEADINGS = (
+    "SIDE ",
+    "SINCE ",
+    "Your staff commanded ",
+    "YOUR PLAN: ",
+    "YOUR LAST ORDERS: ",
+    "RAIDS",
+    "BASES",
+    "READY AIRCRAFT",
+    "OUR FLIGHTS",
+    "ENEMY AIR DEFENCES AND TARGETS",
+    "MENU",
+)
+
+
+def in_the_air(game: Game, *names: str, side: int = 2) -> LiveSnapshot:
+    units = tuple(
+        LiveUnit(name, name[:-2], "plane", "F", side, 0, 0, 0, 0, 200, True, None)
+        for name in names
+    )
+    return LiveSnapshot(0, "b1", 1, 0, units, 0, abs_time=clock(game, 0))
+
+
+def headings(report: str) -> list[str]:
+    """The parts of the report in their order. Every other line is indented."""
+    lines = [line for line in report.splitlines() if not line.startswith("  ")]
+    return [next(h for h in HEADINGS if line.startswith(h)) for line in lines]
+
+
+def part(report: str, heading: str) -> list[str]:
+    """The lines under the heading."""
+    lines = report.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith(heading)) + 1
+    end = start
+    while end < len(lines) and lines[end].startswith("  "):
+        end += 1
+    return lines[start:end]
+
+
+def test_report(game: Game) -> None:
+    now = clock(game, 20)
+    first, second, *_ = [s.need for s in only(game, NeedKind.CAP)]
+    dead = next(
+        s.need
+        for s in side(game).statuses
+        if isinstance(s.need.target, SamGroundObject)
+        and any(key.kind is NeedKind.RUNWAY for key in s.need.opens)
+    )
+    side(game).forbidden_kinds.clear()
+    fighters = blue_squadron(game, FlightType.BARCAP)
+    equip(game, fighters, 9, FlightType.BARCAP)
+    fighters.begin_turnaround(1, clock(game, 40))
+    # One of a CAP's two aircraft is lost, the other on station.
+    flying = let_wait(game, first, fighters, 2, FlightType.BARCAP)
+    flying.time_over_target = clock(game, 10)
+    waiting = let_wait(game, second, fighters, 2, FlightType.BARCAP)
+    waiting.time_over_target = clock(game, 120)
+    for package in (flying, waiting):
+        package.flights[0].recreate_flight_plan()
+    launch(game, flying.flights[0], "A")
+    game.live.dead.add("A-2")
+    by_hand = plan_by_hand(game, 1, fighters)
+    striker = blue_squadron(game, FlightType.STRIKE)
+    attack = let_wait(game, dead, striker, 2, FlightType.DEAD)
+    attack.flights[0].launched = True
+    attack.attack_over = True
+
+    general = side(game).general
+    general.asked_at = clock(game, 8)
+    general.plan = "Open the way: the big site, then CAS."
+    general.results = ["DEAD X NORMAL: done", "CAP Y: refused, no aircraft"]
+    general.events = [GeneralEvent(clock(game, 12), "we lost X", urgent=True)]
+    general.stood_in = clock(game, 2), clock(game, 7)
+    general.attempts[dead.key] = ["13:10: not destroyed, 3 of 8 lost"]
+    built = build_menu(game, Player.BLUE, now, launching=())
+    menu = Menu(built.lines, left_out=12)
+
+    report = write_report(
+        game, Player.BLUE, now, menu, in_the_air(game, "A-1"), launching=()
+    )
+
+    lines = report.splitlines()
+    assert headings(report) == [h for h in HEADINGS if h != "RAIDS"]
+    assert lines[0] == (
+        f"SIDE BLUE | TIME {now:%H:%M} | aircraft up or waiting "
+        f"{aircraft_committed(game, Player.BLUE)} of 30"
+    )
+    assert lines[1:7] == [
+        f"SINCE {clock(game, 8):%H:%M}",
+        f"  {clock(game, 12):%H:%M} we lost X",
+        f"Your staff commanded from {clock(game, 2):%H:%M} to {clock(game, 7):%H:%M}",
+        "YOUR PLAN: Open the way: the big site, then CAS.",
+        "YOUR LAST ORDERS: DEAD X NORMAL: done | CAP Y: refused, no aircraft",
+        "BASES",
+    ]
+
+    bases = part(report, "BASES")
+    [front] = [line for line in bases if "front with" in line]
+    ours, enemy = [
+        next(cp for cp in game.theater.controlpoints if cp.name == name)
+        for name in ("FOB Ras Al Khaimah", "Al Minhad AFB")
+    ]
+    assert front.startswith("  FOB Ras Al Khaimah ours | no runway | ")
+    assert (
+        f"front with Al Minhad AFB, {ours.deployable_front_line_units} of our units "
+        f"against {enemy.deployable_front_line_units}"
+    ) in front
+    [covered] = [line for line in bases if line.startswith("  Al Minhad AFB ENEMY")]
+    assert f"| runway ok | {enemy.base.total_armor} units | under " in covered
+
+    [ready] = [
+        line
+        for line in part(report, "READY AIRCRAFT")
+        if line.startswith(f"  {fighters.location.name}: ")
+    ]
+    assert "fighter " in ready
+
+    kind = fighters.aircraft.display_name
+    start = waiting.flights[0].flight_plan.startup_time()
+    # The menu came first, and named the one that waits.
+    flights = part(report, "OUR FLIGHTS")
+    assert flights[0].startswith(
+        f"  F2 CAP {first.target.name}, 1 {kind}, in the air, on station until "
+    )
+    assert flights[1].startswith(
+        f"  F1 CAP {second.target.name}, 2 {kind}, waiting, leaves {start:%H:%M}, "
+        f"on station {clock(game, 120):%H:%M} to "
+    )
+    assert f" CAP {by_hand.package.target.name}, 1 {kind}, " in flights[2]
+    assert flights[2].endswith(", planned by the player")
+    assert flights[3].endswith("attack over, on its way home")
+    assert not any("planned by" in line for line in (*flights[:2], flights[3]))
+
+    targets = part(report, "ENEMY AIR DEFENCES AND TARGETS")
+    [site] = [line for line in targets if line.startswith(f"  {dead.target.name} at ")]
+    needs = {n.key: n for n in find_needs(game, Player.BLUE, now)}
+    for key in dead.opens:
+        if key.kind is not NeedKind.ARMOR:
+            assert needs[key].target.name in site.split(" | covers ")[1]
+    listed = "\n".join([*bases, *targets])
+    for need in needs.values():
+        if need.key.kind not in (NeedKind.AWACS, NeedKind.CAS, NeedKind.ARMOR):
+            assert need.target.name in listed
+
+    offered = [f"  {line.id} {line.text}" for line in menu.lines]
+    assert part(report, "MENU") == [*offered, "  (12 more targets left out)"]
+    assert any("tried 13:10: not destroyed, 3 of 8 lost" in line for line in offered)
+
+
+def test_report_has_no_empty_parts(game: Game) -> None:
+    menu = Menu([MenuLine("N1", Verb.PLAN, "CAP X")], left_out=0)
+
+    report = write_report(
+        game, Player.BLUE, clock(game, 0), menu, in_the_air(game), launching=()
+    )
+
+    assert headings(report) == [
+        "SIDE ",
+        "BASES",
+        "READY AIRCRAFT",
+        "ENEMY AIR DEFENCES AND TARGETS",
+        "MENU",
+    ]
+    assert part(report, "MENU") == ["  N1 CAP X"]
+
+
+@pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
+def test_report_says_nothing_hidden(game: Game, player: Player) -> None:
+    """The enemy's squadrons and flights are named nowhere, and change nothing."""
+    menu = build_menu(game, player, clock(game, 0), launching=())
+
+    def report() -> str:
+        return write_report(
+            game, player, clock(game, 0), menu, in_the_air(game, "E-1"), launching=()
+        )
+
+    before = report()
+    enemy = game.coalition_for(player.opponent)
+    squadron = next(
+        s
+        for s in enemy.air_wing.iter_squadrons()
+        if s.untasked_aircraft >= 4
+        and FlightType.BARCAP in s.auto_assignable_mission_types
+    )
+    launch(game, plan_by_hand(game, 1, squadron), "E")
+    squadron.untasked_aircraft = 0
+    squadron.begin_turnaround(2, clock(game, 30))
+
+    assert report() == before
+    own = {
+        s.aircraft.display_name
+        for s in game.coalition_for(player).air_wing.iter_squadrons()
+    }
+    for squadron in enemy.air_wing.iter_squadrons():
+        assert squadron.name not in before
+        if squadron.aircraft.display_name not in own:
+            assert squadron.aircraft.display_name not in before
+
+
+def test_schema(game: Game) -> None:
+    menu = build_menu(game, Player.BLUE, clock(game, 0), launching=())
+
+    schema = answer_schema(menu)
+
+    parts = ["assessment", "plan", "orders"]
+    assert schema["propertyOrdering"] == schema["required"] == parts
+    assert list(schema["properties"]) == parts
+    orders = schema["properties"]["orders"]
+    assert orders["maxItems"] == 8
+    order = orders["items"]["properties"]
+    assert order["id"]["enum"] == [line.id for line in menu.lines] != []
+    assert order["size"]["enum"] == ["LIGHT", "NORMAL", "HEAVY"]
+
+
+def test_system_text() -> None:
+    text = system_text()
+    assert text.startswith("You are the general of one side's air force")
+    assert text == Path("resources/commander/orders.md").read_text(encoding="utf-8")

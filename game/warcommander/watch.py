@@ -269,7 +269,7 @@ class WarWatch:
         for flight in flights:
             run = watched.runs.setdefault(id(flight), _Run())
             lead = next(
-                (units[n] for n in _living_names(game, flight) if n in units), None
+                (units[n] for n in living_names(game, flight) if n in units), None
             )
             if lead is not None and not run.past:
                 _follow(run, flight, lead, at)
@@ -323,11 +323,11 @@ def _living_main_flights(game: Game, package: Package, kind: NeedKind) -> list[F
         flight
         for flight in package.flights
         if is_main_flight(flight, kind)
-        and (not flight.launched or _living_names(game, flight))
+        and (not flight.launched or living_names(game, flight))
     ]
 
 
-def _living_names(game: Game, flight: Flight) -> list[str]:
+def living_names(game: Game, flight: Flight) -> list[str]:
     record = game.live
     return [n for n in record.name_map.flight_units(flight) if n not in record.dead]
 
