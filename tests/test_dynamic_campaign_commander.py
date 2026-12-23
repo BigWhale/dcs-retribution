@@ -15,6 +15,7 @@ none (the `airborne` fixture).
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from collections.abc import Iterator
@@ -442,7 +443,7 @@ def up(package: Package) -> list[bool]:
     return [f.launched for f in package.flights]
 
 
-def test_limit_holds(airborne: Airborne, game: Game) -> None:
+def test_limit_holds(airborne: Airborne, game: Game, commands: FakeCommands) -> None:
     game.settings.commander_limit_blue = 4
     first = airborne.cap(0, 200)
     low = airborne.cap(1, 201)
@@ -466,7 +467,13 @@ def test_limit_holds(airborne: Airborne, game: Game) -> None:
     airborne.commander.check()
     moved = {f.id for e in airborne.w.map_events for f in e.updated_flights}
     assert moved == {f.id for f in high.flights}
+    commands.refuse = (409, "not now")
     airborne.fly(521)
+    airborne.send(640.5)  # its flights are due no more, and not tried again yet
+    airborne.commander.check()
+    assert low.time_over_target == planned, "the failed one keeps its places"
+    commands.refuse = None
+    airborne.fly(645)
     assert up(high) == [True] * 2, "its need comes first in the order"
     start = packageschedule.package_start_time(high)
     assert start is not None
@@ -490,9 +497,25 @@ def test_limit_lowered_to_zero(airborne: Airborne, game: Game) -> None:
     assert game.blue.ato.packages == [begun, other]
 
 
-def test_by_hand_is_never_refused(airborne: Airborne, game: Game) -> None:
+def test_rest_follows_when_the_first_has_left(airborne: Airborne, game: Game) -> None:
+    package = airborne.cap(0, 200)
+    package.flights[1].flight_plan.tot_offset += timedelta(minutes=5)
+    airborne.fly(210)
+    assert up(package) == [True, False]
+    airborne.land(1, package.flights[0])
+    assert up(package) == [False]
+
+    game.settings.commander_limit_blue = 0
+    airborne.fly(510)
+    assert up(package) == [True]
+
+
+def test_by_hand_is_never_refused(
+    airborne: Airborne, game: Game, caplog: pytest.LogCaptureFixture
+) -> None:
     """Neither a package planned by hand nor Launch; the rest of the package on
     standby that Launch was pressed for goes with it."""
+    caplog.set_level(logging.INFO)
     game.settings.commander_limit_blue = 0
     by_hand = airborne.cap(0, 200)
     by_hand.need = None
@@ -503,6 +526,7 @@ def test_by_hand_is_never_refused(airborne: Airborne, game: Game) -> None:
     airborne.send(600)
     airborne.launcher.launch_now(waiting.flights[1])
     assert ato_text(airborne.w, waiting.flights[0]) != "Standby"
+    assert "released: Launch was pressed for" in caplog.text
     airborne.fly(605)
     assert up(waiting) == [True, True]
 
@@ -540,18 +564,21 @@ def test_standby_ends_after_twenty_minutes(
 def test_failed_launch_tried_once_more(
     airborne: Airborne, game: Game, commands: FakeCommands, refusals: int
 ) -> None:
-    package = airborne.cap(0, 200, pairs=1)
+    package = airborne.cap(0, 200)
     commands.refuse = (409, "not now")
     airborne.fly(205)
     airborne.fly(315)
-    assert len(commands.requests) == 1, "not before two minutes have passed"
+    assert len(commands.requests) == 2, "not before two minutes have passed"
 
     if refusals == 1:
         commands.refuse = None
-    airborne.fly(330)
-    assert len(commands.requests) == 2
+    airborne.send(330)
+    airborne.commander.check()
+    airborne.w.wait_for(lambda: not airborne.launcher.launching)
+    assert len(commands.requests) == 3, "one a check"
+    airborne.fly(331)
     if refusals == 1:
-        assert up(package) == [True]
+        assert up(package) == [True] * 2
     else:
         assert not game.blue.ato.packages
         assert airborne.reason(package.need) is Reason.COOLDOWN
@@ -594,7 +621,16 @@ def test_escort_and_main_flight_that_fail(
     assert (package in game.blue.ato.packages) == bool(left)
 
 
-def test_held_flight_cancelled(airborne: Airborne, game: Game) -> None:
+def test_held_flight_cancelled(
+    airborne: Airborne, game: Game, commands: FakeCommands
+) -> None:
+    going = airborne.cap(1, 155)
+    airborne.send(156)
+    airborne.launcher.check()
+    airborne.w.wait_for(lambda: up(going) == [True, False])
+    commands.statuses = ["waiting"]
+    airborne.launcher.check()
+    assert airborne.launcher.is_busy(going.flights[1])
     package = airborne.cap(0, 200, pairs=1)
     by_hand = airborne.cap(1, 200, pairs=1)
     by_hand.need = None
@@ -602,9 +638,13 @@ def test_held_flight_cancelled(airborne: Airborne, game: Game) -> None:
     assert by_hand.flights[0].departure.name == field
     airborne.entries(entry(1, "dead", unit={"name": field, "type": field, "side": 2}))
 
+    airborne.commander.check()
+    assert len(going.flights) == 2, "one on its way is left alone"
+    commands.statuses = ["spawned"]
     airborne.fly(180)
-    assert game.blue.ato.packages == [package, by_hand]
+    assert up(going) == [True, True]
+    assert game.blue.ato.packages == [going, package, by_hand]
     airborne.fly(205)
-    assert game.blue.ato.packages == [by_hand]
+    assert game.blue.ato.packages == [going, by_hand]
     assert ato_text(airborne.w, by_hand.flights[0]) == "Unable to take off"
     assert airborne.reason(package.need) is Reason.COOLDOWN

@@ -135,6 +135,8 @@ class WarCommander(QObject):
         # The commanders' flights whose launch failed: when to try again, None
         # once that is done.
         self._retries: dict[Flight, Optional[datetime]] = {}
+        # A launch was tried again at this check.
+        self._retried = False
         losses.war_changed.connect(self._want_passes)
         self._timer = QTimer(self)
         self._timer.setInterval(CHECK_INTERVAL_MS)
@@ -173,12 +175,13 @@ class WarCommander(QObject):
         now = self._time_to_plan(game)
         if now is None:
             return
+        self._retried = False
         for player in self._times:
             self._see_to_launches(game, player, now)
         # What that cancelled asks for no pass.
         self._flights = _flights(game)
         for player, times in self._times.items():
-            if times.due(now) and _switched_on(game, player):
+            if times.due(now) and switched_on(game, player):
                 self._pass(game, player, now)
                 return
 
@@ -189,7 +192,7 @@ class WarCommander(QObject):
         if game is None or not game.dynamic_campaign:
             return
         now = self._time_to_plan(game)
-        if now is None or not _switched_on(game, player):
+        if now is None or not switched_on(game, player):
             log.info(f"Commander: no pass for {player.name.lower()} now")
             return
         self._pass(game, player, now)
@@ -213,6 +216,7 @@ class WarCommander(QObject):
         now = LiveStateContext.clock().now()
         if now is not None and self._mission != game.live.current:
             self._mission = game.live.current
+            self._retries = {}
             self._times = {
                 Player.RED: _Times(now),
                 Player.BLUE: _Times(now + BLUE_AFTER),
@@ -242,12 +246,26 @@ class WarCommander(QObject):
         in_dialog = [
             p for p in packages if p.standby_since is not None and shown_in_dialog(p)
         ]
-        launching = self._launcher.busy_flights()
-        if release(game, player, now, launching, left_alone=in_dialog):
+        retrying = [
+            f
+            for p in packages
+            for f in p.flights
+            if p.need is not None
+            and self._launcher.may_retry(f)
+            and self._retries.get(f, now) is not None
+        ]
+        if release(
+            game,
+            player,
+            now,
+            self._launcher.busy_flights(),
+            left_alone=in_dialog,
+            retrying=retrying,
+        ):
             _show_moved(ato_model, tots)
 
     def _end_long_standby(self, game: Game, player: Player, now: datetime) -> None:
-        if not _switched_on(game, player):
+        if not switched_on(game, player):
             return
         minutes = STANDBY.total_seconds() / 60
         for package in expired(game, player, now):
@@ -270,7 +288,7 @@ class WarCommander(QObject):
                 continue
             for flight in list(package.flights):
                 why = self._cannot_launch(game, flight, now)
-                if why is not None and _switched_on(game, player):
+                if why is not None and switched_on(game, player):
                     self._give_up(game, player, flight, why, now)
                     break  # its other flights at the next check
 
@@ -278,7 +296,10 @@ class WarCommander(QObject):
         self, game: Game, flight: Flight, now: datetime
     ) -> Optional[str]:
         """Why the flight cannot launch, None while it may. A launch that failed
-        for the first time is tried again when it is time."""
+        for the first time is tried again when it is time, one a check: each is
+        generated on the GUI thread."""
+        if self._launcher.is_busy(flight):
+            return None
         if status_of(game, flight, now) is FlightStatus.UNABLE_TO_TAKE_OFF:
             return f"the runway at {flight.departure.name} is destroyed"
         if not self._launcher.has_failed(flight):
@@ -289,13 +310,15 @@ class WarCommander(QObject):
         if retry_at is None:
             return "its launch failed twice"
         if (
-            now >= retry_at
+            not self._retried
+            and now >= retry_at
             and flight.package.standby_since is None
             # Later when the package was released from standby meanwhile.
             and now >= flight.flight_plan.startup_time()
             and self._launcher.try_again(flight, now)
         ):
             self._retries[flight] = None
+            self._retried = True
         return None
 
     def _give_up(
@@ -413,7 +436,8 @@ def _show_moved(ato_model: AtoModel, tots: list[tuple[Package, datetime]]) -> No
     ato_model.on_sim_update(GameUpdateEvents())
 
 
-def _switched_on(game: Game, player: Player) -> bool:
+def switched_on(game: Game, player: Player) -> bool:
+    """Whether the side's commander is switched on."""
     settings = game.settings
     return settings.commander_blue if player.is_blue else settings.commander_red
 

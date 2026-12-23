@@ -235,6 +235,8 @@ class FlightLauncher(QObject):
         self._failed: set[Flight] = set()
         # Those of the failed that may still appear in the mission.
         self._unconfirmed: set[Flight] = set()
+        # The flights whose last launch the user asked for.
+        self._by_user: set[Flight] = set()
         # The group name each flight on its way was sent as.
         self._sent_as: dict[Flight, str] = {}
         # The mission (boot, session) each flight on its way was sent into.
@@ -285,6 +287,7 @@ class FlightLauncher(QObject):
         self._in_progress.clear()
         self._failed.clear()
         self._unconfirmed.clear()
+        self._by_user.clear()
         self._sent_as.clear()
         self._sent_into.clear()
         self._sent_start.clear()
@@ -312,6 +315,10 @@ class FlightLauncher(QObject):
         risk: one sent but not confirmed may still appear in the mission."""
         return flight in self._failed and flight not in self._unconfirmed
 
+    def by_user(self, flight: Flight) -> bool:
+        """Whether the user pressed Launch for the flight's last launch."""
+        return flight in self._by_user
+
     @property
     def launching(self) -> bool:
         """Whether any flight is on its way to the live mission."""
@@ -322,7 +329,8 @@ class FlightLauncher(QObject):
         return frozenset(self._in_progress)
 
     def launch_now(self, flight: Flight) -> None:
-        """Launches the flight now, through the same path as the check.
+        """The user launches the flight now, through the same path as the
+        check.
 
         A flight that failed before is tried again; one on its way already,
         or launched, is left alone. A held flight is refused with the reason
@@ -330,6 +338,7 @@ class FlightLauncher(QObject):
         """
         if flight in self._in_progress or flight.launched:
             return
+        self._by_user.add(flight)
         game = self._game
         if game is not None and flightstatus.held(game, flight):
             message = (
@@ -340,7 +349,6 @@ class FlightLauncher(QObject):
             self.launch_failed.emit(flight, message)
             return
         self._failed.discard(flight)
-        self._unconfirmed.discard(flight)
         self._launch(flight)
 
     def try_again(self, flight: Flight, now: datetime) -> bool:
@@ -349,7 +357,9 @@ class FlightLauncher(QObject):
         game = self._game
         if game is None or not self._may_begin(game, flight, now):
             return False
-        self.launch_now(flight)
+        self._by_user.discard(flight)
+        self._failed.discard(flight)
+        self._launch(flight)
         return True
 
     def _may_begin(self, game: Game, flight: Flight, now: datetime) -> bool:
@@ -382,6 +392,7 @@ class FlightLauncher(QObject):
         for flight in due:
             assert now is not None
             if self._may_begin(game, flight, now):
+                self._by_user.discard(flight)
                 self._launch(flight)
                 break
 
@@ -437,10 +448,11 @@ class FlightLauncher(QObject):
             )
             return
         if flight.package.standby_since is not None:
-            end_standby(flight.package, now)
+            end_standby(flight.package, now, f"Launch was pressed for {flight}")
             EventStream.put_nowait(
                 GameUpdateEvents().update_flights_in_package(flight.package)
             )
+        self._unconfirmed.discard(flight)
         self._in_progress.add(flight)
         self.launch_started.emit(flight)
 

@@ -97,13 +97,15 @@ def release(
     now: datetime,
     launching: Collection[Flight],
     left_alone: Collection[Package] = (),
+    retrying: Collection[Flight] = (),
 ) -> list[Package]:
     """Ends the standby of the side's packages that fit under the limit now, in
     the fixed order (that of the newest pass), but for those `left_alone`.
 
     A package released is due at once, but launched only at the launcher's next
     checks: until then its aircraft are counted here as those of every package
-    that is due.
+    that is due, or that has a flight in `retrying` (its launch failed and is to
+    be tried again).
     """
     packages = game.coalition_for(player).ato.packages
     standby = [
@@ -119,7 +121,9 @@ def release(
     up = aircraft_up(game, player, launching) + sum(
         ai_aircraft(p)
         for p in packages
-        if not has_begun(p, launching) and _is_due(p, now)
+        if not has_begun(p, launching)
+        and p.standby_since is None
+        and (_is_due(p, now) or any(f in retrying for f in p.flights))
     )
     released = []
     for package in standby:
@@ -128,13 +132,9 @@ def release(
             continue
         if not has_begun(package, launching):
             up += size
-        end_standby(package, now)
+        why = f"with its {size} aircraft {up} of {limit} are in the air"
+        end_standby(package, now, why)
         released.append(package)
-        log.info(
-            f"Commander: {_describe(package)} released: with its {size} aircraft "
-            f"{up} of {limit} are in the air: TOT "
-            f"{package.time_over_target:%H:%M:%S}"
-        )
     return released
 
 
@@ -150,10 +150,14 @@ def expired(game: Game, player: Player, now: datetime) -> list[Package]:
     ]
 
 
-def end_standby(package: Package, now: datetime) -> None:
+def end_standby(package: Package, now: datetime, why: str) -> None:
     """The package goes as early as it can from `now` on."""
     package.time_over_target = earliest_tot(package, now)
     package.standby_since = None
+    log.info(
+        f"Commander: {_describe(package)} released: {why}: TOT "
+        f"{package.time_over_target:%H:%M:%S}"
+    )
 
 
 def aircraft_planned(game: Game, player: Player, share: Share) -> int:
@@ -166,8 +170,9 @@ def aircraft_planned(game: Game, player: Player, share: Share) -> int:
 
 
 def has_begun(package: Package, launching: Collection[Flight]) -> bool:
-    """Whether a flight of the package is launched, or on its way."""
-    return any(f.launched or f in launching for f in package.flights)
+    """Whether a flight of the package is launched, or on its way, or was
+    launched before it left the ATO."""
+    return package.begun or any(f.launched or f in launching for f in package.flights)
 
 
 def ai_aircraft(package: Package) -> int:
@@ -203,8 +208,6 @@ def _is_exempt(package: Package, launching: Collection[Flight]) -> bool:
 
 def _is_due(package: Package, now: datetime) -> bool:
     """Whether the launcher is about to launch the package's first flight."""
-    if package.standby_since is not None:
-        return False
     start = package_start_time(package)
     return start is not None and timedelta() <= now - start <= timedelta(
         seconds=OVERDUE_S
@@ -212,9 +215,9 @@ def _is_due(package: Package, now: datetime) -> bool:
 
 
 def _describe(package: Package) -> str:
-    assert package.need is not None
     side = "blue" if package.flights[0].blue.is_blue else "red"
-    return f"{side}: {package.need.kind.name} {package.target.name}"
+    kind = package.need.kind.name if package.need else package.package_description
+    return f"{side}: {kind} {package.target.name}"
 
 
 def _package_share(package: Package) -> Optional[Share]:

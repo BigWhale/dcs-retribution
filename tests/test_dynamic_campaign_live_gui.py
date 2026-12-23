@@ -57,6 +57,7 @@ from game.server.eventstream.models import GameUpdateEventsJs  # noqa: E402
 from game.sim import GameUpdateEvents  # noqa: E402
 from game.theater import Player  # noqa: E402
 from game.theater.controlpoint import Airfield  # noqa: E402
+from game.warcommander.needs import NeedKey, NeedKind  # noqa: E402
 from qt_ui import (  # noqa: E402
     companionlinkcontroller,
     dynamicautosave,
@@ -1449,6 +1450,58 @@ def test_autosave_after_launch(
     [in_flight] = [f for f in ato_flights(saved) if f.launched]
     assert in_flight.live_group_name == flight.live_group_name is not None
     assert len(autosave_lines(caplog)) == 1
+
+
+def test_failed_launch_shown_when_the_user_is_to_act(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    use_commands(monkeypatch, commands)
+    monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
+    commands.refuse = (409, "not now")
+    flight = plan_by_hand(game, 2)
+    need = NeedKey(NeedKind.CAP, "")
+    # A minute past the flight's start: due.
+    now = state(game, 11, start=before_start(flight))
+    win = main_window(serve([event("state", now)]), game)
+    win.war_commander.stop()
+    launcher = win.flight_launcher
+    pumped_until(app, lambda: following(game) and launcher.receiving)
+
+    def shown() -> int:
+        """How many boxes the last launch showed, once it has failed."""
+        pumped_until(app, lambda: launcher.has_failed(flight))
+        assert "Launch failed: " in caplog.text and "not now" in caplog.text
+        caplog.clear()
+        found = win.findChildren(QMessageBox)
+        for box in found:
+            box.close()
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        return len(found)
+
+    def again() -> int:
+        clock = LiveStateContext.clock().now()
+        assert clock is not None and launcher.try_again(flight, clock)
+        return shown()
+
+    flight.package.need = need
+    game.settings.commander_blue = True
+    launcher.check()
+    assert shown() == 0
+    assert again() == 0
+    launcher.launch_now(flight)
+    assert shown() == 1, "the user pressed Launch"
+    assert again() == 0
+    game.settings.commander_blue = False
+    assert again() == 1, "it waits for the user now"
+    game.settings.commander_blue = True
+    flight.package.need = None
+    assert again() == 1, "planned by hand"
 
 
 def test_autosave_on_quit(

@@ -64,6 +64,9 @@ class Package(RadioFrequencyContainer):
         self.takes_over = False
         # One of its aircraft landed, in the dynamic campaign's running mission.
         self.came_home = False
+        # A flight of it was launched into the running mission and has left the
+        # package since. Those still in it are asked themselves.
+        self.begun = False
         # Since when a commander's package waits, though due, for room under the
         # limit of aircraft in the air; None while it does not.
         self.standby_since: Optional[datetime] = None
@@ -155,6 +158,8 @@ class Package(RadioFrequencyContainer):
     def remove_flight(self, flight: Flight) -> None:
         """Removes a flight from the package."""
         self.flights.remove(flight)
+        if flight.launched:
+            self.begun = True
         self._db.remove(flight.id)
         flight.return_pilots_and_aircraft()
         if flight.cargo is not None:

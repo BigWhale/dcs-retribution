@@ -41,7 +41,7 @@ from qt_ui.simcontroller import SimController
 from qt_ui.uiconstants import URLS
 from qt_ui.uiflags import UiFlags
 from qt_ui.uncaughtexceptionhandler import UncaughtExceptionHandler
-from qt_ui.warcommander import WarCommander
+from qt_ui.warcommander import WarCommander, switched_on
 from qt_ui.widgets.QTopPanel import QTopPanel
 from qt_ui.widgets.ato import QAirTaskingOrderPanel
 from qt_ui.widgets.map.QLiberationMap import QLiberationMap
@@ -705,7 +705,17 @@ class QLiberationWindow(QMainWindow):
         self.ato_panel.deselect_flight_on_map()
 
     def on_launch_failed(self, flight: Flight, message: str) -> None:
-        """Shows a failed launch once, without blocking the launch check."""
+        """Shows a failed launch once, without blocking the launch check.
+
+        Not one of a commander's package that nobody pressed Launch for: the
+        commander sees to it, and the log has the reason. Switched off, it does
+        not, and the flight waits for the user."""
+        if (
+            flight.package.need is not None
+            and not self.flight_launcher.by_user(flight)
+            and switched_on(flight.coalition.game, flight.blue)
+        ):
+            return
         box = QMessageBox(
             QMessageBox.Icon.Warning,
             "Flight not launched",
