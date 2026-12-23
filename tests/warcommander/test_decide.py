@@ -988,7 +988,7 @@ def test_staff_plans_only_awacs(game: Game) -> None:
     assert awacs.need is not None and awacs.need.kind is NeedKind.AWACS
     reasons: dict[NeedKind, set[Reason | None]] = {}
     for s in side(game).statuses:
-        if not s.need.blocked_by:
+        if s.reason is not Reason.BLOCKED:
             reasons.setdefault(s.need.key.kind, set()).add(s.reason)
     assert reasons.pop(NeedKind.AWACS) == {None}
     assert reasons.pop(NeedKind.STRIKE) == {Reason.FORBIDDEN}
