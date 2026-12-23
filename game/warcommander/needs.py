@@ -72,6 +72,7 @@ from game.utils import meters
 
 if TYPE_CHECKING:
     from game import Game
+    from game.ato.flight import Flight
     from game.ato.package import Package
 
 #: The aircraft of a commander's CAP.
@@ -110,10 +111,10 @@ _TASKS: dict[NeedKind, frozenset[FlightType]] = {
 }
 
 #: The kinds whose packages keep a station and hand it over.
-_STATIONS = frozenset({NeedKind.AWACS, NeedKind.CAP})
+STATIONS = frozenset({NeedKind.AWACS, NeedKind.CAP})
 
 #: The kinds no air defence blocks.
-_NEVER_BLOCKED = _STATIONS | {NeedKind.DEAD, NeedKind.ANTISHIP}
+_NEVER_BLOCKED = STATIONS | {NeedKind.DEAD, NeedKind.ANTISHIP}
 
 #: The buildings worth a strike, by category. Power plants, communications
 #: towers and command centres are targets only while the Skynet plugin is on
@@ -202,7 +203,7 @@ def find_needs(
     ]
     for need in needs:
         covering = [package for package in packages if covers(package, need)]
-        if need.key.kind in _STATIONS:
+        if need.key.kind in STATIONS:
             need.cover, need.on_station_until = _station_cover(
                 need.key.kind, covering, now
             )
@@ -253,7 +254,7 @@ def relieves(
         if other is package or not covers(other, need):
             continue
         if other.time_over_target < package.time_over_target:
-            station = _station(need.key.kind, other)
+            station = station_of(need.key.kind, other)
             if station is not None and now < station[0]:
                 return True
     return False
@@ -374,22 +375,35 @@ def _station_cover(
     stations = [
         (*station, package)
         for package in covering
-        if (station := _station(kind, package)) is not None
+        if (station := station_of(kind, package)) is not None
     ]
     if not stations:
         return None, None
     end, duration, package = max(stations, key=lambda station: station[0])
-    if now < end - min(HANDOVER, duration / 2):
+    if now < relief_due(end, duration):
         return package, None
     return None, end if now < end else None
 
 
-def _station(kind: NeedKind, package: Package) -> Optional[tuple[datetime, timedelta]]:
+def relief_due(end: datetime, duration: timedelta) -> datetime:
+    """When the need of a station kept for `duration` until `end` opens again."""
+    return end - min(HANDOVER, duration / 2)
+
+
+def is_main_flight(flight: Flight, kind: NeedKind) -> bool:
+    """Whether the flight does what a package for a need of the kind is there for;
+    the others are its escorts."""
+    return flight.flight_type in _TASKS[kind]
+
+
+def station_of(
+    kind: NeedKind, package: Package
+) -> Optional[tuple[datetime, timedelta]]:
     """When the last of the package's flights leaves the station, and how long
     it stays there; None without such a flight."""
     last: Optional[tuple[datetime, timedelta]] = None
     for flight in package.flights:
-        if flight.flight_type not in _TASKS[kind]:
+        if not is_main_flight(flight, kind):
             continue
         plan = flight.flight_plan
         if not isinstance(plan, PatrollingFlightPlan):

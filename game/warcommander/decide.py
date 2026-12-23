@@ -72,6 +72,7 @@ from game.warcommander.limit import (
 )
 from game.warcommander.needs import (
     CAP_SIZE,
+    STATIONS,
     Need,
     NeedKey,
     NeedKind,
@@ -110,10 +111,8 @@ COOLDOWN = timedelta(minutes=10)
 #: does not.
 HOLD = timedelta(minutes=30)
 
-_STATIONS = frozenset({NeedKind.AWACS, NeedKind.CAP})
-
 #: The kinds that may push out a waiting offence package, as pinned needs may.
-_PUSHING = _STATIONS | {NeedKind.CAS}
+_PUSHING = STATIONS | {NeedKind.CAS}
 
 #: The kinds' place in the fixed order. `DEAD` on a site that blocks nothing
 #: comes last, `ANTISHIP` on ships that block something with the `DEAD`s that do
@@ -268,7 +267,7 @@ class _Pass:
             del side.packages[key]
             if self.staff:
                 continue
-            if key.kind not in _STATIONS or not package.came_home:
+            if key.kind not in STATIONS or not package.came_home:
                 side.cooldowns[key] = self.now + COOLDOWN
 
     def _end_handovers(self) -> None:
@@ -282,7 +281,7 @@ class _Pass:
             package.takes_over = any(
                 relieves(package, need, self.packages, self.now)
                 for need in self.needs
-                if need.key.kind in _STATIONS and covers(package, need)
+                if need.key.kind in STATIONS and covers(package, need)
             )
             if package.takes_over or package.need is None:
                 continue

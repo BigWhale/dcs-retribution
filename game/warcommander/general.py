@@ -62,6 +62,8 @@ class GeneralState:
     #: How the last 2 attacks for a need ended, the older first, such as
     #: "14:12: not destroyed, 3 of 8 lost".
     attempts: dict[NeedKey, list[str]] = field(default_factory=dict)
+    #: The highest number a package of the side was given (`Package.number`).
+    last_number: int = 0
     asked_at: Optional[datetime] = None
     #: Since when the fixed order stands in; None while the general commands.
     failed_at: Optional[datetime] = None

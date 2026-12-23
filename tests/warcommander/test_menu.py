@@ -211,7 +211,7 @@ def test_menu_order_and_marks(game: Game) -> None:
     assert first.text == f"STRIKE {pin.target.name} | PINNED"
     assert second.verb is Verb.CANCEL
     assert second.package is game.blue.ato.packages[1]
-    assert second.text == f"CANCEL F2 (CAP {cap.target.name})"
+    assert second.text == f"CANCEL F1 (CAP {cap.target.name})"
     assert all(line.verb is Verb.PLAN and not line.pinned for line in others)
     order = [kind for kind in kinds(menu)[1:] if kind is not NeedKind.DEAD]
     assert order == sorted(order, key=lambda kind: kind.value)

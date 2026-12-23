@@ -90,7 +90,8 @@ def build_menu(
     game: Game, player: Player, now: datetime, launching: Collection[Flight]
 ) -> Menu:
     """The side's menu at `now`. `launching` holds the flights on their way into the
-    mission. Changes nothing in the game."""
+    mission. Changes nothing in the game but the numbers of packages named for the
+    first time (`package_label`)."""
     side = game.war.side(player)
     needs = in_order(
         game, player, find_needs(game, player, now, reattack=True), side.pins
@@ -142,10 +143,14 @@ def build_menu(
 
 
 def package_label(game: Game, player: Player, package: Package) -> str:
-    """What a report and its menu call the package: "F" and its place in the ATO. It
-    changes when one before it leaves the ATO."""
-    packages = game.coalition_for(player).ato.packages
-    return f"F{next(n for n, p in enumerate(packages, start=1) if p is package)}"
+    """What the side's reports and menus call the package: "F" and a number. The
+    package gets the next one the first time it is named, and keeps it; no other
+    package of the side ever has it."""
+    if package.number is None:
+        general = game.war.side(player).general
+        general.last_number += 1
+        package.number = general.last_number
+    return f"F{package.number}"
 
 
 def target_names(keys: Collection[NeedKey], names: dict[NeedKey, str]) -> str:

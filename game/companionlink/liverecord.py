@@ -18,10 +18,11 @@ followed; the dead would live again in DCS.
 
 The record is saved with the game: its campaign's uuid (`campaign`, made
 with the record), the marker, the name map, the verdicts, the log cursor,
-the names already counted dead or seen landing or in the air, the tick (a save from before
-the tick loads with none), where the save stood (`saved_at`), the highest
-spawn asked, the reason a picked-up mission was held (a mismatch) and the
-newest mission file written. The current mission is not saved: a
+the names already counted dead (with their killers) or seen landing or in the
+air, the tick (a save from before the tick loads with none), where the save
+stood (`saved_at`), the highest spawn asked, the reason a picked-up mission was
+held (a mismatch) and the newest mission file written. The current mission is
+not saved: a
 reloaded game follows none until a snapshot decides one, as after a lost
 link. Entries held for a mission not yet decided are not saved; the link
 reads them again from the cursor.
@@ -242,6 +243,9 @@ class LiveRecord:
         self.cursor: Optional[int] = None
         #: Unit names already counted dead.
         self.dead: set[str] = set()
+        #: Who killed a dead unit, where the event log says it: its name -> its
+        #: killer's unit name.
+        self.killers: dict[str, str] = {}
         #: Aircraft names last seen landing.
         self.landed: set[str] = set()
         #: Aircraft names a followed snapshot has had in the air.
@@ -429,6 +433,7 @@ class LiveRecord:
                 )
                 self.map_marker = uuid
                 self.dead.clear()
+                self.killers.clear()
                 self.landed.clear()
                 self.flown.clear()
                 self.cratered.clear()
@@ -489,8 +494,11 @@ class LiveRecord:
     def forget_units(self, names: Iterable[str]) -> None:
         """New aircraft of these names are spawned: what is known of earlier ones
         (a flight removed from the mission frees its names) is not theirs."""
+        names = set(names)
         for known in (self.dead, self.landed, self.flown):
             known.difference_update(names)
+        for name in names:
+            self.killers.pop(name, None)
 
     def spawn_asked(self, number: int) -> None:
         """The companion gave the spawn id `s-<number>`; the highest is kept."""
