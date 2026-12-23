@@ -6,6 +6,9 @@ game as it is now, not as the report said: the user, the war and the orders befo
 it may have changed what can be done. An order that fails leaves the others alone.
 
 A package that cannot be had in the size ordered is planned in the next smaller one.
+
+Then the side's needs are as after a staff pass (`SideWar.statuses`), so the War window
+is right at once.
 """
 
 from __future__ import annotations
@@ -15,12 +18,13 @@ from collections.abc import Callable, Collection
 from datetime import datetime
 from typing import Any, Optional, TYPE_CHECKING
 
+from game.ato.flighttype import FlightType
 from game.theater import Player
-from game.warcommander.decide import AtoPort, add_package, cancel_package
+from game.warcommander.decide import AtoPort, add_package, cancel_package, in_order
 from game.warcommander.general import Answer
 from game.warcommander.limit import has_begun, room_for
 from game.warcommander.menu import Menu, MenuLine, Verb, target_names
-from game.warcommander.needs import find_needs
+from game.warcommander.needs import NeedKind, find_needs
 from game.warcommander.planner import (
     PackagePlanner,
     Planned,
@@ -30,7 +34,7 @@ from game.warcommander.planner import (
     side_name,
 )
 from game.warcommander.report import MAX_ASSESSMENT, MAX_ORDERS, MAX_PLAN
-from game.warcommander.warstate import Reason, escort_name
+from game.warcommander.warstate import NeedStatus, Reason, escort_name
 
 if TYPE_CHECKING:
     from game import Game
@@ -137,6 +141,7 @@ def carry_out(
             became = orders.cancel(line)
         done.add(line_id)
         results.append(f"{_name(line, size)}: {became}")
+    orders.update_statuses()
     return results
 
 
@@ -201,6 +206,30 @@ class _Orders:
         ):
             return _said("the player has it open")
         return _said(None)
+
+    def update_statuses(self) -> None:
+        """What a staff pass would now find of each need. Why there is no AWACS only
+        a pass finds out."""
+        side = self.game.war.side(self.player)
+        before = {status.need.key: status for status in side.statuses}
+        needs = find_needs(self.game, self.player, self.now, reattack=True)
+        side.statuses = []
+        for need in in_order(self.game, self.player, needs, side.pins):
+            reason: Optional[Reason] = None
+            missing: tuple[FlightType, ...] = ()
+            if need.cover is not None:
+                pass
+            elif side.forbids(need.key):
+                reason = Reason.FORBIDDEN
+            elif need.blocked_by:
+                reason = Reason.BLOCKED
+            elif need.key.kind is not NeedKind.AWACS:
+                reason = Reason.NOT_ORDERED
+            elif need.key in before:
+                reason, missing = before[need.key].reason, before[need.key].missing
+            side.statuses.append(
+                NeedStatus(need, need.cover, reason, need.key in side.pins, missing)
+            )
 
 
 def _name(line: MenuLine, size: Size) -> str:

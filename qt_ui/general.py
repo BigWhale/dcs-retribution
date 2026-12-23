@@ -25,6 +25,9 @@ why) until an answer has been carried out. That is saved with the game; what is 
 here is not. Events leave `GeneralState` only with the answer to a report that had them,
 so those of a call that failed, was dropped or was open when the game was saved are in
 the next report.
+
+Each call that has ended, dropped ones too, is appended to the side's log file
+(`persistency.general_log_path`).
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
-from game import Game
+from game import Game, persistency
 from game.ato.flight import Flight
 from game.companionlink.commands import CompanionCommands
 from game.companionlink.livestate import LiveStateContext
@@ -175,9 +178,7 @@ class General(QObject):
         game = self._game
         if game is None or mode_of(game, player) is not CommanderMode.GENERAL:
             return
-        game.war.side(player).general.events.append(
-            GeneralEvent(now, text, urgent=True)
-        )
+        game.war.side(player).general.add_events([GeneralEvent(now, text, urgent=True)])
 
     def check(
         self, player: Player, now: datetime, launching: Collection[Flight]
@@ -213,7 +214,7 @@ class General(QObject):
         if snapshot is not side.looked:
             side.looked = snapshot
             try:
-                state.events += side.watch.look(game, now, snapshot)
+                state.add_events(side.watch.look(game, now, snapshot))
             except Exception:
                 log.exception(f"Commander: {_name(player)}: the look failed")
         if call is not None:
@@ -344,6 +345,7 @@ class General(QObject):
     def _drop(self, call: _Call, why: str) -> None:
         del self._calls[call.player]
         call.exchange.error = f"dropped: {why}"
+        _write_log(call)
         log.info(f"Commander: {_name(call.player)}: an answer was dropped: {why}")
 
     def _end(
@@ -361,6 +363,7 @@ class General(QObject):
         exchange = call.exchange
         if call.error:
             exchange.error = call.error
+            _write_log(call)
             self._fail(player, side, state, now, exchange.error)
             return False
         started = time.perf_counter()
@@ -368,6 +371,7 @@ class General(QObject):
             answer = read_answer(call.raw)
         except ValueError as e:
             exchange.error = f"the answer cannot be used: {_text(e)}"
+            _write_log(call)
             self._fail(player, side, state, now, exchange.error)
             return False
         try:
@@ -384,6 +388,7 @@ class General(QObject):
         except Exception as e:
             log.exception(f"Commander: {_name(player)}: carrying out failed")
             exchange.error = f"its orders could not be carried out: {_text(e)}"
+            _write_log(call)
             self._fail(player, side, state, now, exchange.error)
             return True
         _warn_if_slow(player, "carrying out the orders", started)
@@ -391,6 +396,7 @@ class General(QObject):
         side.wanted = None
         exchange.answer = answer
         exchange.results = results
+        _write_log(call)
         state.plan = answer.plan
         state.results = results
         state.events = [
@@ -445,6 +451,17 @@ def _not_before(state: GeneralState, now: datetime) -> Optional[datetime]:
 def _act(line: MenuLine, _size: Size) -> Optional[str]:
     """The menu has no lines about raids yet."""
     raise ValueError(f"no order for {line.verb.name}")
+
+
+def _write_log(call: _Call) -> None:
+    """Appends the call to the side's log file; one that cannot be written is only
+    a warning."""
+    try:
+        path = persistency.general_log_path(call.game, call.player)
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"{'=' * 72}\n{call.exchange.text()}\n")
+    except OSError as e:
+        log.warning(f"Commander: {_name(call.player)}: its log was not written: {e}")
 
 
 def _name(player: Player) -> str:

@@ -4,7 +4,12 @@ It lists the needs of a side's last pass in the order they were decided in, blue
 and in debug mode red's too. A need's state is as of now: what its package does, or
 why the pass refused it, unless the user has changed that since. The rows are drawn
 again after each pass, at each snapshot, when the link's status changes, when flights
-were removed from the mission, and when the window comes to the front.
+were removed from the mission, when a general's call has ended, and when the window
+comes to the front.
+
+Above the list stands what the side's general was last asked, answered and ordered
+(`GeneralState`), or since when and why the fixed order stands in. A model wrote parts
+of it, so all of it is shown as plain text.
 
 The user pins needs, forbids targets and kinds (`game.war`), which count from the next
 pass on; what is forbidden also cancels the commander's waiting packages for it at
@@ -18,14 +23,16 @@ from collections.abc import Iterable
 from functools import partial
 from typing import Optional
 
-from PySide6.QtCore import QEvent
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDialog,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -40,13 +47,16 @@ from game.ato.flight import Flight
 from game.ato.package import Package
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.missionclock import dated_time
+from game.settings import CommanderMode
 from game.theater import Player
-from game.warcommander.limit import has_begun
+from game.warcommander.general import Exchange, GeneralState
+from game.warcommander.limit import has_begun, mode_of
 from game.warcommander.needs import NeedKey, NeedKind
 from game.warcommander.warstate import NeedStatus, Reason, SideWar, escort_name
 from qt_ui.companionlinkcontroller import CompanionLinkController
 from qt_ui.flightlauncher import FlightLauncher
 from qt_ui.flightremover import FlightRemover
+from qt_ui.general import QUIET
 from qt_ui.models import GameModel
 from qt_ui.warcommander import WarCommander
 
@@ -102,6 +112,45 @@ class SidePanel(QWidget):
         layout = QVBoxLayout()
         self.setLayout(layout)
 
+        self.general_view = QWidget()
+        layout.addWidget(self.general_view)
+        lines = QGridLayout()
+        lines.setContentsMargins(0, 0, 0, 0)
+        lines.setColumnStretch(1, 1)
+        self.general_view.setLayout(lines)
+        self.command, self.situation, self.plan, self.orders = (
+            _plain_label() for _ in range(4)
+        )
+        lines.addWidget(self.command, 0, 0, 1, 2)
+        for row, (name, label) in enumerate(
+            (
+                ("Situation", self.situation),
+                ("Plan", self.plan),
+                ("Orders", self.orders),
+            ),
+            start=1,
+        ):
+            lines.addWidget(QLabel(name), row, 0, Qt.AlignmentFlag.AlignTop)
+            lines.addWidget(label, row, 1)
+
+        general_buttons = QHBoxLayout()
+        layout.addLayout(general_buttons)
+        self.report_button = QPushButton("Report and answer…")
+        self.report_button.setToolTip(
+            "The newest report the general got, its answer and what became of it"
+        )
+        self.decide_button = QPushButton("Decide now")
+        self.decide_button.setToolTip("Asks the general, or runs a pass, now")
+        for button, clicked in (
+            (self.report_button, self.show_exchange),
+            (self.decide_button, self.decide_now),
+        ):
+            # (PySide6 6.4's stub lacks the signal.)
+            button.clicked.connect(clicked)  # type: ignore[attr-defined]
+            general_buttons.addWidget(button)
+        general_buttons.addStretch()
+        self.exchange_window: Optional[ExchangeWindow] = None
+
         kinds_row = QHBoxLayout()
         layout.addLayout(kinds_row)
         kinds_row.addWidget(QLabel("The commander may plan:"))
@@ -150,7 +199,6 @@ class SidePanel(QWidget):
         )
         self.clear_button = QPushButton("Clear")
         self.clear_button.setToolTip("Neither pinned nor forbidden any more")
-        self.decide_button = QPushButton("Decide now")
         self.remove_button = QPushButton("Remove all")
         self.remove_button.setProperty("style", "btn-danger")
         self.remove_button.setToolTip(
@@ -162,13 +210,10 @@ class SidePanel(QWidget):
             (self.pin_button, self.pin),
             (self.forbid_button, self.forbid_target),
             (self.clear_button, self.clear),
-            (None, None),
-            (self.decide_button, self.decide_now),
             (self.remove_button, self.remove_all),
         ):
-            if button is None or clicked is None:
+            if button is self.remove_button:
                 buttons.addStretch()
-                continue
             # (PySide6 6.4's stub lacks the signal.)
             button.clicked.connect(clicked)  # type: ignore[attr-defined]
             buttons.addWidget(button)
@@ -218,7 +263,31 @@ class SidePanel(QWidget):
             blocked = box.blockSignals(True)
             box.setChecked(side is not None and kind not in side.forbidden_kinds)
             box.blockSignals(blocked)
+        self._show_general()
         self.update_buttons()
+
+    def _show_general(self) -> None:
+        """What the side's general does; nothing for a side without one."""
+        game, side = self.game, self.side
+        if (
+            game is None
+            or side is None
+            or mode_of(game, self.player) is not CommanderMode.GENERAL
+        ):
+            self.general_view.hide()
+            self.report_button.hide()
+            return
+        state = side.general
+        exchange = state.exchange
+        answer = exchange.answer if exchange is not None else None
+        self.command.setText(_command(state))
+        self.situation.setText(_one_line(answer.assessment) if answer else "")
+        self.plan.setText(_one_line(state.plan))
+        orders = " · ".join(state.results)
+        self.orders.setText(orders or ("none" if answer is not None else ""))
+        self.general_view.show()
+        self.report_button.show()
+        self.report_button.setEnabled(exchange is not None)
 
     def _texts(self, status: NeedStatus, names: dict[NeedKey, str]) -> list[str]:
         """The row of the need, `names` its pass's targets by need."""
@@ -311,6 +380,19 @@ class SidePanel(QWidget):
         side.forbidden_targets.discard(need.target)
         self.refresh()
 
+    def show_exchange(self) -> None:
+        """Opens the general's newest report and answer."""
+        side = self.side
+        if side is None or side.general.exchange is None:
+            return
+        if self.exchange_window is None:
+            self.exchange_window = ExchangeWindow(self.side_name, self)
+        self.exchange_window.show_exchange(side.general.exchange)
+
+    def close_exchange(self) -> None:
+        if self.exchange_window is not None:
+            self.exchange_window.close()
+
     def decide_now(self) -> None:
         self.commander.decide_now(self.player)
         self.refresh()
@@ -342,6 +424,26 @@ class SidePanel(QWidget):
         self.refresh()
 
 
+class ExchangeWindow(QDialog):
+    """A general's report and answer, as they were when it was opened."""
+
+    def __init__(self, side_name: str, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Report and answer of the {side_name} general")
+        self.resize(900, 650)
+        self.view = QPlainTextEdit()
+        self.view.setReadOnly(True)
+        layout = QVBoxLayout()
+        layout.addWidget(self.view)
+        self.setLayout(layout)
+
+    def show_exchange(self, exchange: Exchange) -> None:
+        self.view.setPlainText(exchange.text())
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+
 class WarWindow(QDialog):
     def __init__(
         self,
@@ -370,6 +472,7 @@ class WarWindow(QDialog):
         self.setLayout(layout)
 
         commander.passed.connect(self.refresh)
+        commander.general.answered.connect(self.refresh)
         link.snapshot_received.connect(self.refresh)
         link.status_changed.connect(self.refresh)
         remover.removed.connect(self.refresh)
@@ -380,6 +483,8 @@ class WarWindow(QDialog):
         game = self.game_model.game
         if game is None or not game.dynamic_campaign:
             self.close()
+            for panel in self.panels.values():
+                panel.close_exchange()
         self.refresh()
 
     def refresh(self, *_args: object) -> None:
@@ -397,6 +502,32 @@ class WarWindow(QDialog):
         if event.type() in (QEvent.Type.Show, QEvent.Type.WindowActivate):
             self.refresh()
         return super().event(event)
+
+
+def _plain_label() -> QLabel:
+    """A label for what a model wrote: never read as HTML."""
+    label = QLabel()
+    label.setTextFormat(Qt.TextFormat.PlainText)
+    label.setWordWrap(True)
+    return label
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _command(state: GeneralState) -> str:
+    """Who commands the side that has a general, and when that was last asked."""
+    now = LiveStateContext.clock().now()
+    if state.failed_at is not None:
+        return f"Fixed order since {dated_time(state.failed_at, now)}: {state.failure}"
+    exchange = state.exchange
+    if exchange is None:
+        return "General · not asked yet"
+    asked = f"General · asked {dated_time(exchange.at, now)} ({exchange.reason})"
+    if exchange.answer is None and not exchange.error:
+        return f"{asked} · no answer yet"
+    return f"{asked} · next at an event, or {dated_time(exchange.at + QUIET, now)}"
 
 
 def _open_state(status: NeedStatus, side: SideWar, names: dict[NeedKey, str]) -> str:

@@ -16,12 +16,16 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtWidgets import QPlainTextEdit  # noqa: E402
+
+from game import persistency  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.settings import CommanderMode  # noqa: E402
 from game.theater import Player  # noqa: E402
 from game.theater.controlpoint import Airfield  # noqa: E402
 from game.warcommander import menu as menu_module  # noqa: E402
-from game.warcommander.general import GeneralState  # noqa: E402
+from game.warcommander.general import GeneralEvent, GeneralState  # noqa: E402
 from game.warcommander.needs import NeedKind  # noqa: E402
 from qt_ui import general  # noqa: E402
 from qt_ui.models import GameModel  # noqa: E402
@@ -38,8 +42,11 @@ from tests.test_dynamic_campaign_commander import (  # noqa: E402,F401
     War,
     airborne,
     group_of,
+    row_of,
     rows,
+    table_rows,
     war,
+    war_window,
 )
 from tests.test_dynamic_campaign_live_gui import (  # noqa: E402,F401
     Window,
@@ -410,3 +417,125 @@ def test_told_what_became_of_its_flights(
     assert len(commands.despawns) >= 2
     told = "\n".join(r.split("BASES")[0] for r in model.reports(BLUE))
     assert told.count("cannot be removed from the mission") == 1
+
+
+def test_window_shows_the_general(
+    war: Callable[[], War], game: Game, model: Model  # noqa: F811
+) -> None:
+    game.settings.commander_mode_red = CommanderMode.OFF
+    model.replies[BLUE] = [
+        orders(1, "CAP <b>first</b>.\nThen wait."),
+        orders(1),
+        refused(502, "the model failed"),
+    ]
+    w = war()
+    win = war_window(w)
+    panel = win.panels[BLUE]
+
+    def shown() -> list[str]:
+        labels = (panel.command, panel.situation, panel.plan, panel.orders)
+        assert all(label.isVisible() for label in labels)
+        return [label.text() for label in labels]
+
+    at(w, 0)
+    [package] = game.blue.ato.packages
+    start = game.conditions.start_time
+    base = package.target.name
+    assert shown() == [
+        f"General · asked {start:%H:%M} (the commander starts) · "
+        f"next at an event, or {start + general.QUIET:%H:%M}",
+        "Quiet.",
+        "CAP <b>first</b>. Then wait.",
+        f"CAP {base}: done",
+    ]
+    assert panel.plan.textFormat() is Qt.TextFormat.PlainText
+    # The list is right before the staff's first pass.
+    states = [row[2] for row in table_rows(panel)]
+    assert states.pop(row_of(game, package.need)) == "Waiting"
+    assert "Not ordered" in states
+
+    panel.report_button.click()
+    window = panel.exchange_window
+    assert window is not None and window.isVisible()
+    text = window.findChildren(QPlainTextEdit)[0].toPlainText()
+    assert model.reports(BLUE)[0] in text
+    assert "CAP <b>first</b>." in text and f"CAP {base}: done" in text
+
+    need = package.need
+    w.commander.decide_now(BLUE)
+    checks(w)
+    assert shown()[3] == f"CANCEL F1 (CAP {base}): done"
+    assert table_rows(panel)[row_of(game, need)][2] == "Not ordered"
+
+    w.commander.decide_now(BLUE)
+    checks(w)
+    assert shown()[0] == (
+        f"Fixed order since {start:%H:%M}: "
+        "the companion answered 502: the model failed"
+    )
+
+    game.settings.commander_debug = True
+    game.settings.commander_mode_red = CommanderMode.GENERAL
+    win.refresh()
+    assert not panel.general_view.isHidden()
+    assert win.tabs.isTabVisible(1)
+    assert win.panels[RED].command.text() == "General · not asked yet"
+    for mode in (CommanderMode.FIXED, CommanderMode.OFF):
+        game.settings.commander_mode_blue = mode
+        win.refresh()
+        assert panel.general_view.isHidden() and panel.report_button.isHidden()
+    game.settings.commander_debug = False
+    win.refresh()
+    assert not win.tabs.isTabVisible(1)
+
+
+def test_log_file(
+    war: Callable[[], War],
+    game: Game,  # noqa: F811
+    model: Model,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    game.settings.commander_mode_blue = CommanderMode.OFF
+    model.replies[RED] = [orders(1, "Hold the north."), refused(502, "no luck")]
+    path = persistency.save_dir() / f"{game.live.campaign}-general-red.log"
+    w = war()
+    at(w, 0)
+    [result] = of(game, RED).results
+    first = path.read_text(encoding="utf-8")
+    at(w, 60 * 20.5)
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith(first) and len(model.reports(RED)) == 2
+    for part in (*model.reports(RED), "Quiet.", "Hold the north.", result, "no luck"):
+        assert part in text
+
+    path.unlink()
+    path.mkdir()
+    w.commander.decide_now(RED)
+    checks(w)
+    assert w.commander.general.in_command(RED), "carried out all the same"
+    [warning] = [r for r in caplog.records if path.name in r.getMessage()]
+    assert warning.levelname == "WARNING"
+
+
+def test_old_events_are_forgotten(
+    war: Callable[[], War], game: Game, model: Model  # noqa: F811
+) -> None:
+    """The newest 40 are kept; one that is only listed pushes no urgent one out."""
+    game.settings.commander_mode_red = CommanderMode.OFF
+    now = game.conditions.start_time
+    of(game).events = [
+        GeneralEvent(now, "the oldest", urgent=True),
+        *(GeneralEvent(now, f"listed {n}.", urgent=False) for n in range(45)),
+    ]
+    gate = threading.Event()
+    w = war()
+    model.replies[BLUE] = [held(gate, refused(502, "no luck"))]
+    at(w, 0, held=1)
+    base = capture(w, 1)
+    at(w, 10, held=1)
+    gate.set()
+    checks(w)
+    told = [event.text for event in of(game).events]
+    assert len(told) == 40
+    assert told[0] == "the oldest" and told[-1] == f"we took {base}"
+    assert told[1:-1] == [f"listed {n}." for n in range(7, 45)]

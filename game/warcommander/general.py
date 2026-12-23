@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional, TYPE_CHECKING
@@ -10,6 +11,9 @@ from typing import Optional, TYPE_CHECKING
 if TYPE_CHECKING:
     from game.warcommander.needs import NeedKey
     from game.warcommander.planner import Size
+
+#: The most unreported events a side keeps.
+MAX_EVENTS = 40
 
 
 @dataclass(frozen=True)
@@ -50,6 +54,30 @@ class Exchange:
     #: How long the call took.
     seconds: float
 
+    def text(self) -> str:
+        """All of it, for the user to read."""
+        lines = [
+            f"Asked {self.at:%Y-%m-%d %H:%M}: {self.reason}",
+            "",
+            "REPORT",
+            self.report,
+            "",
+            f"ANSWER after {self.seconds:.1f} s" if self.seconds else "ANSWER",
+        ]
+        if self.answer is not None:
+            orders = [f"{line_id} {size.value}" for line_id, size in self.answer.orders]
+            lines += [
+                f"Situation: {self.answer.assessment}",
+                f"Plan: {self.answer.plan}",
+                f"Orders: {', '.join(orders) or 'none'}",
+                "",
+                "WHAT BECAME OF THE ORDERS",
+                *(self.results or ["none given"]),
+            ]
+        else:
+            lines.append(f"None: {self.error}" if self.error else "Not here yet")
+        return "\n".join(lines) + "\n"
+
 
 @dataclass
 class GeneralState:
@@ -57,7 +85,7 @@ class GeneralState:
     plan: str = ""
     #: What became of the last orders, for the report.
     results: list[str] = field(default_factory=list)
-    #: Not reported yet.
+    #: Not reported yet (`add_events`).
     events: list[GeneralEvent] = field(default_factory=list)
     #: How the last 2 attacks for a need ended, the older first, such as
     #: "14:12: not destroyed, 3 of 8 lost".
@@ -73,3 +101,13 @@ class GeneralState:
     stood_in: Optional[tuple[datetime, datetime]] = None
     #: The newest, for the War window.
     exchange: Optional[Exchange] = None
+
+    def add_events(self, events: Iterable[GeneralEvent]) -> None:
+        """Keeps the newest `MAX_EVENTS`; the urgent ones go last."""
+        self.events += events
+        excess = max(0, len(self.events) - MAX_EVENTS)
+        # The sort keeps the order of time.
+        forgotten = sorted(self.events, key=lambda event: event.urgent)[:excess]
+        self.events = [
+            event for event in self.events if not any(event is f for f in forgotten)
+        ]

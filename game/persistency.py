@@ -25,6 +25,7 @@ from pydcs_extensions import (
 
 if TYPE_CHECKING:
     from game import Game
+    from game.theater import Player
 
 _dcs_saved_game_folder: Optional[str] = None
 _prefer_liberation_payloads: bool = False
@@ -447,6 +448,13 @@ def _autosave_path() -> str:
 def dynamic_autosave_path() -> Path:
     """A dynamic campaign's rolling autosave, beside the manual saves."""
     return save_dir() / "autosave_dynamic.retribution"
+
+
+def general_log_path(game: Game, player: Player) -> Path:
+    """The file with all that a side's general was told and answered in this
+    campaign, beside the saves."""
+    side = "blue" if player.is_blue else "red"
+    return save_dir() / f"{game.live.campaign}-general-{side}.log"
 
 
 def mission_path_for(name: str) -> Path:
