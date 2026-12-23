@@ -352,9 +352,10 @@ def controlled(group: dict[str, Any], task_id: str) -> list[dict[str, Any]]:
 
 
 def escorted(group: dict[str, Any]) -> int:
-    """The id of the group the escort protects."""
-    [escort] = controlled(group, "Escort")
-    group_id = escort["task"]["params"]["groupId"]
+    """The id of the group the escort protects, one in all its tasks."""
+    [group_id] = {
+        escort["task"]["params"]["groupId"] for escort in controlled(group, "Escort")
+    }
     assert isinstance(group_id, int)
     return group_id
 
@@ -424,7 +425,7 @@ def test_reservation_of_another_mission_unused(
     # The strike was launched and is not in this mission: the escort's stop
     # condition finds it gone.
     assert escorted(group) > 90_000 and escorted(group) != group["groupId"]
-    [task] = controlled(group, "Escort")
+    task, _ = controlled(group, "Escort")
     assert f"'{strike.live_group_name}'" in task["stopCondition"]["condition"]
 
 
@@ -536,6 +537,7 @@ def test_no_stop_condition_needs_a_trigger(saved_games: Path, tmp_path: Path) ->
 
 
 def test_escorts_switch_to_the_split_point(launches: Launches, tmp_path: Path) -> None:
+    """From the join point and from the hold point, whatever its name."""
     snapshot = running_mission(launches.game, tmp_path)
     [[strike, *escorts]] = launches.strikes(
         FlightType.STRIKE, FlightType.ESCORT, FlightType.SEAD_ESCORT
@@ -543,24 +545,31 @@ def test_escorts_switch_to_the_split_point(launches: Launches, tmp_path: Path) -
     _, protected = launch(launches.game, strike, snapshot)
     split_flag = f"split-{strike.package.flag}"
     assert f'setUserFlag(\\"{split_flag}\\", true)' in json.dumps(protected)
+    escorts[1].flight_plan.layout.initial.custom_name = "ANCHOR"
 
-    for flight in escorts:
+    for flight, hold_name in zip(escorts, ("ESCORT HOLD", "ANCHOR")):
         generated, group = launch(launches.game, flight, snapshot)
 
-        [escort] = controlled(group, "Escort")
+        points = group["route"]["points"]
+        assert len(points) == len(generated.table["route"]["points"])
+        named = {p["name"]: p for p in points.values()}
+        escort, at_hold = controlled(group, "Escort")
+        assert at_hold == escort
+        assert escort["task"]["params"]["groupId"] == protected["groupId"]
         assert escort["stopCondition"] == {
             "condition": f"local g = Group.getByName('{protected['name']}') "
             f"local f = trigger.misc.getUserFlag('{split_flag}') "
             "return f == 1 or f == true or g == nil or g:getSize() == 0"
         }
-        points = group["route"]["points"]
-        [join] = [p for p in points.values() if p["name"] == "JOIN"]
-        tasks = list(join["task"]["params"]["tasks"].values())
-        assert [t["number"] for t in tasks] == list(range(1, len(tasks) + 1))
-        [at] = [n for n, t in enumerate(tasks) if t["params"] == escort]
-        action = tasks[at + 1]["params"]["action"]
-        assert action["id"] == "SwitchWaypoint"
-        index = action["params"]["goToWaypointIndex"]
+        switches = []
+        for name in ("JOIN", hold_name):
+            tasks = list(named[name]["task"]["params"]["tasks"].values())
+            assert [t["number"] for t in tasks] == list(range(1, len(tasks) + 1))
+            [at] = [n for n, t in enumerate(tasks) if t["params"] == escort]
+            action = tasks[at + 1]["params"]["action"]
+            assert action["id"] == "SwitchWaypoint"
+            switches.append(action["params"]["goToWaypointIndex"])
+        [index] = {*switches}
         assert points[index]["name"] == "SPLIT"
         assert "SwitchWaypoint" not in json.dumps(group["tasks"])
         if flight.flight_type is FlightType.SEAD_ESCORT:
@@ -572,6 +581,42 @@ def test_escorts_switch_to_the_split_point(launches: Launches, tmp_path: Path) -
             assert index == written
 
 
+def test_escort_of_an_awacs_has_one_escort_task(
+    launches: Launches, tmp_path: Path
+) -> None:
+    """An AWACS attacks nothing, so its escort's task is never suspended."""
+    game = launches.game
+    snapshot = running_mission(game, tmp_path)
+    awacs = next(
+        s
+        for s in game.blue.air_wing.iter_squadrons()
+        if s.capable_of(FlightType.AEWC) and s.untasked_aircraft
+    )
+    package = Package(awacs.location, game.db.flights, auto_asap=True)
+    fighters = next(
+        s
+        for s in game.blue.air_wing.iter_squadrons()
+        if s.capable_of(FlightType.ESCORT) and s.untasked_aircraft >= 2
+    )
+    for squadron, count, task in (
+        (awacs, 1, FlightType.AEWC),
+        (fighters, 2, FlightType.ESCORT),
+    ):
+        flight = Flight(package, squadron, count, task, StartType.IN_FLIGHT, None)
+        package.add_flight(flight)
+        flight.recreate_flight_plan()
+    package.set_tot_asap(game.conditions.start_time)
+    game.blue.ato.add_package(package)
+
+    _, group = launch(game, package.flights[1], snapshot)
+
+    [hold] = [
+        p for p in group["route"]["points"].values() if p["name"] == "ESCORT HOLD"
+    ]
+    assert not hold["task"]["params"]["tasks"]
+    assert len(controlled(group, "Escort")) == 1
+
+
 def test_escort_condition_quotes_the_name(launches: Launches, tmp_path: Path) -> None:
     snapshot = running_mission(launches.game, tmp_path)
     [[strike, escort]] = launches.strikes(FlightType.STRIKE, FlightType.ESCORT)
@@ -581,7 +626,7 @@ def test_escort_condition_quotes_the_name(launches: Launches, tmp_path: Path) ->
 
     assert strike.reservation is not None
     assert "O'Neill\\1" in strike.reservation.name
-    [task] = controlled(group, "Escort")
+    task, _ = controlled(group, "Escort")
     condition = task["stopCondition"]["condition"]
     assert "Group.getByName('O\\'Neill\\\\1" in condition
     if luac := shutil.which("luac"):

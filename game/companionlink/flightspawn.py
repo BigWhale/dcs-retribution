@@ -41,6 +41,7 @@ from dcs.terrain import ParkingSlot
 from dcs.unitgroup import FlyingGroup, Group
 
 from game.ato.flightstate import Uninitialized, WaitingForStart
+from game.ato.flighttype import FlightType
 from game.ato.starttype import StartType
 from game.companionlink.commands import SpawnRequest
 from game.companionlink.snapshot import LiveSnapshot
@@ -63,6 +64,12 @@ _AI_SKILL = "High"
 
 #: The task that names the group it protects, by its id.
 _ESCORT = "Escort"
+
+#: The name Retribution gives the point an escort holds at, short of the target.
+_ESCORT_HOLD = "ESCORT HOLD"
+
+#: Flights that attack nothing, so that DCS never suspends their escort's task.
+_NEVER_ATTACK = (FlightType.AEWC, FlightType.REFUELING)
 
 #: The fields that hold a unit's or a static's id.
 _UNIT_KEYS = ("unitId", "missionUnitId", "linkUnit", "helipadId")
@@ -378,8 +385,8 @@ def prepare_spawn(
     - every waypoint ETA and every task condition's time move by `model_time`,
       from the generated mission's times to the live mission's;
     - orbits and escorts end by conditions of their own instead of mission
-      triggers, an escort then going on to its split point
-      (`replace_triggers`).
+      triggers, an escort then going on to its split point; the escort task
+      stands at the escort's hold point too (`replace_triggers`).
     Raises `TargetGone` when the flight had `AttackGroup` tasks and none is
     left, and `EscortedGone` when it has an `Escort` task and the flight to
     protect is gone; nothing is taken from `ids` then.
@@ -456,6 +463,7 @@ def prepare_spawn(
         group,
         flag=f"split-{flight.package.flag}",
         escorted=escorted[1] if escorted is not None else None,
+        escort_hold=_escort_hold(flight, group) if escorted is not None else None,
     )
 
     return SpawnRequest(
@@ -510,6 +518,28 @@ def _escorted(
     if primary.launched and primary.live_group_name is not None:
         return ids.reserve_group(snapshot), primary.live_group_name
     raise EscortedGone
+
+
+def _escort_hold(escort: Flight, group: dict[str, Any]) -> Optional[int]:
+    """The number of the group's point that is the escort's hold point; None
+    when it has none, or protects a flight that never attacks.
+
+    It is found by the flight plan's waypoint, since a user's rename reaches
+    the table.
+    """
+    primary = escort.package.primary_flight
+    if primary is None or primary.flight_type in _NEVER_ATTACK:
+        return None
+    hold = next((w for w in escort.points if w.name == _ESCORT_HOLD), None)
+    if hold is None:
+        return None
+    at = (hold.position.x, hold.position.y)
+    name = hold.custom_name or hold.name
+    points: dict[int, dict[str, Any]] = group["route"]["points"]
+    return next(
+        (n for n, p in points.items() if (p["x"], p["y"]) == at and p["name"] == name),
+        None,
+    )
 
 
 def _live_ids(names: Mapping[int, str], live: Mapping[str, int]) -> dict[int, int]:
