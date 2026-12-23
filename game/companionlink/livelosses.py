@@ -226,15 +226,15 @@ def finish_flight(flight: Flight) -> None:
         ato.remove_package(package)
 
 
-def settle(game: Game, batch: LiveBatch) -> None:
+def settle(game: Game, batch: LiveBatch, not_saved: Sequence[Flight] = ()) -> None:
     """After a batch's flights are removed: the squadrons' free aircraft and
-    pilots are what their coalition's ATO does not hold, and the threat zones
-    are drawn again when they changed."""
+    pilots are what neither their coalition's ATO holds nor `not_saved`, the
+    flights of a package that is not in an ATO yet, and the threat zones are drawn
+    again when they changed."""
     for squadron in batch.squadrons:
         ato = squadron.coalition.ato
-        squadron.return_all_but_held_by(
-            f for package in ato.packages for f in package.flights
-        )
+        in_ato = [f for package in ato.packages for f in package.flights]
+        squadron.return_all_but_held_by([*in_ato, *not_saved])
     if batch.threat_changed:
         game.compute_threat_zones(batch.events)
 

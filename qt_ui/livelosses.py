@@ -34,6 +34,10 @@ way (`delete_removed`): no loss, its aircraft and pilots free at once. The lande
 aircraft of a finished flight are in turnaround from its end on
 (`begin_turnaround`), counted once it has left the ATO.
 
+The flights of an open New Package dialog hold aircraft and pilots but are in no
+ATO: whatever counts a squadron again here counts them too. Those of a dialog that
+is gone, however it was closed, are not counted, so they are free at the next count.
+
 `war_changed` tells the commanders (`qt_ui.warcommander`) that there may be
 something new to plan. A finished flight with an aircraft that landed, and was
 not lost afterwards, marks its package (`came_home`).
@@ -46,6 +50,7 @@ import time
 from datetime import datetime
 from typing import Literal, Optional
 
+import shiboken6
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from PySide6.QtWidgets import QDialog
 
@@ -211,7 +216,7 @@ class LiveLosses(QObject):
             failed = False
         try:
             if batch is not None:
-                settle(game, batch)
+                settle(game, batch, _not_saved())
                 EventStream.put_nowait(batch.events)
         finally:
             game.live.applied(last)
@@ -332,6 +337,7 @@ class LiveLosses(QObject):
                 threat_changed=False,
                 events=events,
             ),
+            _not_saved(),
         )
         EventStream.put_nowait(events)
         self.war_changed.emit()
@@ -376,6 +382,15 @@ def _still_overdue(game: Game, flight: Flight) -> bool:
         return False
     now = LiveStateContext.clock().now()
     return any(f is flight for f in overdue_flights(game, now, set(), set()))
+
+
+def _not_saved() -> list[Flight]:
+    """The flights of the package the open New Package dialog makes. Its window may
+    have taken it along unclosed."""
+    dialog = Dialog.new_package_dialog
+    if dialog is None or not shiboken6.isValid(dialog) or not dialog.isVisible():
+        return []
+    return list(dialog.package_model.package.flights)
 
 
 def shown_in_dialog(package: Package) -> bool:

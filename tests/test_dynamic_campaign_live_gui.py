@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional, cast
 
 import pytest
+import shiboken6
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -1064,6 +1065,66 @@ def test_package_dialog_defers_finished_flight(
     held = sum(f.count for f in ato_flights(game) if f.squadron is squadron)
     held += 1  # the landed one, in turnaround
     assert squadron.untasked_aircraft == squadron.owned_aircraft - held
+
+
+def test_new_package_dialog_keeps_what_it_holds(
+    feed: Callable[[], Feed], game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A squadron counted again leaves the aircraft and pilots of a package not
+    saved yet alone, until its dialog is gone."""
+    f = feed()
+    monkeypatch.setattr(Dialog, "game_model", f.w.game_model)
+    monkeypatch.setattr(Dialog, "new_package_dialog", None)
+    uiconstants.load_event_icons()  # the dialog's window icon
+    squadron = next(
+        s
+        for s in game.blue.air_wing.iter_squadrons()
+        if s.untasked_aircraft >= 8 and s.capable_of(FlightType.BARCAP)
+    )
+    flying = plan_by_hand(game, 3, squadron)
+    flying.launched = True
+    flying.live_group_name = "LIVE 1"
+    names = ["LIVE 1-1", "LIVE 1-2", "LIVE 1-3"]
+    game.live.name_map.add_launched(flying, names)
+    Dialog.open_new_package_dialog(squadron.location)
+    dialog = Dialog.new_package_dialog
+    assert dialog is not None and dialog.isVisible()
+    package = dialog.package_model.package
+    new = Flight(package, squadron, 2, FlightType.BARCAP, StartType.COLD, None)
+    dialog.add_flight(new)
+    chosen = [p for p in new.roster.iter_pilots() if p is not None]
+    assert len(chosen) == 2
+
+    def free_of(flights: int) -> bool:
+        """Whether the squadron has free what these many aircraft in flights
+        leave; one lost counts in its flight until that ends."""
+        return squadron.untasked_aircraft == squadron.owned_aircraft - flights
+
+    def held() -> bool:
+        return free_of(3 + 2) and not any(
+            p in squadron.available_pilots for p in chosen
+        )
+
+    assert held()
+
+    f.entries(plane(1, "dead", "LIVE 1-1"))
+    assert held()
+
+    captured = next(
+        cp
+        for cp in game.theater.controlpoints
+        if isinstance(cp, Airfield) and cp.captured.is_red
+    )
+    place = captured.airport.name
+    f.entries(entry(2, "base_captured", place=place, side=2))
+    assert captured.captured.is_blue
+    assert held()
+
+    # Gone with its window, neither saved nor cancelled.
+    shiboken6.delete(dialog)
+    f.entries(plane(3, "dead", "LIVE 1-2"))
+    assert free_of(3)
+    assert all(p in squadron.available_pilots for p in chosen)
 
 
 def test_drain_stops_when_nothing_held(
