@@ -115,7 +115,7 @@ class QLiberationWindow(QMainWindow):
         # A dynamic campaign is autosaved after each launch and removal: a save
         # from before a removal would hold a flight the mission has not.
         self.flight_launcher.launched.connect(self.dynamic_autosave.autosave_now)
-        self.flight_remover.removed.connect(self.dynamic_autosave.autosave_now)
+        self.live_losses.removed_flight_left.connect(self.dynamic_autosave.autosave_now)
         # A dynamic campaign's Begin and Continue, and whether the companion's
         # command port answers for them.
         self.campaign_mission = CampaignMission(

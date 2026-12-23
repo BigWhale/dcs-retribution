@@ -113,10 +113,14 @@ def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
                     flight.live_status = status
 
 
-def stuck(game: Game, flight: Flight, snapshot: LiveSnapshot) -> bool:
+def stuck(
+    game: Game, flight: Flight, snapshot: LiveSnapshot, before: bool = False
+) -> bool:
     """Whether the flight is stuck on the ground by `snapshot`, one of the followed
     mission. False on missing data: no time of its spawn, a snapshot with a record
-    older than `STUCK_AFTER` after it, or none of its aircraft in the snapshot."""
+    older than `STUCK_AFTER` after it, or none of its aircraft in the snapshot. The
+    last is no doubt for a flight that was stuck `before`: a despawn whose answer was
+    lost has removed them."""
     if (
         not flight.launched
         or flight.launched_at is None
@@ -129,8 +133,22 @@ def stuck(game: Game, flight: Flight, snapshot: LiveSnapshot) -> bool:
     record = game.live
     names = set(record.name_map.flight_units(flight)) - record.dead
     units = [u for u in snapshot.units if u.name in names]
+    if not units:
+        return before
     return not any(u.in_air for u in units) and any(
         u.name not in record.flown and u.name not in record.landed for u in units
+    )
+
+
+def launched_as(flight: Flight, name: str, mission: tuple[str, int]) -> bool:
+    """Whether the flight is still the group `name` of the mission (boot, session),
+    and that still one the campaign follows."""
+    verdict = flight.coalition.game.live.verdict_of(mission)
+    return (
+        verdict is not None
+        and verdict.followed
+        and flight.launched
+        and flight.live_group_name == name
     )
 
 

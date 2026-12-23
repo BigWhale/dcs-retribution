@@ -23,6 +23,7 @@ from PySide6.QtCore import QObject, Qt, Signal, Slot
 
 from game.ato.flight import Flight
 from game.companionlink.commands import CompanionCommands
+from game.companionlink.flightstatus import launched_as
 from qt_ui import liberation_install
 
 if TYPE_CHECKING:
@@ -81,7 +82,7 @@ class FlightRemover(QObject):
     def remove(self, flight: Flight, by_user: bool = True) -> None:
         """Removes the flight from the running mission; it ends in `removed` or
         `refused`. Nothing for one that may not be removed now. `by_user` is False
-        when nobody waits for the answer: a refusal is not shown then."""
+        when a commander asks: a refusal is only logged then, as the commander's."""
         if not self.may_remove(flight):
             log.info(f"Removal: {flight} cannot be removed now")
             return
@@ -134,19 +135,17 @@ class FlightRemover(QObject):
         if not self._losses.on_screen(game):
             log.info(f"Removal: {flight} answered after its game was closed; ignored")
             return
-        verdict = game.live.verdict_of(mission)
-        if error is None and (
-            verdict is None
-            or not verdict.followed
-            or not flight.launched
-            or flight.live_group_name != name
-        ):
+        if error is None and not launched_as(flight, name, mission):
             error = "the mission it was in is not followed any more"
         if error is not None:
             message = f"{flight} was not removed from the mission: {error}"
-            log.warning(f"Removal: {message}")
+            by = "Removal"
+            if not self.by_user(flight):
+                by = f"Commander: {flight.blue.name.lower()}"
+            log.warning(f"{by}: {message}")
             self.refused.emit(flight, message)
             return
-        log.info(f"Removal: {flight} ({name!r}) is not in the mission any more")
-        self._losses.delete_removed(flight)
+        if self.by_user(flight):
+            log.info(f"Removal: {flight} ({name!r}) is not in the mission any more")
+        self._losses.delete_removed(flight, name, mission)
         self.removed.emit(flight)

@@ -37,9 +37,10 @@ a dialog or a commander switched off may put the cancelling off.
 Each new snapshot is searched for commander flights that never got off the ground
 (`flightstatus.stuck`): they are removed from the mission (`FlightRemover`), or they
 would hold their places under the limit for good. One that cannot be removed is
-tried again after `RETRY_AFTER`. Every check also frees the aircraft of both sides
-whose turnaround is over, those of flights planned by hand too, whether or not a
-commander is switched on.
+tried again after `RETRY_AFTER`, also when the snapshots do not show it any more:
+the answer to the first try may be all that was lost. Every check also frees the
+aircraft of both sides whose turnaround is over, those of flights planned by hand
+too, whether or not a commander is switched on.
 
 A commander that is switched off cancels and removes nothing. Its packages go on:
 they are still held to the limit, released when they fit, and a failed launch is
@@ -157,7 +158,7 @@ class WarCommander(QObject):
         self._retried = False
         # The snapshot last searched for stuck flights.
         self._searched: Optional[LiveSnapshot] = None
-        # The flights being removed as stuck: when to try again.
+        # The flights found stuck: when to try again to remove them.
         self._stuck: dict[Flight, datetime] = {}
         remover.removed.connect(self._on_removed)
         losses.war_changed.connect(self._want_passes)
@@ -276,9 +277,11 @@ class WarCommander(QObject):
                 if package.need is None or shown_in_dialog(package):
                     continue
                 for flight in package.flights:
-                    if now >= self._stuck.get(flight, now) and stuck(
-                        game, flight, snapshot
-                    ):
+                    retry_at = self._stuck.get(flight)
+                    if not stuck(game, flight, snapshot, before=retry_at is not None):
+                        # Off the ground after all, if it was.
+                        self._stuck.pop(flight, None)
+                    elif retry_at is None or now >= retry_at:
                         self._stuck[flight] = now + RETRY_AFTER
                         self._remover.remove(flight, by_user=False)
 

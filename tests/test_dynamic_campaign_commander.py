@@ -37,6 +37,7 @@ from game.ato.package import Package  # noqa: E402
 from game.ato.starttype import StartType  # noqa: E402
 from game.ato import packageschedule  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
+from game import persistency  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.squadrons import Squadron  # noqa: E402
 from game.theater import MissionTarget, Player  # noqa: E402
@@ -75,6 +76,7 @@ from tests.test_dynamic_campaign_live_gui import (  # noqa: E402,F401
     game,
     launched_flight,
     main_window,
+    mtime,
     plane,
     pumped_until,
     state,
@@ -683,7 +685,7 @@ def test_held_flight_cancelled(
 
 
 def test_landed_aircraft_turn_around(
-    airborne: Airborne, game: Game, tmp_path: Path
+    airborne: Airborne, game: Game, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     squadron = airborne.squadron(FlightType.BARCAP)
     owned = squadron.owned_aircraft
@@ -710,8 +712,22 @@ def test_landed_aircraft_turn_around(
 
     airborne.fly(210 + 29 * 60)
     assert squadron.untasked_aircraft == free - 2
+    # A package not saved yet has taken a pair, which no ATO holds.
+    monkeypatch.setattr(Dialog, "game_model", airborne.w.game_model)
+    uiconstants.load_event_icons()  # the dialog's window icon
+    Dialog.open_new_package_dialog(squadron.location)
+    creating = Dialog.new_package_dialog
+    assert creating is not None
+    new = creating.package_model.package
+    creating.add_flight(
+        Flight(new, squadron, 2, FlightType.BARCAP, StartType.COLD, None)
+    )
     airborne.fly(215 + 30 * 60)
+    left = squadron.untasked_aircraft, len(squadron.available_pilots)
+    assert left == (free - 2, pilots - 2)
+    creating.reject()
     assert squadron.untasked_aircraft == free
+    assert len(squadron.available_pilots) == pilots
 
 
 def test_dead_aircraft_do_not_turn_around(airborne: Airborne, game: Game) -> None:
@@ -808,6 +824,34 @@ def test_remove_from_mission(
     )
 
 
+@pytest.mark.parametrize("case", ["landed", "continued"])
+def test_removal_waits_for_a_dialog(
+    airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The flight landed before it was removed: no turnaround all the same. Or
+    the mission it was removed from is not the campaign's when the dialog closes."""
+    squadron = airborne.squadron(FlightType.BARCAP)
+    free = squadron.untasked_aircraft
+    package = airborne.cap(0, 200, pairs=1)
+    airborne.fly(210)
+    dialog = open_dialog(airborne, package, monkeypatch)
+    if case == "landed":
+        airborne.land(1, package.flights[0])
+    airborne.remover.remove(package.flights[0])
+    airborne.w.wait_for(lambda: not airborne.remover.removing)
+    assert game.blue.ato.packages == [package]
+    if case == "continued":
+        game.live.retire()
+
+    dialog.reject()
+    airborne.w.pump()
+    if case == "landed":
+        assert not game.blue.ato.packages
+        assert squadron.untasked_aircraft == free
+    else:
+        assert game.blue.ato.packages == [package] and len(package.flights) == 1
+
+
 def test_refused_removal_is_shown(
     app: QApplication,
     serve: Callable[..., FakeCompanion],
@@ -819,7 +863,7 @@ def test_refused_removal_is_shown(
     use_commands(monkeypatch, commands)
     commands.despawn_refuse = 409
     win = main_window(serve([event("state", state(game, 1))]), game)
-    pumped_until(app, lambda: following(game))
+    pumped_until(app, lambda: following(game) and game.live.cursor == 0)
     flight = launched_flight(game)
     squadron = flight.squadron
     free = squadron.untasked_aircraft
@@ -830,6 +874,22 @@ def test_refused_removal_is_shown(
     assert squadron.untasked_aircraft == free
     [box] = win.findChildren(QMessageBox)
     assert "the companion answered 409" in box.text()
+
+    # Removed while a dialog shows it: autosaved once it has left the ATO.
+    commands.despawn_refuse = None
+    path = persistency.dynamic_autosave_path()
+    before = mtime(path)
+    monkeypatch.setattr(Dialog, "edit_package_dialog", None)
+    model = win.game_model.ato_model.package_models.acquire(flight.package)
+    Dialog.open_edit_package_dialog(model)
+    dialog = Dialog.edit_package_dialog
+    assert dialog is not None
+    win.flight_remover.remove(flight)
+    pumped_until(app, lambda: not win.flight_remover.removing)
+    assert game.blue.ato.packages and mtime(path) == before
+    dialog.reject()
+    app.processEvents()
+    assert not game.blue.ato.packages and mtime(path) != before
 
 
 def test_menu_only_in_debug_mode(
@@ -845,25 +905,29 @@ def test_menu_only_in_debug_mode(
     assert not choose(airborne, waiting, monkeypatch)[REMOVE]
 
 
-def group_of(game: Game, flight: Flight, in_air: bool) -> dict[str, Any]:
-    """The flight's group as a snapshot has it."""
+def group_of(game: Game, flight: Flight, in_air: int) -> dict[str, Any]:
+    """The flight's group as a snapshot has it, so many of it in the air."""
     return {
         "name": flight.live_group_name,
         "cat": 0,
         "side": 2,
         "units": [
-            {"name": name, "type": "Plane", "x": 0.0, "y": 0.0, "inAir": in_air}
-            for name in game.live.name_map.flight_units(flight)
+            {"name": name, "type": "Plane", "x": 0.0, "y": 0.0, "inAir": n < in_air}
+            for n, name in enumerate(game.live.name_map.flight_units(flight))
         ],
     }
 
 
+@pytest.mark.parametrize("then", ["still there", "gone", "off the ground"])
 def test_stuck_flight_removed(
     airborne: Airborne,
     game: Game,
     commands: FakeCommands,
     caplog: pytest.LogCaptureFixture,
+    then: str,
 ) -> None:
+    """The first try fails; `then` is what the snapshots after it show of the
+    flight. It is gone when only the answer was lost."""
     caplog.set_level(logging.INFO)
     jammed, home, by_hand = (
         airborne.cap(rank, 200, pairs=1, start_type=StartType.COLD)
@@ -875,34 +939,47 @@ def test_stuck_flight_removed(
     assert all(f.launched for f in flights)
     commands.despawns.clear()
 
-    def seen(minutes: float, *in_air: Flight) -> None:
-        """The snapshot so long after the spawns, all three groups in it."""
+    def seen(minutes: float, *in_air: int) -> None:
+        """The snapshot so long after the spawns, with so many of each flight in
+        the air; -1: its group is not there."""
         airborne.send(
-            205 + 60 * minutes, *(group_of(game, f, f in in_air) for f in flights)
+            205 + 60 * minutes,
+            *(group_of(game, f, n) for f, n in zip(flights, in_air) if n >= 0),
         )
         airborne.commander.check()
         airborne.w.wait_for(lambda: not airborne.remover.removing)
 
-    seen(24, flights[1])
+    seen(24, 0, 2, 0)
     airborne.send(205 + 60 * 26)  # without any of them
     airborne.commander.check()
     assert not airborne.remover.removing
     # The second has landed, which the log does not say yet.
     game.settings.commander_blue = False
-    seen(27)
+    seen(27, 0, 0, 0)
     assert not commands.despawns, "switched off, it removes nothing"
     game.settings.commander_blue = True
     spawned, flights[0].launched_at = flights[0].launched_at, None
-    seen(27.5)
+    seen(27.3, 0, 0, 0)
     assert not commands.despawns, "nobody saw when it was spawned"
     flights[0].launched_at = spawned
+    seen(27.6, 1, 0, 0)
+    assert not commands.despawns, "one of the pair is in the air"
     commands.despawn_refuse = 503
-    seen(28)
+    seen(28, 0, 0, 0)
     assert len(commands.despawns) == 1
     assert game.blue.ato.packages == [jammed, home, by_hand]
+    told = [r.message for r in caplog.records if "503" in r.message]
+    assert any(m.startswith("Commander: blue: ") for m in told)
+    assert "Removal: " not in caplog.text
 
     commands.despawn_refuse = None
-    seen(31)
+    if then == "off the ground":
+        seen(29, 2, 0, 0)
+        seen(31, -1, 0, 0)
+        assert len(commands.despawns) == 1
+        assert game.blue.ato.packages == [jammed, home, by_hand]
+        return
+    seen(31, -1 if then == "gone" else 0, 0, 0)
     assert commands.despawns[1][0] == {"name": flights[0].live_group_name}
     assert game.blue.ato.packages == [home, by_hand]
     [line] = [r.message for r in caplog.records if "stuck" in r.message]

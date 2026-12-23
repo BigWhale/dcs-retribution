@@ -316,14 +316,22 @@ class Squadron:
                 return
 
     def end_turnaround(self, now: datetime) -> None:
-        """The aircraft whose turnaround is over at `now` are free."""
-        turning = [entry for entry in self.turnaround if entry[1] > now]
-        if len(turning) == len(self.turnaround):
+        """The aircraft whose turnaround is over at `now` are free; at most as many
+        as the squadron has besides those in the ATO and in turnaround. Nothing else
+        is counted again: a package not saved yet holds aircraft and pilots that are
+        not in the ATO."""
+        over = sum(count for count, free_at in self.turnaround if free_at <= now)
+        if not over:
             return
-        self.turnaround = turning
-        self.return_all_but_held_by(
-            f for package in self.coalition.ato.packages for f in package.flights
+        self.turnaround = [entry for entry in self.turnaround if entry[1] > now]
+        held = sum(
+            flight.count
+            for package in self.coalition.ato.packages
+            for flight in package.flights
+            if flight.squadron is self
         )
+        most = max(0, self.owned_aircraft - held - self.aircraft_in_turnaround)
+        self.untasked_aircraft = min(self.untasked_aircraft + over, most)
 
     @staticmethod
     def send_on_leave(pilot: Pilot) -> None:
