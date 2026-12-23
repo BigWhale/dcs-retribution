@@ -141,6 +141,7 @@ from game.theater.controlpoint import Airfield
 from game.warcommander.limit import end_standby, may_begin
 from qt_ui import liberation_install
 from qt_ui.companionlinkcontroller import CompanionLinkController
+from qt_ui.useredits import not_the_users
 
 log = logging.getLogger(__name__)
 
@@ -420,6 +421,7 @@ class FlightLauncher(QObject):
                     )
                     self.held.emit(flight)
 
+    @not_the_users()
     def _launch(self, flight: Flight) -> None:
         game = self._game
         if game is None or not game.dynamic_campaign:

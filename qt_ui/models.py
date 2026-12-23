@@ -30,6 +30,7 @@ from game.squadrons.squadron import Pilot, Squadron
 from game.theater import NavalControlPoint, Player
 from game.theater.missiontarget import MissionTarget
 from game.transfers import PendingTransfers, TransferOrder
+from game.warcommander.decide import hand_over
 from qt_ui.flightlauncher import package_locked
 from qt_ui.simcontroller import SimController
 from qt_ui.uiconstants import AIRCRAFT_ICONS
@@ -255,6 +256,23 @@ class PackageModel(QAbstractListModel):
             self.tot_changed.emit()
             # For some reason this is needed to make the UI update quickly.
             self.layoutChanged.emit()
+
+    def edited_by_user(self) -> None:
+        """The user edited the package: one in the ATO that a dynamic campaign's
+        commander planned is the user's from now on. Whoever lets them edit calls
+        this, not the methods above: others change packages with those too."""
+        if self.package.need is None:
+            return
+        for player in (Player.BLUE, Player.RED):
+            ato_model = self.game_model.ato_model_for(player)
+            if any(p is self.package for p in ato_model.ato.packages):
+                with self.game_model.sim_controller.paused_sim():
+                    hand_over(player, self.package, self.now())
+                    self.update_tot()
+                ato_model.on_sim_update(GameUpdateEvents())
+                EventStream.put_nowait(
+                    GameUpdateEvents().update_flights_in_package(self.package)
+                )
 
     @property
     def mission_target(self) -> MissionTarget:

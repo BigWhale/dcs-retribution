@@ -51,6 +51,11 @@ again.
 A package shown in the package dialog, or with a flight in the edit-flight dialog,
 is neither cancelled, moved nor removed as stuck; a check or pass after the dialog
 has closed does that.
+
+What the user forbids in the War window (`qt_ui.windows.WarWindow`) also cancels the
+commander's waiting packages for it (`cancel_forbidden`), whether or not a pass may
+run or the commander is switched on. Their needs do not wait, and the side has a pass
+for the aircraft that are free again.
 """
 
 from __future__ import annotations
@@ -78,7 +83,7 @@ from game.server import EventStream
 from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.warcommander.decide import COOLDOWN, run_pass
-from game.warcommander.limit import STANDBY, expired, release
+from game.warcommander.limit import STANDBY, expired, has_begun, release
 from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
@@ -160,6 +165,8 @@ class WarCommander(QObject):
         self._searched: Optional[LiveSnapshot] = None
         # The flights found stuck: when to try again to remove them.
         self._stuck: dict[Flight, datetime] = {}
+        # The sides with a forbidden package that a dialog kept.
+        self._forbidden_kept: set[Player] = set()
         remover.removed.connect(self._on_removed)
         losses.war_changed.connect(self._want_passes)
         self._timer = QTimer(self)
@@ -180,6 +187,7 @@ class WarCommander(QObject):
         self._flights = []
         self._retries = {}
         self._stuck = {}
+        self._forbidden_kept = set()
         if game is not None and game.dynamic_campaign:
             self._flights = _flights(game)
             self._timer.start()
@@ -198,6 +206,8 @@ class WarCommander(QObject):
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
+        for player in list(self._forbidden_kept):
+            self.cancel_forbidden(player)
         now = self._time_to_plan(game)
         if now is None:
             return
@@ -227,6 +237,61 @@ class WarCommander(QObject):
             return
         self._pass(game, player, now)
 
+    def why_no_pass(self, player: Player) -> Optional[str]:
+        """Why `decide_now` would do nothing for the side; None when it runs a
+        pass."""
+        game = self._game
+        if game is None or not game.dynamic_campaign:
+            return "no dynamic campaign is open"
+        if not switched_on(game, player):
+            return f"the {player.name.lower()} commander is switched off"
+        why = self._why_no_planning(game)
+        if why is None and LiveStateContext.clock().now() is None:
+            why = "the mission's time is not known"
+        return why
+
+    def cancel_forbidden(self, player: Player) -> None:
+        """Cancels the side's waiting packages of the commander whose need the user
+        forbids; one shown in a dialog when that has closed, if it is still the
+        commander's and forbidden then."""
+        self._forbidden_kept.discard(player)
+        game = self._game
+        if game is None or not game.dynamic_campaign:
+            return
+        side = game.war.side(player)
+        port = _ModelAto(self._ato_model(player))
+        for package in list(game.coalition_for(player).ato.packages):
+            need = package.need
+            if need is None or not side.forbids(need):
+                continue
+            if has_begun(package, self._launcher.busy_flights()):
+                continue
+            flights = list(package.flights)
+            if not port.cancel(package):
+                self._forbidden_kept.add(player)
+                continue
+            if side.packages.get(need) is package:
+                del side.packages[need]
+            # That they left asks both sides for a pass; only this one needs it.
+            self._flights = [f for f in self._flights if f not in flights]
+            if player in self._times:
+                self._times[player].wanted = True
+            log.info(
+                f"Commander: {player.name.lower()}: cancelled {need.kind.name} "
+                f"{package.target.name}: the user forbids it"
+            )
+
+    def _why_no_planning(self, game: Game) -> Optional[str]:
+        if not game.live.following_own_mission:
+            return "the campaign's own mission is not followed"
+        if not self._launcher.receiving:
+            return "nothing is received from the mission"
+        if planning_locked(game):
+            return "planning is not open yet"
+        if game.live.has_held:
+            return "the mission's events are still being applied"
+        return None
+
     def _time_to_plan(self, game: Game) -> Optional[datetime]:
         """The mission's time, when a pass may run now; None otherwise. Notes the
         flights that have left the ATOs, and starts the times of a new mission."""
@@ -236,12 +301,7 @@ class WarCommander(QObject):
             self._want_passes()
         self._flights = flights
 
-        if (
-            not game.live.following_own_mission
-            or not self._launcher.receiving
-            or planning_locked(game)
-            or game.live.has_held
-        ):
+        if self._why_no_planning(game) is not None:
             return None
         now = LiveStateContext.clock().now()
         if now is not None and self._mission != game.live.current:

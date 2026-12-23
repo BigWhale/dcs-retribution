@@ -68,6 +68,7 @@ from qt_ui.companionlinkcontroller import CompanionLinkController
 from qt_ui.dialogs import Dialog
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.models import GameModel, PackageModel
+from qt_ui.useredits import not_the_users
 
 log = logging.getLogger(__name__)
 
@@ -297,8 +298,9 @@ class LiveLosses(QObject):
             if reason == "overdue" and not _still_overdue(game, flight):
                 continue
             if reason == "removed":
-                name, mission = self._removed_from.pop(flight)
-                if not launched_as(flight, name, mission):
+                # None when it was waiting for two dialogs, and the first closed.
+                group = self._removed_from.pop(flight, None)
+                if group is None or not launched_as(flight, *group):
                     continue
             if any(f is flight for f in flight.package.flights):
                 self._delete(flight, events, finished_at)
@@ -340,6 +342,7 @@ class LiveLosses(QObject):
         names = ", ".join(str(f) for f in deleted)
         log.info(f"Overdue: deleted {len(deleted)} flights: {names}")
 
+    @not_the_users()
     def _delete(
         self,
         flight: Flight,

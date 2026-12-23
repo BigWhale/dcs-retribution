@@ -7,6 +7,7 @@ from game.ato.flight import Flight
 from game.theater.missiontarget import MissionTarget
 from .flightlauncher import flight_locked
 from .models import GameModel, PackageModel
+from .useredits import watch
 from .windows.mission.QEditFlightDialog import QEditFlightDialog
 from .windows.mission.QPackageDialog import (
     QEditPackageDialog,
@@ -70,6 +71,7 @@ class Dialog:
             return
         cls.edit_package_dialog = QEditPackageDialog(cls.game_model, package_model)
         cls.edit_package_dialog.show()
+        watch(cls.edit_package_dialog, package_model)
 
     @classmethod
     def open_edit_flight_dialog(
@@ -86,6 +88,7 @@ class Dialog:
             cls.game_model, package_model, flight, parent=parent
         )
         cls.edit_flight_dialog.show()
+        watch(cls.edit_flight_dialog, package_model)
 
     @classmethod
     def _planning_locked(cls) -> bool:

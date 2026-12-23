@@ -192,6 +192,7 @@ class QFlightList(QListView):
     def clone_flight(self, index: QModelIndex) -> None:
         if _planning_locked(self.game_model):
             return
+        assert self.package_model is not None
         flight = self.package_model.flight_at_index(index)
         try:
             clone = Flight.clone_flight(flight)
@@ -206,11 +207,14 @@ class QFlightList(QListView):
         clone.flight_plan.layout = deepcopy(flight.flight_plan.layout)
         clone.flight_plan.followed = dict(flight.flight_plan.followed)
         EventStream.put_nowait(GameUpdateEvents().new_flight(clone))
+        self.package_model.edited_by_user()
 
     def cancel_or_abort_flight(self, index: QModelIndex) -> None:
         if self.is_locked(index):
             return
+        assert self.package_model is not None
         self.package_model.cancel_or_abort_flight_at_index(index)
+        self.package_model.edited_by_user()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if (
@@ -252,7 +256,9 @@ class QFlightList(QListView):
         ):
             flight = self.package_model.flight_at_index(index)
             remove_action = QAction("Remove from mission")
-            remove_action.triggered.connect(lambda: remover.remove(flight))
+            remove_action.triggered.connect(  # type: ignore[attr-defined]
+                lambda: remover.remove(flight)
+            )
             remove_action.setEnabled(remover.may_remove(flight))
             menu.addAction(remove_action)
 

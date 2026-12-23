@@ -36,18 +36,27 @@ from game.ato.flighttype import FlightType  # noqa: E402
 from game.ato.package import Package  # noqa: E402
 from game.ato.starttype import StartType  # noqa: E402
 from game.ato import packageschedule  # noqa: E402
+from game.companionlink import follow  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
 from game import persistency  # noqa: E402
 from game.game import Game  # noqa: E402
+from game.server import GameContext  # noqa: E402
+from game.server.leaflet import LeafletPoint  # noqa: E402
+from game.server.waypoints.routes import set_position  # noqa: E402
 from game.squadrons import Squadron  # noqa: E402
 from game.theater import MissionTarget, Player  # noqa: E402
 from game.theater.theatergroundobject import (  # noqa: E402
     SamGroundObject,
     TheaterGroundObject,
 )
-from game.warcommander.needs import NeedKey, NeedKind  # noqa: E402
-from game.warcommander.warstate import Reason  # noqa: E402
-from qt_ui import flightlauncher, uiconstants, warcommander  # noqa: E402
+from game.warcommander.needs import Need, NeedKey, NeedKind  # noqa: E402
+from game.warcommander.warstate import NeedStatus, Reason  # noqa: E402
+from qt_ui import (  # noqa: E402
+    flightlauncher,
+    liberation_theme,
+    uiconstants,
+    warcommander,
+)
 from qt_ui.dialogs import Dialog  # noqa: E402
 from qt_ui.flightlauncher import FlightLauncher  # noqa: E402
 from qt_ui.flightremover import FlightRemover  # noqa: E402
@@ -56,6 +65,8 @@ from qt_ui.warcommander import WarCommander  # noqa: E402
 from qt_ui.widgets.ato import QFlightList, QPackageList  # noqa: E402
 from qt_ui.windows.QLiberationWindow import QLiberationWindow  # noqa: E402
 from qt_ui.windows.SquadronDialog import SquadronDialog  # noqa: E402
+from qt_ui.windows.WarWindow import SidePanel, WarWindow  # noqa: E402
+from qt_ui.windows.mission.QPackageDialog import qt_time  # noqa: E402
 from tests.conftest import (  # noqa: E402
     FakeCommands,
     FakeCompanion,
@@ -66,6 +77,7 @@ from tests.conftest import (  # noqa: E402
     squadrons,
 )
 from tests.test_dynamic_campaign_live_gui import (  # noqa: E402,F401
+    Boxes,
     Feed,
     Window,
     app,
@@ -312,6 +324,20 @@ def open_dialog(w: War, package: Package, monkeypatch: pytest.MonkeyPatch) -> QD
     uiconstants.load_event_icons()  # the dialog's window icon
     Dialog.open_edit_package_dialog(w.model(BLUE).package_models.acquire(package))
     dialog = Dialog.edit_package_dialog
+    assert dialog is not None and dialog.isVisible()
+    return dialog
+
+
+def open_flight_dialog(
+    w: War, flight: Flight, monkeypatch: pytest.MonkeyPatch
+) -> QDialog:
+    """The edit-flight dialog, open on blue's flight."""
+    monkeypatch.setattr(Dialog, "game_model", w.w.game_model)
+    monkeypatch.setattr(Dialog, "edit_flight_dialog", None)
+    uiconstants.load_event_icons()  # the dialog's window icon
+    model: PackageModel = w.model(BLUE).package_models.acquire(flight.package)
+    Dialog.open_edit_flight_dialog(model, flight)
+    dialog = Dialog.edit_flight_dialog
     assert dialog is not None and dialog.isVisible()
     return dialog
 
@@ -852,6 +878,28 @@ def test_removal_waits_for_a_dialog(
         assert game.blue.ato.packages == [package] and len(package.flights) == 1
 
 
+def test_removal_waits_for_two_dialogs(
+    airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first flight is removed again while a second dialog shows it."""
+    package = airborne.cap(0, 200)
+    first, second = package.flights
+    flight_dialog = open_flight_dialog(airborne, first, monkeypatch)
+    airborne.fly(210)
+    airborne.remover.remove(first)
+    airborne.w.wait_for(lambda: not airborne.remover.removing)
+    package_dialog = open_dialog(airborne, package, monkeypatch)
+    airborne.remover.remove(first)
+    airborne.w.wait_for(lambda: not airborne.remover.removing)
+    airborne.remover.remove(second)
+    airborne.w.wait_for(lambda: not airborne.remover.removing)
+
+    flight_dialog.reject()
+    assert package.flights == [second]
+    package_dialog.reject()
+    assert not game.blue.ato.packages
+
+
 def test_refused_removal_is_shown(
     app: QApplication,
     serve: Callable[..., FakeCompanion],
@@ -880,7 +928,9 @@ def test_refused_removal_is_shown(
     path = persistency.dynamic_autosave_path()
     before = mtime(path)
     monkeypatch.setattr(Dialog, "edit_package_dialog", None)
-    model = win.game_model.ato_model.package_models.acquire(flight.package)
+    model: PackageModel = win.game_model.ato_model.package_models.acquire(
+        flight.package
+    )
     Dialog.open_edit_package_dialog(model)
     dialog = Dialog.edit_package_dialog
     assert dialog is not None
@@ -985,3 +1035,311 @@ def test_stuck_flight_removed(
     [line] = [r.message for r in caplog.records if "stuck" in r.message]
     assert line.startswith("Commander: blue: removed CAP ")
     assert airborne.reason(jammed.need) is Reason.COOLDOWN
+
+
+def table_rows(panel: SidePanel) -> list[list[str]]:
+    """The panel's table as it reads: need, target, state, opens, package."""
+    table = panel.table
+    items = [
+        [table.item(row, column) for column in range(table.columnCount())]
+        for row in range(table.rowCount())
+    ]
+    return [[item.text() if item is not None else "" for item in row] for row in items]
+
+
+def row_of(game: Game, need: Optional[NeedKey]) -> int:
+    """The row of blue's need: the table has them in the pass's order."""
+    keys = [s.need.key for s in game.war.side(BLUE).statuses]
+    assert need is not None
+    return keys.index(need)
+
+
+def war_window(a: War) -> WarWindow:
+    liberation_theme.set_theme_index(liberation_theme.DEFAULT_THEME_INDEX)
+    uiconstants.load_icons()  # the window's icon
+    win = WarWindow(a.w.game_model, a.commander, a.launcher, a.remover, a.w.link)
+    win.show()
+    return win
+
+
+def test_war_window_shows_the_pass(airborne: Airborne, game: Game) -> None:
+    game.settings.commander_limit_blue = 4
+    flying, standby = airborne.cap(0, 200), airborne.cap(1, 201)
+    first, second = sam_sites(game, 2)
+    key = NeedKey(NeedKind.DEAD, str(first.id))
+    by_hand = airborne.plan(key, first, 5000, FlightType.DEAD)
+    by_hand.need = None
+    airborne.fly(210)
+    win = war_window(airborne)
+    panel = win.panels[BLUE]
+    airborne.commander.decide_now(BLUE)
+
+    shown = table_rows(panel)
+    assert len(shown) == len(game.war.side(BLUE).statuses)
+    up_row = shown[row_of(game, flying.need)]
+    assert up_row[:3] == ["CAP", flying.target.name, "Flying"]
+    assert up_row[4].startswith("TOT ") and ", 4 x " in up_row[4]
+    assert shown[row_of(game, standby.need)][2] == "Standby"
+    hand_row = shown[row_of(game, key)]
+    assert hand_row[:3] == ["DEAD", first.name, "Waiting"]
+    assert hand_row[4].startswith("by hand, ")
+    other = NeedKey(NeedKind.DEAD, str(second.id))
+    other_row = shown[row_of(game, other)]
+    assert (other_row[2], other_row[4]) == ("Forbidden", "")
+
+    # What a pass can say of a need that has no package.
+    side = game.war.side(BLUE)
+    side.forbidden_kinds.clear()
+    now = game.conditions.start_time + timedelta(seconds=210)
+    side.cooldowns = {other: now + timedelta(minutes=10)}
+    strike = NeedKey(NeedKind.STRIKE, "a factory")
+    texts = {
+        Reason.BLOCKED: f"Blocked by {first.name}, {second.name}",
+        Reason.SHARE: "Share used up",
+        Reason.QUEUE: "Queue full",
+        Reason.TOO_BIG: "Over the limit",
+        Reason.NO_AIRCRAFT: "No aircraft",
+        Reason.NO_ESCORT: "No escort",
+        Reason.PLAN_FAILED: "No route",
+        # Forbidden at the pass, and no more since.
+        Reason.FORBIDDEN: "Open",
+        None: "Open",
+    }
+    side.statuses = [
+        NeedStatus(Need(key, first, (), (strike,), None, None), None, None, False),
+        NeedStatus(
+            Need(other, second, (), (strike,), None, None),
+            None,
+            Reason.COOLDOWN,
+            False,
+        ),
+        *(
+            NeedStatus(
+                Need(strike, first.control_point, (key, other), (), None, None),
+                None,
+                reason,
+                False,
+            )
+            for reason in texts
+        ),
+    ]
+    airborne.send(211)  # drawn again at each snapshot
+    shown = table_rows(panel)
+    assert shown[1][2] == f"Cooldown until {now + timedelta(minutes=10):%H:%M}"
+    assert [row[2] for row in shown[2:]] == list(texts.values())
+    assert shown[0][3] == first.control_point.name
+
+    def tabs() -> list[str]:
+        shown = [n for n in range(win.tabs.count()) if win.tabs.isTabVisible(n)]
+        return [win.tabs.tabText(n) for n in shown]
+
+    assert tabs() == ["Blue"]
+    assert not panel.decide_button.isVisible()
+    game.settings.commander_debug = True
+    win.refresh()
+    assert tabs() == ["Blue", "Red"]
+    assert panel.decide_button.isEnabled()
+    red = win.panels[RED]
+    assert not red.decide_button.isEnabled(), "red's commander is switched off"
+    assert "switched off" in red.hint.text()
+
+
+def test_pin_and_forbid(
+    airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waiting, in_dialog = airborne.cap(0, 5000, pairs=1), airborne.cap(1, 5000, pairs=1)
+    by_hand = airborne.cap(0, 5100, pairs=1)
+    by_hand.need = None
+    game.settings.commander_limit_blue = 0  # a pass plans nothing
+    side = game.war.side(BLUE)
+    win = war_window(airborne)
+    panel = win.panels[BLUE]
+    box = panel.kind_boxes[NeedKind.CAP]
+    assert not box.isChecked()
+    box.setChecked(True)
+    airborne.commander.decide_now(BLUE)
+
+    last = side.statuses[-1].need.key
+    panel.table.selectRow(row_of(game, last))
+    panel.pin_button.click()
+    assert table_rows(panel)[-1][0].endswith(" (pinned)")
+    airborne.commander.decide_now(BLUE)
+    assert side.statuses[0].need.key == last
+    assert panel.selected_need == last, "the selection follows the need"
+    airborne.passes.clear()
+    assert rows(airborne.model(BLUE)) == [waiting, in_dialog, by_hand]
+
+    panel.table.selectRow(row_of(game, waiting.need))
+    panel.forbid_button.click()
+    assert rows(airborne.model(BLUE)) == [in_dialog, by_hand]
+    dialog = open_dialog(airborne, in_dialog, monkeypatch)
+    box.setChecked(False)
+    airborne.commander.check()
+    assert rows(airborne.model(BLUE)) == [in_dialog, by_hand]
+    dialog.reject()
+    assert airborne.at(400) == [BLUE], "one pass, for the aircraft now free"
+    assert rows(airborne.model(BLUE)) == game.blue.ato.packages == [by_hand]
+    need = waiting.need
+    assert need is not None and in_dialog.need is not None
+    assert need.target in side.forbidden_targets
+    assert not {need, in_dialog.need} & side.cooldowns.keys(), "they do not wait"
+    panel.table.selectRow(row_of(game, need))
+    panel.clear_button.click()
+    panel.table.selectRow(row_of(game, last))
+    panel.clear_button.click()
+    assert not side.pins and not side.forbidden_targets
+
+
+def test_edited_package_is_the_users(
+    airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game.settings.commander_limit_blue = 0
+    package = airborne.cap(0, 200)
+    need = package.need
+    airborne.fly(210)
+    assert package.standby_since is not None
+    dialog = open_dialog(airborne, package, monkeypatch)
+    dialog.reject()
+    assert package.need == need, "opened and closed unchanged"
+
+    dialog = open_dialog(airborne, package, monkeypatch)
+    later = game.conditions.start_time + timedelta(minutes=10)
+    dialog.start_edit.setDateTime(qt_time(later))  # type: ignore[attr-defined]
+    moved = package.time_over_target
+    airborne.fly(215)
+    assert not any(up(package))
+    dialog.accept()
+    assert package.need is None and package.time_over_target == moved
+    airborne.fly(605)
+    assert up(package) == [True, True]
+    assert need is not None
+    airborne.commander.decide_now(BLUE)
+    [status] = [s for s in game.war.side(BLUE).statuses if s.need.key == need]
+    assert (status.package, status.reason) == (package, None)
+
+
+@pytest.mark.parametrize(
+    "edit", ["size", "clone", "cancel one", "cancel all", "drag a waypoint"]
+)
+def test_edits_that_hand_a_package_over(
+    airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch, edit: str
+) -> None:
+    """On standby since its start: it goes at once, as the user did not move it."""
+    game.settings.commander_limit_blue = 0
+    package = airborne.cap(0, 200)
+    need = package.need
+    airborne.fly(210)
+    airborne.send(500)
+    model: PackageModel = airborne.model(BLUE).package_models.acquire(package)
+    flights = QFlightList(airborne.w.game_model, model, airborne.launcher)
+    if edit == "size":
+        dialog = open_flight_dialog(airborne, package.flights[0], monkeypatch)
+        dialog.reject()
+        assert package.need == need, "opened and closed unchanged"
+        dialog = open_flight_dialog(airborne, package.flights[0], monkeypatch)
+        settings = dialog.flight_planner.general_settings_tab  # type: ignore[attr-defined]
+        settings.flight_slot_editor.aircraft_count_spinner.setValue(1)
+        dialog.reject()
+    elif edit == "clone":
+        flights.clone_flight(model.index(0))
+        assert len(package.flights) == 3
+    elif edit.startswith("cancel"):
+        for _ in range(1 if edit == "cancel one" else 2):
+            flights.cancel_or_abort_flight(model.index(0))
+    else:
+        monkeypatch.setattr(
+            GameContext, "_game_model", airborne.w.game_model, raising=False
+        )
+        flight = package.flights[0]
+        at = flight.flight_plan.waypoints[1].position.latlng()
+        set_position(flight.id, 2, LeafletPoint(lat=at.lat + 0.1, lng=at.lng), game)
+
+    assert package.need is None and package.standby_since is None
+    if edit == "cancel all":
+        assert airborne.reason(need) is Reason.COOLDOWN
+        return
+    airborne.fly(505)
+    airborne.fly(510)
+    assert any(up(package))
+
+
+@pytest.mark.parametrize("change", ["landed", "Launch pressed", "ship sailed"])
+def test_what_others_change_is_no_edit(
+    airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """While a dialog shows the package."""
+    package = airborne.cap(0, 200)
+    need = package.need
+    first, second = package.flights
+    if change == "landed":
+        second.flight_plan.tot_offset += timedelta(hours=1)
+        airborne.fly(210)
+        dialog = open_flight_dialog(airborne, second, monkeypatch)
+        airborne.land(1, first)
+        assert package.flights == [second]
+    elif change == "Launch pressed":
+        game.settings.commander_limit_blue = 0
+        airborne.fly(210)
+        planned = package.time_over_target
+        dialog = open_dialog(airborne, package, monkeypatch)
+        airborne.send(600)
+        airborne.launcher.launch_now(first)
+        assert package.time_over_target != planned
+        airborne.w.wait_for(lambda: first.launched)
+    else:
+        second.flight_plan.tot_offset += timedelta(hours=1)
+        dialog = open_flight_dialog(airborne, second, monkeypatch)
+        sailed = follow.Movement(500, 0)
+        monkeypatch.setattr(follow, "marker_movement", lambda *_args: sailed)
+        airborne.send(160)
+        assert second.flight_plan.followed["arrival"] == sailed
+    dialog.reject()
+    assert package.need == need
+
+
+def test_remove_all(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    boxes: Boxes,
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """From the main window's War window, which follows the game."""
+    caplog.set_level(logging.INFO)
+    use_commands(monkeypatch, commands)
+    commands.despawn_refuse = 409
+    game.settings.commander_debug = True
+    win = main_window(serve([event("state", state(game, 1))]), game)
+    pumped_until(app, lambda: following(game) and game.live.cursor == 0)
+    flights = [launched_flight(game), launched_flight(game)]
+    assert win.warAction.isVisible()
+    win.warAction.trigger()
+    war_win = win.war_window
+    assert war_win is not None and war_win.isVisible()
+    button = war_win.panels[BLUE].remove_button
+
+    button.click()
+    assert boxes.shown[-1][2] == ("Remove all 2 blue flights from the running mission?")
+    assert not win.flight_remover.removing, "answered No"
+    boxes.answer = QMessageBox.StandardButton.Yes
+    button.click()
+    pumped_until(app, lambda: not win.flight_remover.removing)
+    assert all(f.package in game.blue.ato.packages for f in flights)
+    [box] = win.findChildren(QMessageBox)
+    assert box.text().count("the companion answered 409") == 2
+
+    commands.despawn_refuse = None
+    button.click()
+    pumped_until(app, lambda: not win.flight_remover.removing)
+    assert not game.blue.ato.packages
+    assert "Commander:" not in caplog.text
+    assert len(win.findChildren(QMessageBox)) == 1
+
+    win.setGame(None)
+    assert not war_win.isVisible() and not win.warAction.isVisible()
+    win.setGame(game)
+    win.warAction.trigger()
+    assert war_win.isVisible() and war_win.panels[BLUE].table.rowCount() == 0

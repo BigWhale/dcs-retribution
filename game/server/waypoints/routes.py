@@ -90,6 +90,7 @@ def set_position(
     events = GameUpdateEvents()
     update_package_waypoints_if_primary_flight(waypoint, flight, events)
     package_model.update_tot()
+    package_model.edited_by_user()
     EventStream.put_nowait(events.update_flight(flight))
 
 

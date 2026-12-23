@@ -15,6 +15,8 @@ from typing import Optional, TYPE_CHECKING
 from game.theater.player import Player
 
 if TYPE_CHECKING:
+    from game.ato.flight import Flight
+    from game.ato.loadouts import Loadout
     from game.ato.package import Package
     from game.warcommander.needs import Need, NeedKey, NeedKind
 
@@ -68,6 +70,12 @@ class SideWar:
     #: The needs of the newest pass, in the order they were decided in.
     statuses: list[NeedStatus] = field(default_factory=list)
 
+    def forbids(self, need: NeedKey) -> bool:
+        """Whether the user forbids the need's target or its kind."""
+        return need.kind in self.forbidden_kinds or need.target in (
+            self.forbidden_targets
+        )
+
 
 class WarState:
     def __init__(self) -> None:
@@ -76,3 +84,36 @@ class WarState:
 
     def side(self, player: Player) -> SideWar:
         return self._blue if player.is_blue else self._red
+
+
+def edit_signature(package: Package) -> tuple[object, ...]:
+    """What the user can edit of a package: its time over target, and each flight's
+    size, times, pilots, loadouts and route. Two of them, taken in one session, are
+    equal when nothing was edited in between."""
+    return package.time_over_target, *(_flight_signature(f) for f in package.flights)
+
+
+def _flight_signature(flight: Flight) -> tuple[object, ...]:
+    plan = flight.flight_plan
+    return (
+        flight.id,
+        flight.count,
+        flight.start_type,
+        flight.fuel,
+        plan.tot_offset,
+        # Pilots of one name are equal, so by identity.
+        tuple(
+            (id(m.pilot), m.is_player, _loadout_signature(m.loadout))
+            for m in flight.iter_members()
+        ),
+        tuple(
+            (w.waypoint_type, w.position.x, w.position.y, w.alt.meters)
+            for w in plan.iter_waypoints()
+        ),
+    )
+
+
+def _loadout_signature(loadout: Loadout) -> tuple[object, ...]:
+    weapons = {n: w.clsid for n, w in loadout.pylons.items() if w is not None}
+    settings = {n: s for n, s in loadout.pylon_settings.items() if s}
+    return tuple(sorted(weapons.items())), repr(sorted(settings.items()))

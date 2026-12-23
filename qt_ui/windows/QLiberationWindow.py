@@ -48,6 +48,7 @@ from qt_ui.widgets.ato import QAirTaskingOrderPanel
 from qt_ui.widgets.map.QLiberationMap import QLiberationMap
 from qt_ui.windows.GameUpdateSignal import GameUpdateSignal
 from qt_ui.windows.QDebriefingWindow import QDebriefingWindow
+from qt_ui.windows.WarWindow import WarWindow
 from qt_ui.windows.basemenu.QBaseMenu2 import QBaseMenu2
 from qt_ui.windows.groundobject.QGroundObjectMenu import QGroundObjectMenu
 from qt_ui.windows.infos.QInfoPanel import QInfoPanel
@@ -59,6 +60,9 @@ from qt_ui.windows.preferences.QLiberationPreferencesWindow import (
 )
 from qt_ui.windows.settings.QSettingsWindow import QSettingsWindow
 from qt_ui.windows.stats.QStatsWindow import QStatsWindow
+
+#: The most refused removals that one message lists.
+REFUSALS_SHOWN = 10
 
 
 class QLiberationWindow(QMainWindow):
@@ -101,12 +105,15 @@ class QLiberationWindow(QMainWindow):
         self.live_losses = LiveLosses(self.companion_link, self)
         self.flight_remover = FlightRemover(self.live_losses, self)
         self.flight_remover.refused.connect(self.on_removal_refused)
+        self.flight_remover.many_refused.connect(self.on_many_removals_refused)
         # A dynamic campaign's overdue flights are deleted, not launched late.
         self.flight_launcher.overdue.connect(self.live_losses.delete_overdue)
         # Red and blue plan by themselves in a dynamic campaign.
         self.war_commander = WarCommander(
             self.flight_launcher, self.live_losses, self.flight_remover, self
         )
+        # Made when it is first opened.
+        self.war_window: Optional[WarWindow] = None
         self.dynamic_autosave = DynamicAutosave(
             self.companion_link,
             lambda: self.flight_launcher.launching or self.flight_remover.removing,
@@ -256,6 +263,14 @@ class QLiberationWindow(QMainWindow):
         self.continueAction.setIcon(CONST.ICONS["Continue"])
         self.continueAction.triggered.connect(self.campaign_mission.continue_)
 
+        self.warAction = QAction("War", self)
+        self.warAction.setIcon(CONST.ICONS["Missile"])
+        self.warAction.setToolTip("What the commanders plan, and what they may not")
+        # (PySide6 6.4's stub lacks the signal.)
+        self.warAction.triggered.connect(  # type: ignore[attr-defined]
+            self.show_war_window
+        )
+
         self.openLogsAction = QAction("Show &logs", self)
         self.openLogsAction.triggered.connect(self.showLogsDialog)
 
@@ -300,22 +315,24 @@ class QLiberationWindow(QMainWindow):
         self.actions_bar.addAction(self.openSettingsAction)
         self.actions_bar.addAction(self.openStatsAction)
         self.actions_bar.addAction(self.openNotesAction)
+        self.actions_bar.addAction(self.warAction)
         self.campaignSeparator = self.actions_bar.addSeparator()
         self.actions_bar.addAction(self.beginAction)
         self.actions_bar.addAction(self.continueAction)
         self.update_campaign_actions()
 
     def update_campaign_actions(self, *_args: object) -> None:
-        """Shows a dynamic campaign's Begin (before it has begun) or Continue
-        (after), enabled while the companion's command port answers and, for
-        Continue, no load it asked for is waited for; their tooltips say why
-        not."""
+        """Shows a dynamic campaign's War, and its Begin (before it has begun) or
+        Continue (after). These two are enabled while the companion's command
+        port answers and, for Continue, no load it asked for is waited for;
+        their tooltips say why not."""
         game = self.game
         dynamic = game is not None and game.dynamic_campaign
         begun = game is not None and game.turn > 0
         self.campaignSeparator.setVisible(dynamic)
         self.beginAction.setVisible(dynamic and not begun)
         self.continueAction.setVisible(dynamic and begun)
+        self.warAction.setVisible(dynamic)
         status = self.command_watch.status
         if status is LinkStatus.LINKED:
             why_not = None
@@ -555,6 +572,8 @@ class QLiberationWindow(QMainWindow):
             self.flight_launcher.set_game(game)
             self.live_losses.set_game(self.game_model)
             self.war_commander.set_game(self.game_model)
+            if self.war_window is not None:
+                self.war_window.set_game()
             self.dynamic_autosave.set_game(game)
             self.campaign_mission.set_game(game)
             self.command_watch.set_game(game)
@@ -689,6 +708,19 @@ class QLiberationWindow(QMainWindow):
         self.dialog = QNotesWindow(self.game)
         self.dialog.show()
 
+    def show_war_window(self) -> None:
+        if self.war_window is None:
+            self.war_window = WarWindow(
+                self.game_model,
+                self.war_commander,
+                self.flight_launcher,
+                self.flight_remover,
+                self.companion_link,
+            )
+        self.war_window.show()
+        self.war_window.raise_()
+        self.war_window.activateWindow()
+
     def import_templates(self):
         LAYOUTS.import_templates()
 
@@ -734,6 +766,14 @@ class QLiberationWindow(QMainWindow):
         one the commander removes the log has it."""
         if self.flight_remover.by_user(flight):
             self._show_warning("Flight not removed", message)
+
+    def on_many_removals_refused(self, refusals: list[str]) -> None:
+        """Shows once why flights that the user removes together stay in the
+        mission."""
+        lines = refusals[:REFUSALS_SHOWN]
+        if len(refusals) > len(lines):
+            lines.append(f"and {len(refusals) - len(lines)} more, in the log")
+        self._show_warning("Flights not removed", "\n".join(lines))
 
     def _show_warning(self, title: str, message: str) -> None:
         """A message box that blocks nothing."""

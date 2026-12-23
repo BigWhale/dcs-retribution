@@ -6,6 +6,8 @@ already (`404`), the flight leaves the ATO (`LiveLosses.delete_removed`): its
 aircraft and pilots are free at once, no loss and no turnaround. Whatever else
 the companion answers (`409` for a group with a player in it) or no answer
 leaves the flight as it is, and is logged and handed over (`refused`).
+`remove_all` removes many for the user: what was refused of them is handed over
+together (`many_refused`), once the last has been answered.
 
 Only a flight of the campaign's own mission, followed now, is asked for: group
 names mean nothing in another. The answer counts for that mission too: once it
@@ -38,7 +40,11 @@ class FlightRemover(QObject):
     #: It has left the ATO, or does when the dialog that shows it closes.
     removed = Signal(object)
     #: A Flight that was not removed and why, on the GUI thread.
+    #: Not for one of `remove_all`.
     refused = Signal(object, str)
+    #: The flights of `remove_all` have all been answered, and why some were not
+    #: removed (a `list[str]`, never empty), on the GUI thread.
+    many_refused = Signal(object)
 
     # From a worker thread: (flight, its group's name, the mission (boot,
     # session) it was asked for in, error or None).
@@ -50,6 +56,9 @@ class FlightRemover(QObject):
         self._in_progress: set[Flight] = set()
         # The flights whose last removal the user asked for.
         self._by_user: set[Flight] = set()
+        # Those of `remove_all` not answered yet, and the refusals so far.
+        self._many: set[Flight] = set()
+        self._many_refusals: list[str] = []
         # Held by the worker that despawns.
         self._turn = threading.Lock()
         # Queued: it is emitted on a worker thread. (PySide6 6.4's stub types
@@ -105,6 +114,14 @@ class FlightRemover(QObject):
             daemon=True,
         ).start()
 
+    def remove_all(self, flights: list[Flight]) -> None:
+        """Removes those of the flights that may be removed now, for the user."""
+        # (All of them before the first answer, which comes by the event loop.)
+        for flight in flights:
+            if self.may_remove(flight):
+                self._many.add(flight)
+                self.remove(flight)
+
     def _send(
         self,
         flight: Flight,
@@ -131,10 +148,31 @@ class FlightRemover(QObject):
         error: Optional[str],
     ) -> None:
         self._in_progress.discard(flight)
+        refusal = self._answered(flight, name, mission, error)
+        if flight not in self._many:
+            if refusal is not None:
+                self.refused.emit(flight, refusal)
+            return
+        self._many.discard(flight)
+        if refusal is not None:
+            self._many_refusals.append(refusal)
+        if not self._many and self._many_refusals:
+            refusals, self._many_refusals = self._many_refusals, []
+            self.many_refused.emit(refusals)
+
+    def _answered(
+        self,
+        flight: Flight,
+        name: str,
+        mission: tuple[str, int],
+        error: Optional[str],
+    ) -> Optional[str]:
+        """Has the flight leave the ATO; why not, when it is still in the
+        mission."""
         game = flight.coalition.game
         if not self._losses.on_screen(game):
             log.info(f"Removal: {flight} answered after its game was closed; ignored")
-            return
+            return None
         if error is None and not launched_as(flight, name, mission):
             error = "the mission it was in is not followed any more"
         if error is not None:
@@ -143,9 +181,9 @@ class FlightRemover(QObject):
             if not self.by_user(flight):
                 by = f"Commander: {flight.blue.name.lower()}"
             log.warning(f"{by}: {message}")
-            self.refused.emit(flight, message)
-            return
+            return message
         if self.by_user(flight):
             log.info(f"Removal: {flight} ({name!r}) is not in the mission any more")
         self._losses.delete_removed(flight, name, mission)
         self.removed.emit(flight)
+        return None

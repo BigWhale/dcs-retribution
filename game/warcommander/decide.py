@@ -46,6 +46,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Protocol, TYPE_CHECKING
 
 from game.ato.flightplans.planningerror import PlanningError
+from game.ato.packageschedule import package_start_time
 from game.commander.missionproposals import ProposedFlight, ProposedMission
 from game.commander.packagefulfiller import PackageFulfiller, Refusal
 from game.orderedset import OrderedSet
@@ -58,6 +59,7 @@ from game.warcommander.limit import (
     ai_aircraft,
     aircraft_planned,
     earliest_tot,
+    end_standby,
     has_begun,
     limit_of,
     share_of,
@@ -167,6 +169,29 @@ def run_pass(
     return result
 
 
+def hand_over(player: Player, package: Package, now: datetime) -> None:
+    """The commander's package is the user's, who edited it, from now on: as one
+    planned by hand, it is neither cancelled nor held to the limit any more.
+
+    On standby, it goes at the time the user gave it, or at once if its start has
+    passed. It stays in `SideWar.packages`, so that its need waits once it has left
+    the ATO.
+    """
+    key = package.need
+    if key is None:
+        return
+    if package.standby_since is not None:
+        start = package_start_time(package)
+        if start is not None and start < now:
+            end_standby(package, now, "the user edited it")
+        package.standby_since = None
+    package.need = None
+    log.info(
+        f"Commander: {_name(player)}: {key.kind.name} {package.target.name} is the "
+        "user's now: they edited it"
+    )
+
+
 @dataclass(frozen=True)
 class _SquadronBook:
     """What a squadron had free at one moment."""
@@ -218,15 +243,15 @@ class _Pass:
         self.side.statuses = [self._decide(need) for need in self.needs]
 
     def _start_cooldowns(self) -> None:
-        """The needs whose package has left the ATO wait; those whose wait is
-        over are forgotten."""
+        """The needs whose package has left the ATO, or has no flight left (the user
+        cancelled them all), wait; those whose wait is over are forgotten."""
         side = self.side
         for key, until in list(side.cooldowns.items()):
             if until <= self.now:
                 del side.cooldowns[key]
         in_ato = {id(package) for package in self.packages}
         for key, package in list(side.packages.items()):
-            if id(package) in in_ato:
+            if package.flights and id(package) in in_ato:
                 continue
             del side.packages[key]
             if key.kind not in _STATIONS or not package.came_home:
@@ -290,10 +315,7 @@ class _Pass:
         """The first of the rules that no change to the ATO in this pass can
         satisfy."""
         side = self.side
-        if (
-            need.key.kind in side.forbidden_kinds
-            or need.key.target in side.forbidden_targets
-        ):
+        if side.forbids(need.key):
             return Reason.FORBIDDEN
         if need.key in side.cooldowns:
             return Reason.COOLDOWN

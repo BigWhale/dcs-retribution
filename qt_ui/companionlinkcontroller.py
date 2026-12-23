@@ -123,6 +123,7 @@ from game.companionlink.snapshot import LiveSnapshot
 from game.server import EventStream
 from game.sim import GameUpdateEvents
 from qt_ui import liberation_install
+from qt_ui.useredits import not_the_users
 
 if TYPE_CHECKING:
     from game.ato.flight import Flight
@@ -532,7 +533,8 @@ class CompanionLinkController(QObject):
         LiveStateContext.set(snapshot)
         LiveStateContext.clock().update(snapshot, time.monotonic())
         try:
-            events = follow_snapshot(game, before, LiveStateContext.clock().now())
+            with not_the_users():
+                events = follow_snapshot(game, before, LiveStateContext.clock().now())
         except Exception:
             log.exception("Follow: the snapshot was not followed")
             events = GameUpdateEvents()
