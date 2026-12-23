@@ -4,7 +4,8 @@ last look.
 A look finds bases that changed hands, air-defence sites and warships of both sides
 that died, CAPs and AWACS that were lost, left early or whose relief is due, and
 attacks that are over. All of them ask for a call. The first look finds nothing, but
-notes how everything stands.
+notes how everything stands. What it tells of the enemy's aircraft comes from its
+`RaidTracker`.
 
 Packages are watched from their first launch on, those planned by hand too when they
 cover a need. One whose main flights never flew has no event when it ends: that its
@@ -40,6 +41,7 @@ from game.theater import ControlPoint, FrontLine, Player
 from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
 from game.transfers import MultiGroupTransport
 from game.utils import meters, nautical_miles
+from game.warcommander.contacts import RaidTracker
 from game.warcommander.general import GeneralEvent
 from game.warcommander.limit import has_begun
 from game.warcommander.menu import package_label
@@ -107,6 +109,7 @@ class WarWatch:
 
     def __init__(self, player: Player) -> None:
         self.player = player
+        self.tracker = RaidTracker()
         self._first = True
         #: Whose each base was, by its id.
         self._owners: dict[UUID, Player] = {}
@@ -123,8 +126,9 @@ class WarWatch:
         texts += self._look_at_attacks(game, now, snapshot)
         if self._first:
             self._first = False
-            return []
-        return [GeneralEvent(now, text, urgent=True) for text in texts]
+            texts = []
+        raids = self.tracker.follow(game, self.player, snapshot, now)
+        return [*(GeneralEvent(now, text, urgent=True) for text in texts), *raids]
 
     def _look_at_bases(self, game: Game) -> list[str]:
         """The bases, and the sites and warships that belong to them."""

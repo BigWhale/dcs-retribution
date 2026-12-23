@@ -265,7 +265,8 @@ class General(QObject):
                     "nothing can be ordered"
                 )
                 return
-            report = write_report(game, player, now, menu, snapshot, launching)
+            tracker = side.watch.tracker
+            report = write_report(game, player, now, menu, snapshot, launching, tracker)
             system, schema = system_text(), answer_schema(menu)
         except Exception as e:
             log.exception(f"Commander: {_name(player)}: the report failed")

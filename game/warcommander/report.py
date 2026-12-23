@@ -3,8 +3,8 @@ the answer.
 
 The report is plain text: the parts of the war the side knows, each under its heading,
 one short line for each thing, in mission time. A part with nothing in it is left out.
-It names nothing of the enemy's aircraft: not its squadrons, how many are ready, nor
-its flights.
+Of the enemy's aircraft it names those the side's sensors see (`RaidTracker`), and
+nothing else: not its squadrons, how many are ready, nor what its flights are to do.
 
 Most targets have code words for names, so the part on the enemy says what each is and
 which base it belongs to. Menu and events use the names alone.
@@ -12,6 +12,7 @@ which base it belongs to. Menu and events use the names alone.
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Collection
 from datetime import datetime
@@ -34,6 +35,16 @@ from game.theater.theatergroundobject import (
     TheaterGroundObject,
 )
 from game.transfers import MultiGroupTransport
+from game.utils import meters
+from game.warcommander.contacts import (
+    Contact,
+    Raid,
+    RaidTracker,
+    met_by,
+    nearest_base,
+    place_of,
+    types_of,
+)
 from game.warcommander.limit import aircraft_committed, has_begun, limit_of
 from game.warcommander.menu import package_label, target_names
 from game.warcommander.needs import (
@@ -127,12 +138,15 @@ def write_report(
     menu: Menu,
     snapshot: LiveSnapshot,
     launching: Collection[Flight],
+    tracker: Optional[RaidTracker] = None,
 ) -> str:
     """The side's report at `now`, with what is not reported yet (`GeneralState`),
     which it leaves as it is. `launching` holds the flights on their way into the
-    mission. Changes nothing in the game but the numbers of packages named for the
-    first time (`package_label`)."""
-    return _Report(game, player, now, menu, snapshot, launching).write()
+    mission, `tracker` what the side sees of the enemy's aircraft. Changes nothing in
+    the game but the numbers of packages named for the first time (`package_label`)."""
+    return _Report(
+        game, player, now, menu, snapshot, launching, tracker or RaidTracker()
+    ).write()
 
 
 class _Report:
@@ -144,12 +158,14 @@ class _Report:
         menu: Menu,
         snapshot: LiveSnapshot,
         launching: Collection[Flight],
+        tracker: RaidTracker,
     ) -> None:
         self.game = game
         self.player = player
         self.now = now
         self.menu = menu
         self.launching = launching
+        self.tracker = tracker
         self.coalition = game.coalition_for(player)
         self.general = game.war.side(player).general
         self.in_air = {u.name for u in snapshot.units if u.in_air}
@@ -183,6 +199,7 @@ class _Report:
                 [f"{event.at:%H:%M} {event.text}" for event in self.general.events],
             ),
             *self._command(),
+            *_part("RAIDS", self._raids()),
             *_part("BASES", [self._base(cp) for cp in self.bases]),
             *_part("READY AIRCRAFT (back within 30 min)", self._ready()),
             *_part(
@@ -206,6 +223,37 @@ class _Report:
         if self.general.results:
             lines.append(f"YOUR LAST ORDERS: {' | '.join(self.general.results)}")
         return lines
+
+    def _raids(self) -> list[str]:
+        """The raids, and in one line the other enemy aircraft the side knows."""
+        lines = [self._raid(raid) for raid in self.tracker.raids]
+        others = []
+        for contacts in self.tracker.others:
+            text = types_of(self.game, self.player, contacts)
+            place = place_of([contact.unit for contact in contacts])
+            ours = [cp for cp in self.bases if cp.captured is self.player]
+            if base := nearest_base(ours, place):
+                x, y = place
+                distance = meters(math.hypot(base.position.x - x, base.position.y - y))
+                text += f" {distance.nautical_miles:.0f} NM from {base.name}"
+            others.append(text)
+        if others:
+            lines.append(f"no raids: {' | '.join(others)}")
+        return lines
+
+    def _raid(self, raid: Raid) -> str:
+        parts = [
+            f"{raid.label} {types_of(self.game, self.player, raid.units)}",
+            raid.course(self.now),
+        ]
+        if lost := _lost(raid.units, self.tracker.looked_at):
+            parts.append(lost)
+        labels = [
+            package_label(self.game, self.player, flight.package)
+            for flight in met_by(self.game, self.player, raid)
+        ]
+        parts.append(f"met by {', '.join(dict.fromkeys(labels)) or 'nothing'}")
+        return " | ".join(parts)
 
     def _base(self, cp: ControlPoint) -> str:
         if cp.captured is self.player:
@@ -381,6 +429,16 @@ class _Report:
 
 def _part(heading: str, lines: list[str]) -> list[str]:
     return [heading, *(f"  {line}" for line in lines)] if lines else []
+
+
+def _lost(contacts: Collection[Contact], at: Optional[datetime]) -> Optional[str]:
+    """How many of them are lost from sight `at` the time of the look, None with
+    none."""
+    lost = sum(contact.seen_at != at for contact in contacts)
+    if lost == len(contacts):
+        since = max(contact.seen_at for contact in contacts)
+        return f"lost from sight since {since:%H:%M}"
+    return f"{lost} of {len(contacts)} lost from sight" if lost else None
 
 
 def _role(squadron: Squadron) -> Optional[str]:
