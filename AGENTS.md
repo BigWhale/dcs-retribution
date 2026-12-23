@@ -1,51 +1,19 @@
-# Agent guide for DCS Retribution
+# Retribution: notes for AI agents
 
-Instructions for AI coding agents (Claude Code, Copilot, Cursor, Codex, ...) working in this repo.
+This is our own Retribution, a fork of dcs-retribution. It runs the dynamic campaign together with DCS Companion, whose repository is the parent folder. Read that repository's `AGENTS.md` first: its working agreements and testing rules hold here too. How the dynamic campaign works: `campaign/retribution/README.md` there; what is open: `CAMP.md` there.
 
-## Maintainer workflows
+- Work is on `main`. `upstream` is the original project: we merge its `dev` into `main`. Nothing goes to upstream, no pull requests.
+- Commit and push only when asked.
+- **Saves:** never support saves from before a change. No migrations, no default for old saves.
+- **Never start Retribution (`qt_ui/main.py`) on the Mac.** It runs on lake; deploy with `campaign/retribution/deploy-lake.sh` of the parent repository.
+- **Checks:** `venv/bin/black` on the files touched; `venv/bin/mypy game qt_ui tests` with no new errors (1185 on 2026-12-23); `PYTHONPATH=. QT_QPA_PLATFORM=offscreen venv/bin/pytest` for the tests. Few tests, through real entry points.
+- Stock DCS only: no work for mods.
+- New loggers must be named in `resources/default_logging.yaml`, or their lines vanish.
 
-Step-by-step workflows live in `.claude/skills/<name>/SKILL.md` (Agent Skills format). Any
-agent can follow them: read the `SKILL.md`, then any files it links to. Helper scripts are
-stdlib-only Python.
+## Upstream's own notes for agents
 
-| Workflow | When | File |
-|---|---|---|
-| Update pydcs to a new DCS version | New DCS patch; "update/bump pydcs" | [.claude/skills/update-pydcs/SKILL.md](.claude/skills/update-pydcs/SKILL.md) |
-| Add or update a mod | New mod, new mod version, mod units moved to base game | [.claude/skills/mod-support/SKILL.md](.claude/skills/mod-support/SKILL.md) |
+They are in `upstream/`, moved out of the way because they ask for upstream's pull request process and for old saves to keep working. Do not follow them as rules. When a merge changes or brings back such files, put them there again. Useful in them:
 
-Planned: terrain/beacon updates (wiki *New-terrain-module-checklist*).
-
-## Before you commit or open a PR
-
-Maintainer review time is the bottleneck in this repo: one maintainer does most reviews, and
-PRs wait weeks. Before a commit or `gh pr create`, do the following.
-
-1. **Run the CI checks** and fix any failures: `black .`, `mypy game`, `mypy tests`,
-   `pytest tests`.
-2. **Run an adversarial review in a fresh context.** Don't review your own work in the same
-   context that wrote it. Start a subagent or separate session (in Claude Code:
-   `/code-review high`), give it the diff and [REVIEW.md](REVIEW.md), and tell it to find
-   the concrete inputs or save states that break the change. Fix the confirmed findings and
-   review again until none remain. For a trivial data-only change (one faction, campaign or
-   yaml entry), checking section 4 of REVIEW.md is enough.
-3. **Check save compatibility** if the diff touches anything pickled (`game/` classes, unit
-   variant names, enums, settings) or bumps pydcs. Add migrations as REVIEW.md section 1
-   describes. This is the most common thing that breaks after merge.
-4. **Keep the PR to one task.** Branch from an up-to-date `dev`, with no unrelated commits or
-   files. Split anything much over ~1,000 changed lines into a stack of PRs.
-5. **Write the PR description** with the sections REVIEW.md section 6 asks for: how it was
-   tested in DCS, whether old saves load, the changelog entry, and what the AI review found
-   and what you fixed. If you couldn't test in DCS, say so plainly. Don't imply testing that
-   didn't happen.
-
-When asked to review someone else's PR, use REVIEW.md as well and report findings with the
-failing scenario, most severe first.
-
-## Repo basics
-
-- Base branch: `dev`. Python venv in `venv/` (`venv/Scripts/python.exe` on Windows).
-- pydcs comes from https://github.com/dcs-retribution/pydcs (branch `retribution`), pinned by
-  commit in `requirements.txt`. Mod units live in `pydcs_extensions/`, never in pydcs.
-- Checks CI runs: `black --check .`, `mypy game`, `mypy tests`, `pytest tests`.
-- User-facing changes get a line in `changelog.md` under the top version.
-- Wiki (maintainer docs): https://github.com/dcs-retribution/dcs-retribution/wiki
+- `upstream/REVIEW.md`, sections 2 and 3: what breaks often in this code (sides and kinds of bases, code that exists twice, units of measure) and how DCS's AI takes tasks, options and loadouts.
+- `upstream/skills/update-pydcs/`: how to bring pydcs to a new DCS version from an export. Read `.claude/skills/` in it as `upstream/skills/`, `venv/Scripts/python.exe` as `venv/bin/python`, and leave out its pull requests.
+- `upstream/skills/mod-support/`: only for mods, so not for us.
