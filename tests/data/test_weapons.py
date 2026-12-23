@@ -4,10 +4,13 @@ from types import SimpleNamespace
 from datetime import date
 from pathlib import Path
 
+from dcs.payloads import PayloadDirectories
 from dcs.planes import F_16C_50
+from dcs.unittype import FlyingType
 
 from game.ato.loadouts import Loadout
-from game.data.weapons import Weapon, WeaponGroup, WeaponType
+from game.data.weapons import Pylon, Weapon, WeaponGroup, WeaponType
+from game.dcs.aircrafttype import AircraftType
 
 
 def _bare_weapon(clsid: str) -> Weapon:
@@ -129,3 +132,24 @@ def test_custom_payload_targeting_pods_do_not_fall_back_to_unknown() -> None:
     assert all(
         weapon.weapon_group.introduction_year is not None for weapon in targeting_pods
     )
+
+
+@pytest.mark.parametrize("dcs_id", ["Mi-24P", "Su-17M4"])
+def test_loadouts_fit_their_pylons(
+    dcs_id: str, saved_games: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = Path("resources/customized_payloads")
+    monkeypatch.setattr(PayloadDirectories, "payload_dirs", lambda: [folder])
+    monkeypatch.setattr(FlyingType, "_payload_cache", None)
+    aircraft = next(a for a in AircraftType.iter_all() if a.dcs_unit_type.id == dcs_id)
+    monkeypatch.setattr(aircraft.dcs_unit_type, "payloads", None)
+
+    loadouts = list(Loadout.iter_for_aircraft(aircraft))
+
+    assert loadouts
+    assert [
+        (loadout.name, number, weapon)
+        for loadout in loadouts
+        for number, weapon in loadout.pylons.items()
+        if weapon is None or not Pylon.for_aircraft(aircraft, number).can_equip(weapon)
+    ] == []
