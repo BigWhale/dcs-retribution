@@ -6,6 +6,7 @@ SAMs), blue's commander unless said otherwise.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Collection
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -295,16 +296,20 @@ def test_blocked_strike_after_its_site_dies(game: Game) -> None:
     decide(game)
     assert status(game, key).reason is Reason.BLOCKED
 
+    kill_blocking_sites(game, strike.need)
+
+    result = decide(game, 5)
+    assert result.added[0] is status(game, key).package
+
+
+def kill_blocking_sites(game: Game, need: Need) -> None:
     sites = {s.need.key: s.need.target for s in side(game).statuses}
-    for site_key in strike.need.blocked_by:
+    for site_key in need.blocked_by:
         site = sites[site_key]
         assert isinstance(site, TheaterGroundObject)
         for unit in site.units:
             unit.alive = False
     game.compute_threat_zones(GameUpdateEvents())
-
-    result = decide(game, 5)
-    assert result.added[0] is status(game, key).package
 
 
 def escorted_strike(game: Game) -> Package:
@@ -584,29 +589,52 @@ def test_pinned_first(game: Game) -> None:
 
 
 def test_places_held_for_a_big_package(game: Game) -> None:
-    """With 10 of offence's 18 places taken no DEAD fits, but a strike would. It
-    waits for the DEAD, for half an hour."""
-    game.settings.commander_limit_blue = 30
-    [ships, *_] = only(game, NeedKind.ANTISHIP)
-    dead = {s.need.key for s in only(game, NeedKind.DEAD, NeedKind.STRIKE)[:4]}
-    assert {key.kind for key in dead} == {NeedKind.DEAD}
+    """With two of offence's places taken a DEAD does not fit, but a small strike
+    would. It waits for the DEAD, for half an hour in every hour."""
+    # A strike that nothing blocks, on a target with a single unit left.
+    strikes = only(game, NeedKind.STRIKE)
+    small = min(strikes, key=lambda s: len(s.need.blocked_by)).need
+    assert isinstance(small.target, TheaterGroundObject)
+    for unit in list(small.target.units)[1:]:
+        unit.alive = False
+    kill_blocking_sites(game, small)
+
+    big, *others = [s.need for s in only(game, NeedKind.DEAD, NeedKind.STRIKE)]
+    assert big.key.kind is NeedKind.DEAD and big.opens
+    others = [need for need in others if need.key != small.key]
+    side(game).forbidden_targets = {need.key.target for need in others}
     squadron = blue_squadron(game, FlightType.STRIKE)
-    equip(game, squadron, 10, FlightType.STRIKE)
-    taken = let_wait(game, ships.need, squadron, 10, FlightType.STRIKE)
+    taken = let_wait(game, others[-1], squadron, 2, FlightType.STRIKE)
 
-    for minutes in (0, 29):
-        assert decide(game, minutes).added == []
-        assert {status(game, key).reason for key in dead} == {Reason.SHARE}
-        strikes = [s for s in side(game).statuses if s.need.key.kind is NeedKind.STRIKE]
-        assert {s.reason for s in strikes} == {Reason.SHARE, Reason.BLOCKED}
+    # Offence may hold one aircraft less than the DEAD and what is taken.
+    game.settings.commander_limit_blue = 200
+    side(game).forbidden_kinds.add(NeedKind.STRIKE)
+    [dead] = decide(game).added
+    places = sum(f.count for f in dead.flights) + 2 - 1
+    forget(game, dead)
+    side(game).forbidden_kinds.remove(NeedKind.STRIKE)
+    game.settings.commander_limit_blue = math.ceil(places / 0.6)
 
-    [strike, *_] = let_go = decide(game, 30).added
-    assert {p.need and p.need.kind for p in let_go} == {NeedKind.STRIKE}
+    def refused(minutes: float) -> bool:
+        added = decide(game, minutes).added
+        reasons = {status(game, need.key).reason for need in (big, small)}
+        return added == [] and reasons == {Reason.SHARE}
 
-    for package in (taken, *let_go):
-        game.blue.ato.remove_package(package)
-    [first, *_] = decide(game, 31).added
-    assert first.need in dead
+    assert refused(0)
+    assert refused(29)
+    [strike] = decide(game, 30).added
+    assert strike.need == small.key
+
+    forget(game, strike)
+    assert refused(60), "places are held again"
+    forget(game, taken)
+    assert decide(game, 61).added[0].need == big.key
+
+
+def forget(game: Game, package: Package) -> None:
+    """Takes a package of the commander away, without a wait for its need."""
+    game.blue.ato.remove_package(package)
+    side(game).packages.pop(package.need, None)  # type: ignore[arg-type]
 
 
 def test_cooldown_after_a_package_is_over(game: Game) -> None:
