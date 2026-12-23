@@ -7,39 +7,49 @@ models. What is checked is what comes out: which side had a pass and when,
 the rows of the ATO's models and the events sent to the map. What a pass
 plans is tested in `tests/warcommander`; here the sides may only plan CAPs,
 which the campaign's bases always need and its full squadrons can always fly.
+
+How the commander's packages are launched is played with the launcher and a fake
+command port, on packages the test plans for blue; the commander itself may plan
+none (the `airborne` fixture).
 """
 
 from __future__ import annotations
 
 import os
 import threading
+from collections.abc import Iterator
 from datetime import timedelta
-from typing import Callable
+from typing import Callable, Optional
 
 import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PySide6.QtWidgets import QDialog  # noqa: E402
 
 from game.ato.flight import Flight  # noqa: E402
 from game.ato.flighttype import FlightType  # noqa: E402
 from game.ato.package import Package  # noqa: E402
 from game.ato.starttype import StartType  # noqa: E402
+from game.ato import packageschedule  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
 from game.game import Game  # noqa: E402
-from game.theater import Player  # noqa: E402
+from game.squadrons import Squadron  # noqa: E402
+from game.theater import MissionTarget, Player  # noqa: E402
 from game.theater.theatergroundobject import (  # noqa: E402
     SamGroundObject,
     TheaterGroundObject,
 )
 from game.warcommander.needs import NeedKey, NeedKind  # noqa: E402
-from qt_ui import uiconstants, warcommander  # noqa: E402
+from game.warcommander.warstate import Reason  # noqa: E402
+from qt_ui import flightlauncher, uiconstants, warcommander  # noqa: E402
 from qt_ui.dialogs import Dialog  # noqa: E402
 from qt_ui.flightlauncher import FlightLauncher  # noqa: E402
 from qt_ui.models import AtoModel, PackageModel  # noqa: E402
 from qt_ui.warcommander import WarCommander  # noqa: E402
 from qt_ui.widgets.ato import QPackageList  # noqa: E402
 from tests.conftest import (  # noqa: E402
+    FakeCommands,
     FakeCompanion,
     entry,
     event,
@@ -49,9 +59,12 @@ from tests.test_dynamic_campaign_live_gui import (  # noqa: E402,F401
     Feed,
     Window,
     app,
+    ato_text,
+    commands,
     following,
     game,
     state,
+    use_commands,
     window,
 )
 
@@ -269,6 +282,17 @@ def test_timer_survives_a_failed_pass(
     w.w.wait_for(lambda: RED in w.passes)
 
 
+def open_dialog(w: War, package: Package, monkeypatch: pytest.MonkeyPatch) -> QDialog:
+    """The package dialog, open on blue's package."""
+    monkeypatch.setattr(Dialog, "game_model", w.w.game_model)
+    monkeypatch.setattr(Dialog, "edit_package_dialog", None)
+    uiconstants.load_event_icons()  # the dialog's window icon
+    Dialog.open_edit_package_dialog(w.model(BLUE).package_models.acquire(package))
+    dialog = Dialog.edit_package_dialog
+    assert dialog is not None and dialog.isVisible()
+    return dialog
+
+
 def test_package_in_a_dialog_is_left(
     war: Callable[[], War], game: Game, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -288,12 +312,7 @@ def test_package_in_a_dialog_is_left(
     flight.recreate_flight_plan()
     package.set_tot_asap(game.conditions.start_time + timedelta(hours=1))
     w.model(BLUE).add_package(package)
-    monkeypatch.setattr(Dialog, "game_model", w.w.game_model)
-    monkeypatch.setattr(Dialog, "edit_package_dialog", None)
-    uiconstants.load_event_icons()  # the dialog's window icon
-    Dialog.open_edit_package_dialog(w.model(BLUE).package_models.acquire(package))
-    dialog = Dialog.edit_package_dialog
-    assert dialog is not None and dialog.isVisible()
+    dialog = open_dialog(w, package, monkeypatch)
 
     w.kill(1, site)
     assert w.at(10) == [BLUE]
@@ -305,3 +324,287 @@ def test_package_in_a_dialog_is_left(
     assert rows(w.model(BLUE)) == game.blue.ato.packages == []
     assert any(flight.id in e.deleted_flights for e in w.w.map_events)
     assert (squadron.untasked_aircraft, len(squadron.available_pilots)) == free
+
+
+class Airborne(War):
+    """The window with its commanders and its launcher, both timers standing
+    still; blue's packages are those the test plans."""
+
+    def __init__(self, game: Game, fake: FakeCompanion, w: Window) -> None:
+        super().__init__(game, fake, w)
+        self.launcher.confirm_poll_s = 0.02
+        self.launcher.set_game(game)
+
+    def fly(self, seconds: float) -> None:
+        """Moves the mission clock on to `seconds`; a few seconds' checks, each
+        launch followed to its end."""
+        self.send(seconds)
+        for _ in range(6):
+            self.launcher.check()
+            self.w.wait_for(lambda: not self.launcher.launching)
+            self.commander.check()
+            self.commander.check()  # the two have timers of their own
+            self.w.wait_for(lambda: not self.launcher.launching)
+
+    def plan(
+        self, need: NeedKey, target: MissionTarget, start: float, *tasks: FlightType
+    ) -> Package:
+        """A package of blue's commander in the ATO, a pair for each task, all
+        of which start at `start`."""
+        package = Package(target, self.game.db.flights)
+        package.need = need
+        for task in tasks:
+            package.add_flight(
+                Flight(package, self.squadron(task), 2, task, StartType.IN_FLIGHT, None)
+            )
+        for flight in package.flights:
+            flight.recreate_flight_plan()
+        begin = self.game.conditions.start_time + timedelta(seconds=start)
+        package.set_tot_asap(begin)
+        for flight in package.flights:
+            # Where a CAP's orbit is, and so when it starts, is random.
+            plan = flight.flight_plan
+            plan.tot_offset += begin - plan.startup_time()
+        self.model(BLUE).add_package(package)
+        self.game.war.side(BLUE).packages[need] = package
+        return package
+
+    def cap(self, rank: int, start: float, pairs: int = 2) -> Package:
+        """A CAP for the need in that place of the order."""
+        needs = [
+            s.need
+            for s in self.game.war.side(BLUE).statuses
+            if s.need.key.kind is NeedKind.CAP
+        ]
+        need = needs[rank]
+        return self.plan(need.key, need.target, start, *[FlightType.BARCAP] * pairs)
+
+    def squadron(self, task: FlightType) -> Squadron:
+        return next(
+            s
+            for s in self.game.blue.air_wing.iter_squadrons()
+            if s.capable_of(task)
+            and not s.aircraft.helicopter
+            and s.untasked_aircraft >= 2
+        )
+
+    def land(self, seq: int, flight: Flight) -> int:
+        """Every aircraft of the flight lands, in the event log from `seq` on;
+        the next number."""
+        names = self.game.live.name_map.flight_units(flight)
+        self.entries(
+            *(
+                entry(n, "land", unit={"name": name, "type": "Plane", "side": 2})
+                for n, name in enumerate(names, start=seq)
+            )
+        )
+        return seq + len(names)
+
+    def reason(self, need: Optional[NeedKey]) -> Optional[Reason]:
+        """What a pass of blue's says of the need, its kind allowed."""
+        assert need is not None
+        side = self.game.war.side(BLUE)
+        others = [s.need.key for s in side.statuses if s.need.key != need]
+        side.forbidden_targets = {key.target for key in others}
+        side.forbidden_kinds = set(NeedKind) - {need.kind}
+        self.commander.decide_now(BLUE)
+        [status] = [s for s in side.statuses if s.need.key == need]
+        return status.reason
+
+
+@pytest.fixture
+def airborne(
+    war: Callable[[], War],
+    serve: Callable[..., FakeCompanion],
+    window: Callable[[FakeCompanion], Window],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[Airborne]:
+    """The campaign's mission followed, blue's needs known from a pass that
+    planned nothing; launches are confirmed at once."""
+    monkeypatch.setattr(flightlauncher, "CHECK_INTERVAL_MS", 3_600_000)
+    use_commands(monkeypatch, commands)
+    commands.statuses = ["spawned"]
+    game.settings.commander_red = False
+    game.war.side(BLUE).forbidden_kinds = set(NeedKind)
+    fake = serve([threading.Event()])
+    a = Airborne(game, fake, window(fake))
+    a.fly(0)
+    a.fly(151)
+    assert game.war.side(BLUE).statuses and not game.blue.ato.packages
+    yield a
+    a.launcher.stop()
+
+
+def up(package: Package) -> list[bool]:
+    """Which of the package's flights are launched."""
+    return [f.launched for f in package.flights]
+
+
+def test_limit_holds(airborne: Airborne, game: Game) -> None:
+    game.settings.commander_limit_blue = 4
+    first = airborne.cap(0, 200)
+    low = airborne.cap(1, 201)
+    high = airborne.cap(0, 202)
+    airborne.fly(210)
+    assert (up(first), up(low), up(high)) == ([True] * 2, [False] * 2, [False] * 2)
+    assert ato_text(airborne.w, low.flights[0]) == "Standby"
+    # Past the time a flight not launched is overdue.
+    airborne.fly(500)
+    assert ato_text(airborne.w, low.flights[1]) == "Standby"
+
+    seq = airborne.land(1, first.flights[0])
+    airborne.fly(510)
+    assert not any(up(low) + up(high)), "half of the first is still up"
+
+    airborne.land(seq, first.flights[0])
+    game.settings.commander_blue = False  # what it has planned goes on
+    airborne.w.map_events.clear()
+    planned = low.time_over_target
+    airborne.send(520)
+    airborne.commander.check()
+    moved = {f.id for e in airborne.w.map_events for f in e.updated_flights}
+    assert moved == {f.id for f in high.flights}
+    airborne.fly(521)
+    assert up(high) == [True] * 2, "its need comes first in the order"
+    start = packageschedule.package_start_time(high)
+    assert start is not None
+    late = start - game.conditions.start_time - timedelta(seconds=520)
+    assert timedelta() <= late < timedelta(seconds=10)
+    assert ato_text(airborne.w, low.flights[0]) == "Standby"
+    assert low.time_over_target == planned, "not released and sent back again"
+
+
+def test_limit_lowered_to_zero(airborne: Airborne, game: Game) -> None:
+    begun = airborne.cap(0, 200)
+    begun.flights[1].flight_plan.tot_offset += timedelta(minutes=5)
+    other = airborne.cap(1, 300)
+    airborne.fly(210)
+    assert up(begun) == [True, False]
+
+    game.settings.commander_limit_blue = 0
+    airborne.fly(320)
+    airborne.fly(510)
+    assert up(begun) == [True, True] and up(other) == [False, False]
+    assert game.blue.ato.packages == [begun, other]
+
+
+def test_by_hand_is_never_refused(airborne: Airborne, game: Game) -> None:
+    """Neither a package planned by hand nor Launch; the rest of the package on
+    standby that Launch was pressed for goes with it."""
+    game.settings.commander_limit_blue = 0
+    by_hand = airborne.cap(0, 200)
+    by_hand.need = None
+    waiting = airborne.cap(1, 200)
+    airborne.fly(210)
+    assert up(by_hand) == [True, True] and up(waiting) == [False, False]
+
+    airborne.send(600)
+    airborne.launcher.launch_now(waiting.flights[1])
+    assert ato_text(airborne.w, waiting.flights[0]) != "Standby"
+    airborne.fly(605)
+    assert up(waiting) == [True, True]
+
+
+def test_standby_ends_after_twenty_minutes(
+    airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    game.settings.commander_limit_blue = 0
+    package = airborne.cap(0, 200)
+    airborne.fly(210)
+    airborne.fly(210 + 19 * 60)
+    assert ato_text(airborne.w, package.flights[0]) == "Standby"
+
+    game.settings.commander_blue = False
+    airborne.fly(210 + 21 * 60)
+    assert game.blue.ato.packages == [package], "switched off, it cancels nothing"
+
+    game.settings.commander_blue = True
+    dialog = open_dialog(airborne, package, monkeypatch)
+    airborne.fly(215 + 21 * 60)
+    game.settings.commander_limit_blue = 30
+    airborne.fly(220 + 21 * 60)
+    assert ato_text(airborne.w, package.flights[0]) == "Standby", "not while it is open"
+
+    game.settings.commander_limit_blue = 0
+    dialog.reject()
+    airborne.passes.clear()
+    airborne.fly(225 + 21 * 60)
+    assert rows(airborne.model(BLUE)) == game.blue.ato.packages == []
+    assert airborne.passes == [], "what it cancels itself asks for none"
+    assert airborne.reason(package.need) is Reason.COOLDOWN
+
+
+@pytest.mark.parametrize("refusals", [1, 2])
+def test_failed_launch_tried_once_more(
+    airborne: Airborne, game: Game, commands: FakeCommands, refusals: int
+) -> None:
+    package = airborne.cap(0, 200, pairs=1)
+    commands.refuse = (409, "not now")
+    airborne.fly(205)
+    airborne.fly(315)
+    assert len(commands.requests) == 1, "not before two minutes have passed"
+
+    if refusals == 1:
+        commands.refuse = None
+    airborne.fly(330)
+    assert len(commands.requests) == 2
+    if refusals == 1:
+        assert up(package) == [True]
+    else:
+        assert not game.blue.ato.packages
+        assert airborne.reason(package.need) is Reason.COOLDOWN
+
+
+def test_unconfirmed_launch_is_not_tried_again(
+    airborne: Airborne, game: Game, commands: FakeCommands
+) -> None:
+    airborne.cap(0, 200, pairs=1)
+    commands.statuses = ["waiting"]
+    airborne.launcher.confirm_cap_s = 0.1
+    airborne.fly(205)
+    assert len(commands.requests) == 1
+    assert not game.blue.ato.packages
+
+
+@pytest.mark.parametrize("launched, left", [(0, [0]), (1, [1]), (None, [])])
+def test_escort_and_main_flight_that_fail(
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    launched: Optional[int],
+    left: list[int],
+) -> None:
+    """The main flight goes on without its escort, not the escort without the
+    main flight; whatever is in the air stays."""
+    [site] = sam_sites(game, 1)
+    key = NeedKey(NeedKind.DEAD, str(site.id))
+    package = airborne.plan(key, site, 200, FlightType.DEAD, FlightType.ESCORT)
+    flights = list(package.flights)
+    if launched is not None:
+        flights[launched].launched = True
+        flights[launched].live_group_name = "LIVE 1"
+        game.live.name_map.add_launched(flights[launched], ["LIVE 1-1", "LIVE 1-2"])
+    commands.refuse = (409, "not now")
+    airborne.fly(205)
+    assert package.flights == flights
+    airborne.fly(330)
+    assert package.flights == [flights[n] for n in left]
+    assert (package in game.blue.ato.packages) == bool(left)
+
+
+def test_held_flight_cancelled(airborne: Airborne, game: Game) -> None:
+    package = airborne.cap(0, 200, pairs=1)
+    by_hand = airborne.cap(1, 200, pairs=1)
+    by_hand.need = None
+    field = package.flights[0].departure.name
+    assert by_hand.flights[0].departure.name == field
+    airborne.entries(entry(1, "dead", unit={"name": field, "type": field, "side": 2}))
+
+    airborne.fly(180)
+    assert game.blue.ato.packages == [package, by_hand]
+    airborne.fly(205)
+    assert game.blue.ato.packages == [by_hand]
+    assert ato_text(airborne.w, by_hand.flights[0]) == "Unable to take off"
+    assert airborne.reason(package.need) is Reason.COOLDOWN

@@ -58,10 +58,11 @@ loggers:
     level: INFO
   game.warcommander:
     # The commanders' passes: one line each, and one per package added,
-    # cancelled or moved.
+    # cancelled, moved, on standby or released.
     level: INFO
   qt_ui.warcommander:
-    # A commander's pass that fails or takes over a second.
+    # A commander's pass that fails or takes over a second, and packages
+    # cancelled because they cannot launch.
     level: INFO
   qt_ui.dynamicautosave:
     # One line per dynamic campaign autosave (every 10 minutes).

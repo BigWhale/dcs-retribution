@@ -38,6 +38,12 @@ still appear in the mission.
 
 At most one flight is launched per tick: each is generated on the GUI thread.
 
+A commander's package that is due but does not fit under the limit of aircraft in
+the air is not launched: it goes on standby (`limit.may_begin`), handed over
+(`standby`) for the ATO to show it. Launch now is never refused for the limit;
+pressed for a flight of a package on standby, it ends that, and the whole package
+goes from now on.
+
 A flight whose start passed more than `OVERDUE_S` ago while nobody launched it
 is never launched: each tick that finds such flights while the campaign's own
 mission is followed hands them over (`overdue`), and the window deletes them.
@@ -132,6 +138,7 @@ from game.companionlink.snapshot import LiveSnapshot
 from game.server import EventStream
 from game.sim.gameupdateevents import GameUpdateEvents
 from game.theater.controlpoint import Airfield
+from game.warcommander.limit import end_standby, may_begin
 from qt_ui import liberation_install
 from qt_ui.companionlinkcontroller import CompanionLinkController
 
@@ -196,6 +203,8 @@ class FlightLauncher(QObject):
     #: A Flight held at a runway the mission destroyed, the first tick past
     #: its start in a mission; it is not launched.
     held = Signal(object)
+    #: A commander's Package that was due and is on standby now.
+    standby = Signal(object)
 
     #: The launcher of the main window, for UI that cannot be handed one.
     _current: Optional[FlightLauncher] = None
@@ -224,6 +233,8 @@ class FlightLauncher(QObject):
         self._epoch = 0
         self._in_progress: set[Flight] = set()
         self._failed: set[Flight] = set()
+        # Those of the failed that may still appear in the mission.
+        self._unconfirmed: set[Flight] = set()
         # The group name each flight on its way was sent as.
         self._sent_as: dict[Flight, str] = {}
         # The mission (boot, session) each flight on its way was sent into.
@@ -273,6 +284,7 @@ class FlightLauncher(QObject):
         self._epoch += 1
         self._in_progress.clear()
         self._failed.clear()
+        self._unconfirmed.clear()
         self._sent_as.clear()
         self._sent_into.clear()
         self._sent_start.clear()
@@ -294,6 +306,11 @@ class FlightLauncher(QObject):
         """Whether the flight's launch failed: it waits for Launch again, and
         is never overdue."""
         return flight in self._failed
+
+    def may_retry(self, flight: Flight) -> bool:
+        """Whether the flight's launch failed and can be tried again without a
+        risk: one sent but not confirmed may still appear in the mission."""
+        return flight in self._failed and flight not in self._unconfirmed
 
     @property
     def launching(self) -> bool:
@@ -323,13 +340,32 @@ class FlightLauncher(QObject):
             self.launch_failed.emit(flight, message)
             return
         self._failed.discard(flight)
+        self._unconfirmed.discard(flight)
         self._launch(flight)
+
+    def try_again(self, flight: Flight, now: datetime) -> bool:
+        """Launches a commander's flight that failed, if the limit lets its
+        package begin; otherwise that is on standby. Whether it was tried."""
+        game = self._game
+        if game is None or not self._may_begin(game, flight, now):
+            return False
+        self.launch_now(flight)
+        return True
+
+    def _may_begin(self, game: Game, flight: Flight, now: datetime) -> bool:
+        """As `limit.may_begin`; a package newly on standby is handed over."""
+        waits = flight.package.standby_since is not None
+        if may_begin(game, flight, now, self._in_progress):
+            return True
+        if not waits:
+            self.standby.emit(flight.package)
+        return False
 
     @Slot()
     def check(self) -> None:
         """Hands over the flights overdue at the mission clock's time and
         those held past their start, then launches the first flight that is
-        due."""
+        due and that the limit lets begin."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -343,8 +379,11 @@ class FlightLauncher(QObject):
         due = due_flights(game, now, receiving, self._in_progress, self._failed)
         # One a tick: each is generated on the GUI thread, and many may be due
         # at once (a reopened save). The others are due again next tick.
-        if due:
-            self._launch(due[0])
+        for flight in due:
+            assert now is not None
+            if self._may_begin(game, flight, now):
+                self._launch(flight)
+                break
 
     def _hand_over_held(self, game: Game, now: Optional[datetime]) -> None:
         """Logs and hands over (`held`) each held flight whose start is at or
@@ -397,6 +436,11 @@ class FlightLauncher(QObject):
                 flight,
             )
             return
+        if flight.package.standby_since is not None:
+            end_standby(flight.package, now)
+            EventStream.put_nowait(
+                GameUpdateEvents().update_flights_in_package(flight.package)
+            )
         self._in_progress.add(flight)
         self.launch_started.emit(flight)
 
@@ -637,6 +681,7 @@ class FlightLauncher(QObject):
             return
         if error is not None:
             if unconfirmed:
+                self._unconfirmed.add(flight)
                 self._fail(flight, f"{flight} is not confirmed in flight: {error}")
             else:
                 self._fail(flight, f"{flight} was not launched: {error}")

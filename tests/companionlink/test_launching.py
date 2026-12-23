@@ -59,7 +59,10 @@ class BrokenFlight(FakeFlight):
 
 def ato(*packages: list[FakeFlight]) -> SimpleNamespace:
     return SimpleNamespace(
-        packages=[SimpleNamespace(flights=list(flights)) for flights in packages]
+        packages=[
+            SimpleNamespace(flights=list(flights), standby_since=None)
+            for flights in packages
+        ]
     )
 
 

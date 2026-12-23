@@ -19,8 +19,29 @@ the ATO through its Qt models, so the lists and the map follow; one that takes
 over `SLOW_MS` is logged as a warning, one that fails is logged, and the next
 comes at its time.
 
+Under the same conditions each check also sees to the launches of the packages
+the commanders planned, those planned by hand left alone:
+
+- Packages on standby that fit under the limit again are released, and those on it
+  for too long are cancelled (`game.warcommander.limit`).
+- A flight whose launch failed is tried once more after `RETRY_AFTER`, held to the
+  limit like any other. One that fails again, was sent but not confirmed, or is
+  held at a destroyed runway cannot launch. If the package's main flight is
+  launched, only that flight is cancelled, otherwise all of the package that is not
+  launched; an escort in the air goes home by its stop condition.
+
+The need of whatever is cancelled so waits. What is wrong is read from the launcher
+and the ATO at each check, not taken from the launcher's signals, which come once:
+a dialog or a commander switched off may put the cancelling off.
+
+A commander that is switched off cancels nothing. Its packages go on: they are
+still held to the limit, released when they fit, and a failed launch is tried once
+more. What would be cancelled stays, on standby until it fits or failed until the
+user presses Launch, and is cancelled when the commander is switched on again.
+
 A package shown in the package dialog, or with a flight in the edit-flight dialog,
-is neither cancelled nor moved; a pass after the dialog has closed does that.
+is neither cancelled nor moved; a check or pass after the dialog has closed does
+that.
 """
 
 from __future__ import annotations
@@ -36,13 +57,15 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from game import Game
 from game.ato.flight import Flight
 from game.ato.package import Package
+from game.companionlink.flightstatus import FlightStatus, status_of
 from game.companionlink.livestate import LiveStateContext
 from game.server import EventStream
 from game.sim import GameUpdateEvents
 from game.theater import Player
-from game.warcommander.decide import run_pass
+from game.warcommander.decide import COOLDOWN, run_pass
+from game.warcommander.limit import STANDBY, expired, release
 from qt_ui.dialogs import planning_locked
-from qt_ui.flightlauncher import FlightLauncher
+from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.livelosses import LiveLosses, shown_in_dialog
 from qt_ui.models import AtoModel, GameModel, PackageModel
 
@@ -56,6 +79,8 @@ PASS_INTERVAL = timedelta(minutes=5)
 BLUE_AFTER = timedelta(minutes=2.5)
 #: Mission time between a side's extra passes, at least.
 EXTRA_INTERVAL = timedelta(minutes=1)
+#: Mission time from a commander's failed launch to its second try.
+RETRY_AFTER = timedelta(minutes=2)
 #: A pass slower than this many milliseconds is logged as a warning.
 SLOW_MS = 1000
 
@@ -107,6 +132,9 @@ class WarCommander(QObject):
         self._times: dict[Player, _Times] = {}
         # Both ATOs' flights when last looked at.
         self._flights: list[Flight] = []
+        # The commanders' flights whose launch failed: when to try again, None
+        # once that is done.
+        self._retries: dict[Flight, Optional[datetime]] = {}
         losses.war_changed.connect(self._want_passes)
         self._timer = QTimer(self)
         self._timer.setInterval(CHECK_INTERVAL_MS)
@@ -124,6 +152,7 @@ class WarCommander(QObject):
         self._mission = None
         self._times = {}
         self._flights = []
+        self._retries = {}
         if game is not None and game.dynamic_campaign:
             self._flights = _flights(game)
             self._timer.start()
@@ -136,13 +165,18 @@ class WarCommander(QObject):
 
     @Slot()
     def check(self) -> None:
-        """Runs the pass of the first side that is due, red's before blue's."""
+        """Sees to the launches of both sides' packages, then runs the pass of
+        the first side that is due, red's before blue's."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
         now = self._time_to_plan(game)
         if now is None:
             return
+        for player in self._times:
+            self._see_to_launches(game, player, now)
+        # What that cancelled asks for no pass.
+        self._flights = _flights(game)
         for player, times in self._times.items():
             if times.due(now) and _switched_on(game, player):
                 self._pass(game, player, now)
@@ -190,12 +224,137 @@ class WarCommander(QObject):
         for times in self._times.values():
             times.wanted = True
 
+    def _see_to_launches(self, game: Game, player: Player, now: datetime) -> None:
+        """One step after the other; whatever goes wrong in one is logged."""
+        for step in (self._release, self._end_long_standby, self._see_to_failed):
+            try:
+                step(game, player, now)
+            except Exception:
+                log.exception(
+                    f"Commander: the launches of {player.name.lower()} failed"
+                )
+
+    def _release(self, game: Game, player: Player, now: datetime) -> None:
+        """The packages on standby that fit under the limit go."""
+        ato_model = self._ato_model(player)
+        packages = ato_model.ato.packages
+        tots = [(p, p.time_over_target) for p in packages]
+        in_dialog = [
+            p for p in packages if p.standby_since is not None and shown_in_dialog(p)
+        ]
+        launching = self._launcher.busy_flights()
+        if release(game, player, now, launching, left_alone=in_dialog):
+            _show_moved(ato_model, tots)
+
+    def _end_long_standby(self, game: Game, player: Player, now: datetime) -> None:
+        if not _switched_on(game, player):
+            return
+        minutes = STANDBY.total_seconds() / 60
+        for package in expired(game, player, now):
+            self._cancel(
+                game,
+                player,
+                package,
+                package.flights,
+                f"no room under the limit for {minutes:.0f} min",
+                now,
+            )
+
+    def _see_to_failed(self, game: Game, player: Player, now: datetime) -> None:
+        """Tries the commander's failed launches again, and cancels what cannot
+        launch."""
+        in_ato = set(self._flights)
+        self._retries = {f: at for f, at in self._retries.items() if f in in_ato}
+        for package in list(self._ato_model(player).ato.packages):
+            if package.need is None:
+                continue
+            for flight in list(package.flights):
+                why = self._cannot_launch(game, flight, now)
+                if why is not None and _switched_on(game, player):
+                    self._give_up(game, player, flight, why, now)
+                    break  # its other flights at the next check
+
+    def _cannot_launch(
+        self, game: Game, flight: Flight, now: datetime
+    ) -> Optional[str]:
+        """Why the flight cannot launch, None while it may. A launch that failed
+        for the first time is tried again when it is time."""
+        if status_of(game, flight, now) is FlightStatus.UNABLE_TO_TAKE_OFF:
+            return f"the runway at {flight.departure.name} is destroyed"
+        if not self._launcher.has_failed(flight):
+            return None
+        if not self._launcher.may_retry(flight):
+            return "its launch was not confirmed"
+        retry_at = self._retries.setdefault(flight, now + RETRY_AFTER)
+        if retry_at is None:
+            return "its launch failed twice"
+        if (
+            now >= retry_at
+            and flight.package.standby_since is None
+            # Later when the package was released from standby meanwhile.
+            and now >= flight.flight_plan.startup_time()
+            and self._launcher.try_again(flight, now)
+        ):
+            self._retries[flight] = None
+        return None
+
+    def _give_up(
+        self, game: Game, player: Player, flight: Flight, why: str, now: datetime
+    ) -> None:
+        """Cancels the flight that cannot launch: alone when the package's main
+        flight is launched, otherwise with all that is not launched. While the
+        main flight is on its way that is not known yet."""
+        package = flight.package
+        main = package.primary_flight
+        assert main is not None
+        if self._launcher.is_busy(main):
+            return
+        cancelled = [flight]
+        if not main.launched:
+            cancelled = [
+                f for f in package.flights if not flight_locked(f, self._launcher)
+            ]
+        self._cancel(game, player, package, cancelled, f"{flight}: {why}", now)
+
+    def _cancel(
+        self,
+        game: Game,
+        player: Player,
+        package: Package,
+        flights: list[Flight],
+        why: str,
+        now: datetime,
+    ) -> None:
+        """Cancels these flights of a commander's package, and the package with
+        its last one; its need waits. Nothing while a dialog shows it."""
+        need = package.need
+        assert need is not None
+        ato_model = self._ato_model(player)
+        port = _ModelAto(ato_model)
+        if not port.may_change(package):
+            return
+        side = game.war.side(player)
+        what = f"{need.kind.name} {package.target.name}"
+        if len(flights) == len(package.flights):
+            port.cancel(package)
+            if side.packages.get(need) is package:
+                del side.packages[need]
+        else:
+            what = f"{len(flights)} of the {len(package.flights)} flights of {what}"
+            package_model: PackageModel = ato_model.package_models.acquire(package)
+            for flight in flights:
+                package_model.cancel_or_abort_flight(flight)
+        side.cooldowns[need] = now + COOLDOWN
+        log.info(f"Commander: {player.name.lower()}: cancelled {what}: {why}")
+
+    def _ato_model(self, player: Player) -> AtoModel:
+        assert self._game_model is not None
+        return self._game_model.ato_model_for(player)
+
     def _pass(self, game: Game, player: Player, now: datetime) -> None:
         """The side's pass; whatever goes wrong is logged."""
-        game_model = self._game_model
-        assert game_model is not None
         self._times[player].passing(now)
-        ato_model = game_model.ato_model_for(player)
+        ato_model = self._ato_model(player)
         tots = [(p, p.time_over_target) for p in ato_model.ato.packages]
         started = time.perf_counter()
         try:

@@ -2,7 +2,13 @@
 
 The limit (`commander_limit_blue`, `commander_limit_red`) is on a side's AI
 aircraft in the air: whole packages, from the launch of their first flight until
-each flight leaves the ATO (`aircraft_up`).
+each flight leaves the ATO (`aircraft_up`). The launcher asks `may_begin` for
+each flight that is due. A package of the commander that does not fit goes on
+standby as a whole (`Package.standby_since`): its flights are neither due nor
+overdue. Once it fits, `release` lets it go at the earliest time from then on.
+One on standby for `STANDBY` is `expired`: the commander gives it up. Packages
+planned by hand, and those with a flight launched or on its way, are never
+refused.
 
 The shares are on what it has planned: waiting, on standby and flying, packages
 planned by hand included (`aircraft_planned`). Defence is CAP and CAS, AWACS has
@@ -14,12 +20,15 @@ is to take over a station counts once the one before it has left.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Collection
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import Optional, TYPE_CHECKING
 
 from game.ato.flighttype import FlightType
+from game.ato.packageschedule import package_start_time
+from game.companionlink.launching import OVERDUE_S
 from game.theater.player import Player
 from game.warcommander.needs import NeedKind
 
@@ -27,6 +36,11 @@ if TYPE_CHECKING:
     from game import Game
     from game.ato.flight import Flight
     from game.ato.package import Package
+
+log = logging.getLogger("game.warcommander")
+
+#: How long a package may be on standby.
+STANDBY = timedelta(minutes=20)
 
 
 class Share(Enum):
@@ -53,6 +67,93 @@ def aircraft_up(game: Game, player: Player, launching: Collection[Flight]) -> in
         for package in game.coalition_for(player).ato.packages
         if has_begun(package, launching)
     )
+
+
+def may_begin(
+    game: Game, flight: Flight, now: datetime, launching: Collection[Flight]
+) -> bool:
+    """Whether the flight, due at `now`, may be launched. If not, its package is
+    on standby from now on."""
+    package = flight.package
+    if _is_exempt(package, launching):
+        return True
+    player = flight.blue
+    up = aircraft_up(game, player, launching)
+    size, limit = ai_aircraft(package), limit_of(game, player)
+    if up + size <= limit:
+        return True
+    if package.standby_since is None:
+        package.standby_since = now
+        log.info(
+            f"Commander: {_describe(package)} on standby: its {size} aircraft and "
+            f"the {up} in the air are over the limit of {limit}"
+        )
+    return False
+
+
+def release(
+    game: Game,
+    player: Player,
+    now: datetime,
+    launching: Collection[Flight],
+    left_alone: Collection[Package] = (),
+) -> list[Package]:
+    """Ends the standby of the side's packages that fit under the limit now, in
+    the fixed order (that of the newest pass), but for those `left_alone`.
+
+    A package released is due at once, but launched only at the launcher's next
+    checks: until then its aircraft are counted here as those of every package
+    that is due.
+    """
+    packages = game.coalition_for(player).ato.packages
+    standby = [
+        p
+        for p in packages
+        if p.standby_since is not None and not any(p is other for other in left_alone)
+    ]
+    if not standby:
+        return []
+    ranks = {s.need.key: n for n, s in enumerate(game.war.side(player).statuses)}
+    standby.sort(key=lambda p: ranks[p.need] if p.need in ranks else len(ranks))
+    limit = limit_of(game, player)
+    up = aircraft_up(game, player, launching) + sum(
+        ai_aircraft(p)
+        for p in packages
+        if not has_begun(p, launching) and _is_due(p, now)
+    )
+    released = []
+    for package in standby:
+        size = ai_aircraft(package)
+        if not _is_exempt(package, launching) and up + size > limit:
+            continue
+        if not has_begun(package, launching):
+            up += size
+        end_standby(package, now)
+        released.append(package)
+        log.info(
+            f"Commander: {_describe(package)} released: with its {size} aircraft "
+            f"{up} of {limit} are in the air: TOT "
+            f"{package.time_over_target:%H:%M:%S}"
+        )
+    return released
+
+
+def expired(game: Game, player: Player, now: datetime) -> list[Package]:
+    """The side's packages of the commander that have been on standby for
+    `STANDBY`."""
+    return [
+        package
+        for package in game.coalition_for(player).ato.packages
+        if package.standby_since is not None
+        and package.standby_since + STANDBY <= now
+        and not _is_exempt(package, ())
+    ]
+
+
+def end_standby(package: Package, now: datetime) -> None:
+    """The package goes as early as it can from `now` on."""
+    package.time_over_target = earliest_tot(package, now)
+    package.standby_since = None
 
 
 def aircraft_planned(game: Game, player: Player, share: Share) -> int:
@@ -93,6 +194,27 @@ def share_of(kind: NeedKind) -> Optional[Share]:
     if kind in (NeedKind.CAP, NeedKind.CAS):
         return Share.DEFENCE
     return Share.OFFENCE
+
+
+def _is_exempt(package: Package, launching: Collection[Flight]) -> bool:
+    """Whether the package goes whatever the limit says."""
+    return package.need is None or has_begun(package, launching)
+
+
+def _is_due(package: Package, now: datetime) -> bool:
+    """Whether the launcher is about to launch the package's first flight."""
+    if package.standby_since is not None:
+        return False
+    start = package_start_time(package)
+    return start is not None and timedelta() <= now - start <= timedelta(
+        seconds=OVERDUE_S
+    )
+
+
+def _describe(package: Package) -> str:
+    assert package.need is not None
+    side = "blue" if package.flights[0].blue.is_blue else "red"
+    return f"{side}: {package.need.kind.name} {package.target.name}"
 
 
 def _package_share(package: Package) -> Optional[Share]:

@@ -84,6 +84,8 @@ class FlightDelegate(TwoColumnRowDelegate):
                 status = status_of(game, flight, LiveStateContext.clock().now())
                 if status is not None:
                     return status.value
+                if flight.package.standby_since is not None:
+                    return "Standby"
             if game.dynamic_campaign and isinstance(
                 flight.state, (Uninitialized, WaitingForStart)
             ):
@@ -730,11 +732,12 @@ class QAirTaskingOrderPanel(QSplitter):
             launcher.launch_failed.connect(self.on_launch_changed)
             launcher.receiving_changed.connect(self.on_launch_changed)
             launcher.held.connect(self.on_launch_changed)
+            launcher.standby.connect(self.on_launch_changed)
 
     def on_launch_changed(self, *_args: object) -> None:
-        """A flight's launch began or ended, a flight was held, or a snapshot
-        came: redraws the ATO and its buttons (the first followed snapshot
-        opens planning after a load, Begin or Continue)."""
+        """A flight's launch began or ended, a flight was held, a package went on
+        standby, or a snapshot came: redraws the ATO and its buttons (the first
+        followed snapshot opens planning after a load, Begin or Continue)."""
         for ato_model in (self.game_model.ato_model, self.game_model.red_ato_model):
             ato_model.on_sim_update(GameUpdateEvents())
         package_model = self.flight_panel.package_model

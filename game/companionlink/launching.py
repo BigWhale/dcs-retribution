@@ -7,7 +7,8 @@ answers which flights are due, from the ATO as it stands at that moment. A
 flight whose start passed more than `OVERDUE_S` ago while nobody launched it is
 overdue instead: it is never launched, and the campaign deletes it. A flight
 held at a runway the running mission destroyed (`flightstatus.held`) is
-neither due nor overdue: it stays in the ATO, not launched.
+neither due nor overdue: it stays in the ATO, not launched. So are the flights
+of a commander's package on standby (`game.warcommander.limit`).
 """
 
 from __future__ import annotations
@@ -42,9 +43,9 @@ def due_flights(
     None unless the campaign is dynamic, the link is receiving, the running
     mission is the campaign's own (`game.live.following_own_mission`) and the
     mission's time is known. Otherwise every flight of both ATOs that is not
-    launched, not being launched (`in_progress`), not failed and not held,
-    whose start time is `now` or earlier and at most `OVERDUE_S` before it. A
-    flight whose start time cannot be computed is skipped.
+    launched, not being launched (`in_progress`), not failed, not held and not
+    on standby, whose start time is `now` or earlier and at most `OVERDUE_S`
+    before it. A flight whose start time cannot be computed is skipped.
     """
     if not game.dynamic_campaign or not receiving or now is None:
         return []
@@ -69,9 +70,9 @@ def overdue_flights(
     """The flights whose start passed more than `OVERDUE_S` before `now`.
 
     Every flight of both ATOs, in ATO order, that is not launched, not being
-    launched (`in_progress`), not failed and not held. None unless the
-    campaign is dynamic and the mission's time is known. A flight whose start
-    time cannot be computed is skipped.
+    launched (`in_progress`), not failed, not held and not on standby. None
+    unless the campaign is dynamic and the mission's time is known. A flight
+    whose start time cannot be computed is skipped.
     """
     if not game.dynamic_campaign or now is None:
         return []
@@ -87,8 +88,8 @@ def overdue_flights(
 def _waiting(
     game: Game, in_progress: set[Flight], failed: set[Flight]
 ) -> Iterator[Flight]:
-    """The flights not launched, not being launched, not failed and not
-    held at a destroyed runway."""
+    """The flights not launched, not being launched, not failed, not held at a
+    destroyed runway and not of a package on standby."""
     for flight in _flights(game):
         if flight.launched or flight in in_progress or flight in failed:
             continue
@@ -97,9 +98,11 @@ def _waiting(
 
 
 def _flights(game: Game) -> Iterator[Flight]:
+    """The flights of both ATOs whose package is not on standby."""
     for coalition in (game.blue, game.red):
         for package in coalition.ato.packages:
-            yield from package.flights
+            if package.standby_since is None:
+                yield from package.flights
 
 
 def _start(flight: Flight) -> datetime | None:
