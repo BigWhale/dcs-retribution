@@ -20,7 +20,8 @@ handlers:
     formatter: default
     filename: logs/retribution.log
     maxBytes: 5242880
-    backupCount: 1
+    # A dynamic campaign runs for hours: its first ones are to be there still.
+    backupCount: 20
     encoding: utf8
   in_memory:
     class: qt_ui.logging_handler.HookableInMemoryHandler

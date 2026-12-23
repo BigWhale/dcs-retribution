@@ -2,12 +2,24 @@ from __future__ import annotations
 
 import logging
 import random
+from functools import lru_cache
 from typing import Any, Optional
 
 from dcs.unit import Ship
 from dcs.unitgroup import Vehicle
 
 from game.factions.faction import Faction
+
+
+@lru_cache(maxsize=None)
+def _warn(message: str) -> None:
+    """Logs the warning once per run: a dynamic campaign generates every unit again
+    at each launch."""
+    logging.warning(message)
+
+
+def _warn_missing_livery(faction: Faction, kind: str, unit_type: str) -> None:
+    _warn(f"Faction {faction.name} is missing livery for {kind} unit {unit_type}")
 
 
 class GroundForcePainter:
@@ -25,13 +37,9 @@ class GroundForcePainter:
             ) is not None:
                 return random.choice(choices)
         except AttributeError:
-            logging.warning(
-                f"Faction {self.faction.name} is missing livery for ground unit {self.vehicle.type}"
-            )
+            _warn_missing_livery(self.faction, "ground", self.vehicle.type)
             return None
-        logging.warning(
-            f"Faction {self.faction.name} is missing livery for ground unit {self.vehicle.type}"
-        )
+        _warn_missing_livery(self.faction, "ground", self.vehicle.type)
         return None
 
     def determine_livery(self) -> Optional[str]:
@@ -61,13 +69,9 @@ class NavalForcePainter:
             ) is not None:
                 return random.choice(choices)
         except AttributeError:
-            logging.warning(
-                f"Faction {self.faction.name} is missing livery for naval unit {self.vessel.type}"
-            )
+            _warn_missing_livery(self.faction, "naval", self.vessel.type)
             return None
-        logging.warning(
-            f"Faction {self.faction.name} is missing livery for naval unit {self.vessel.type}"
-        )
+        _warn_missing_livery(self.faction, "naval", self.vessel.type)
         return None
 
     def determine_livery(self) -> Optional[str]:
