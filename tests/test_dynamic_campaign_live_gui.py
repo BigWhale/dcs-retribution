@@ -26,7 +26,7 @@ import shiboken6
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QEvent, QSettings  # noqa: E402
+from PySide6.QtCore import QEvent, QSettings, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
 from game import persistency  # noqa: E402
@@ -2411,3 +2411,22 @@ def test_overdue_flight_kept_when_not_followed(
 
     assert o.flight in ato_flights(o.game)
     assert overdue_lines(caplog) == []
+
+
+def test_main_window_fits_a_small_screen(
+    app: QApplication,
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],
+    game: Game,
+) -> None:
+    """The companion's longest status does not widen the window."""
+    win = main_window(serve([event("state", state(game, 1, own=False))]), game)
+    status = win.top_panel.companion_status
+    pumped_until(app, lambda: "another mission is running" in status.text())
+    win.setWindowState(Qt.WindowState.WindowNoState)
+    win.show()
+    win.resize(1280, 900)
+    app.processEvents()
+
+    assert (win.width(), win.height()) == (1280, 900)
+    assert status.toolTip() == status.text()

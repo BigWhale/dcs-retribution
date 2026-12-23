@@ -43,7 +43,7 @@ from qt_ui.uiconstants import URLS
 from qt_ui.uiflags import UiFlags
 from qt_ui.uncaughtexceptionhandler import UncaughtExceptionHandler
 from qt_ui.warcommander import WarCommander, switched_on
-from qt_ui.widgets.QTopPanel import QTopPanel
+from qt_ui.widgets.QTopPanel import QTopPanel, TopPanelScroller
 from qt_ui.widgets.ato import QAirTaskingOrderPanel
 from qt_ui.widgets.map.QLiberationMap import QLiberationMap
 from qt_ui.windows.GameUpdateSignal import GameUpdateSignal
@@ -194,7 +194,7 @@ class QLiberationWindow(QMainWindow):
         )
         vbox = QVBoxLayout()
         vbox.setContentsMargins(0, 0, 0, 0)
-        vbox.addWidget(self.top_panel)
+        vbox.addWidget(TopPanelScroller(self.top_panel))
         vbox.addWidget(hbox)
 
         central_widget = QWidget()

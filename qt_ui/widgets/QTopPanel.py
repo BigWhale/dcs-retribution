@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -9,6 +10,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QWidget,
 )
 
@@ -75,6 +77,11 @@ class QTopPanel(QFrame):
         # The link to DCS Companion, shown only while a dynamic campaign's link
         # runs.
         self.companion_status = QLabel()
+        # Its longest texts would make the panel wider than the screen: they
+        # wrap, and the tooltip has them whole.
+        self.companion_status.setWordWrap(True)
+        self.companion_status.setProperty("style", "text-sm")
+        self.companion_status.setMinimumWidth(200)
         self.companion_status.setVisible(False)
         companion_link.status_changed.connect(self.update_companion_status)
         companion_link.snapshot_received.connect(self.update_companion_status)
@@ -189,11 +196,20 @@ class QTopPanel(QFrame):
             for button in self.simSpeedControls.buttons.values():
                 button.setVisible(not dynamic)
         if not dynamic:
-            self.companion_status.setVisible(False)
+            self.show_companion_status(False)
 
     def update_companion_status(self, _: object = None) -> None:
-        self.companion_status.setText(self.companion_link.status_text())
-        self.companion_status.setVisible(self.companion_link.active)
+        text = self.companion_link.status_text()
+        self.companion_status.setText(text)
+        self.companion_status.setToolTip(text)
+        self.show_companion_status(self.companion_link.active)
+
+    def show_companion_status(self, shown: bool) -> None:
+        """Shown, it has the panel's free width for its lines."""
+        self.companion_status.setVisible(shown)
+        self.layout.setStretchFactor(  # type: ignore[attr-defined]
+            self.proceedBox, 100 if shown else 0
+        )
 
     def open_air_wing(self):
         self.dialog = AirWingDialog(self.game_model, self.window())
@@ -379,3 +395,28 @@ class QTopPanel(QFrame):
             mbox.exec_()
             return False
         return True
+
+
+class TopPanelScroller(QScrollArea):
+    """Holds the top panel, so that the panel's width does not limit the main
+    window's: a narrower window scrolls it sideways."""
+
+    def __init__(self, panel: QTopPanel) -> None:
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setWidgetResizable(True)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWidget(panel)
+        # (PySide6 6.4's stub lacks the signal.)
+        self.horizontalScrollBar().rangeChanged.connect(  # type: ignore[attr-defined]
+            self.fit_height
+        )
+        self.fit_height()
+
+    def fit_height(self, *_range: int) -> None:
+        """The panel's height, and the scroll bar's while there is one."""
+        bar = self.horizontalScrollBar()
+        height = self.widget().maximumHeight()
+        if bar.maximum() > 0:
+            height += bar.sizeHint().height()
+        self.setFixedHeight(height)
