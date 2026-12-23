@@ -244,3 +244,15 @@ class GroundPlanner:
 
             if remaining_available_frontline_units == 0:
                 break
+
+
+def plan_ground_war(game: Game) -> dict[UUID, GroundPlanner]:
+    """Each front's ground war planned from today's armor, as a turn's
+    initialization plans it."""
+    planners: dict[UUID, GroundPlanner] = {}
+    for cp in game.theater.controlpoints:
+        if cp.has_frontline:
+            planner = GroundPlanner(cp, game)
+            planner.plan_groundwar()
+            planners[cp.id] = planner
+    return planners

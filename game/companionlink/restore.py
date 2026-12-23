@@ -62,7 +62,7 @@ from game.companionlink.liverecord import LiveTick
 from game.companionlink.liveunitmap import LiveUnitMap
 from game.companionlink.resume import ResumePlan, plan_resume
 from game.companionlink.snapshot import LiveSnapshot
-from game.ground_forces.ai_ground_planner import GroundPlanner
+from game.ground_forces.ai_ground_planner import plan_ground_war
 from game.missiongenerator import MissionGenerator
 
 if TYPE_CHECKING:
@@ -342,7 +342,7 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
         # A failure puts the record back as it was.
         with record.writing():
             try:
-                game.ground_planners = _plan_ground_war(game)
+                game.ground_planners = plan_ground_war(game)
                 # No flight carries a group id from an earlier generation: a
                 # task or trigger naming one would name a group the file may
                 # not have.
@@ -449,15 +449,3 @@ def _rejoin_route(group: Group[Any, Any]) -> None:
         range(len(later)), key=lambda i: lead.distance_to_point(later[i].position)
     )
     group.points[1:] = later[nearest:]
-
-
-def _plan_ground_war(game: Game) -> dict[UUID, GroundPlanner]:
-    """Each front's ground war planned from today's armor, as a turn's
-    initialization plans it."""
-    planners: dict[UUID, GroundPlanner] = {}
-    for cp in game.theater.controlpoints:
-        if cp.has_frontline:
-            planner = GroundPlanner(cp, game)
-            planner.plan_groundwar()
-            planners[cp.id] = planner
-    return planners

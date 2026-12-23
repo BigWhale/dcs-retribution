@@ -42,6 +42,7 @@ from game.ato.package import Package
 from game.ato.starttype import StartType
 from game.companionlink.commands import SpawnInfo, SpawnsView
 from game.companionlink.eventlog import EventBatch, LogEntry, LogPos, LogRef
+from game.companionlink.flightspawn import generate_flight_table
 from game.companionlink.linkstatus import LinkStatus
 from game.companionlink.livelosses import apply_entries, finish_flight, settle
 from game.companionlink.liverecord import (
@@ -1438,6 +1439,72 @@ def test_capture_applied(live: Live) -> None:
     assert batch.stranded == [stranded]
     assert stranded.squadron in batch.squadrons
     assert cp in batch.events.updated_control_points
+
+
+def test_launch_after_captures(live: Live) -> None:
+    """A captured base with no front line before has one now, which every later
+    launch generates."""
+    game = live.game
+    flight = plan_by_hand(game, 2)
+    behind = [
+        cp
+        for cp in game.theater.controlpoints
+        if isinstance(cp, Airfield)
+        and cp is not flight.departure
+        and not cp.has_frontline
+        and any(c.captured is cp.captured for c in cp.convoy_routes)
+    ]
+    assert behind
+    first = behind[0]
+    other = next(
+        cp
+        for cp in game.theater.controlpoints
+        if isinstance(cp, Airfield)
+        and cp.captured is first.captured
+        and cp not in (first, flight.departure)
+    )
+    owner = first.captured
+
+    def capture(seq: int, cp: Airfield, by: Player) -> LogEntry:
+        side = 2 if by.is_blue else 1
+        return log(seq, "base_captured", place=cp.airport.name, side=side)
+
+    def launch() -> None:
+        at = flight.flight_plan.startup_time()
+        assert generate_flight_table(game, flight, at).table["units"]
+
+    settle(game, apply_entries(game, [capture(1, first, owner.opponent)]))
+    assert first.captured is owner.opponent and first.has_frontline
+    launch()
+
+    # Back again, and another base with it.
+    entries = [capture(2, first, owner), capture(3, other, owner.opponent)]
+    settle(game, apply_entries(game, entries))
+    assert first.captured is owner and other.captured is owner.opponent
+    launch()
+
+
+def test_capture_recounts_every_squadron(live: Live) -> None:
+    """A squadron that finds too little room where it retreats to loses aircraft
+    with no loss of its own in the log."""
+    game = live.game
+    cp, squadron = next(
+        (cp, s)
+        for cp in game.theater.controlpoints
+        if isinstance(cp, Airfield) and cp.captured.is_red
+        for s in cp.squadrons
+        if cp.aircraft_retreat_destination(s) is not None
+    )
+    squadron.owned_aircraft = squadron.untasked_aircraft = 500  # more than fit
+    assert not any(f.squadron is squadron for f in ato_flights(game, Player.RED))
+
+    settle(
+        game,
+        apply_entries(game, [log(1, "base_captured", place=cp.airport.name, side=2)]),
+    )
+
+    assert squadron.owned_aircraft < 500
+    assert squadron.untasked_aircraft == squadron.owned_aircraft
 
 
 def test_unknown_names_change_nothing(

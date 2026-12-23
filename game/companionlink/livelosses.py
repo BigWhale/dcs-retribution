@@ -15,15 +15,16 @@ a turn's script records every dead unit, each death with a position and a
 type that is not a crash model leaves one, once per name. An airfield's death
 (its runway destroyed) damages no runway, which is a turn's; it is kept in
 `game.live.cratered` for this mission, so no flight starts on the ground there.
-A launched flight
-whose every unit is dead or landed is finished, and a flight not launched
-whose base was captured is stranded; both are returned for the caller to
-remove (the GUI through its models, `finish_flight` headless), then `settle`
-frees the squadrons' aircraft and pilots and redraws the threat zones. A
-finished flight's landed aircraft keep no pilot in the map: the pilots went
-home with the flight, so one destroyed on the ramp later costs the aircraft
-only, as a parked aircraft does. They are not free for `TURNAROUND`
-(`begin_turnaround`).
+After a capture the ground war is planned again (`plan_ground_war`): each
+launch generates the whole mission, front lines too, and the capture made new
+ones; the running mission has nothing of it. A launched flight whose every
+unit is dead or landed is finished, and a flight not launched whose base was
+captured is stranded; both are returned for the caller to remove (the GUI
+through its models, `finish_flight` headless), then `settle` frees the
+squadrons' aircraft and pilots and redraws the threat zones. A finished
+flight's landed aircraft keep no pilot in the map: the pilots went home with
+the flight, so one destroyed on the ramp later costs the aircraft only, as a
+parked aircraft does. They are not free for `TURNAROUND` (`begin_turnaround`).
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from game.companionlink.liverecord import LiveRecord
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.liveunitmap import LiveUnitMap
 from game.debriefing import Debriefing
+from game.ground_forces.ai_ground_planner import plan_ground_war
 from game.sim.gameupdateevents import GameUpdateEvents
 from game.sim.missionresultsprocessor import MissionResultsProcessor
 from game.squadrons import Squadron
@@ -73,7 +75,8 @@ class LiveBatch:
     finished: list[Flight]
     #: Flights not launched whose departure was captured; not removed yet.
     stranded: list[Flight]
-    #: Squadrons that lost an aircraft or have a finished or stranded flight.
+    #: Squadrons that lost an aircraft or have a finished or stranded flight;
+    #: after a capture all of them, since a retreat costs aircraft too.
     squadrons: set[Squadron]
     #: A unit of an air-defence ground object died, or a base was captured.
     threat_changed: bool
@@ -168,6 +171,10 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
     squadrons = {loss.flight.squadron for loss in debriefing.air_losses.losses}
 
     MissionResultsProcessor(game).commit_live(debriefing, events)
+    if captured:
+        game.ground_planners = plan_ground_war(game)
+        for coalition in (game.blue, game.red):
+            squadrons.update(coalition.air_wing.iter_squadrons())
     _lose_in_turnaround(record, dead)
 
     finished = _finished(record, touched)
