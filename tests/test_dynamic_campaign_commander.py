@@ -313,9 +313,16 @@ def test_timer_survives_a_failed_pass(
     w.w.wait_for(lambda: "Commander: the pass of red failed" in caplog.text)
     assert w.passes == [] and not game.red.ato.packages
 
+    # Nor do the steps before the passes stop them, whatever goes wrong in one.
     monkeypatch.setattr(warcommander, "run_pass", run_pass)
+    monkeypatch.setattr(w.commander, "cancel_forbidden", fail)
+    monkeypatch.setattr(Squadron, "end_turnaround", fail)
+    monkeypatch.setattr(warcommander, "stuck", fail)
     w.send(310)
     w.w.wait_for(lambda: RED in w.passes)
+    assert game.red.ato.packages
+    w.send(470)
+    w.w.wait_for(lambda: BLUE in w.passes)
 
 
 def open_dialog(w: War, package: Package, monkeypatch: pytest.MonkeyPatch) -> QDialog:

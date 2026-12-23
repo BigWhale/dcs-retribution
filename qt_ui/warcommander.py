@@ -61,8 +61,10 @@ free again.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Optional
@@ -200,7 +202,8 @@ class WarCommander(QObject):
     def check(self) -> None:
         """Ends turnarounds, removes stuck flights and sees to the launches of both
         sides' packages, then runs the pass of the first side that is due, red's
-        before blue's."""
+        before blue's. What goes wrong in one step is logged, and the next goes
+        on."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -208,11 +211,14 @@ class WarCommander(QObject):
         if now is None:
             return
         for player in self._times:
-            self.cancel_forbidden(player)
-        for coalition in (game.blue, game.red):
-            for squadron in coalition.air_wing.iter_squadrons():
-                squadron.end_turnaround(now)
-        self._remove_stuck(game, now)
+            with _logged(f"cancelling what {player.name.lower()} forbids"):
+                self.cancel_forbidden(player)
+        with _logged("ending turnarounds"):
+            for coalition in (game.blue, game.red):
+                for squadron in coalition.air_wing.iter_squadrons():
+                    squadron.end_turnaround(now)
+        with _logged("removing stuck flights"):
+            self._remove_stuck(game, now)
         self._retried = False
         for player in self._times:
             self._see_to_launches(game, player, now)
@@ -521,6 +527,15 @@ class WarCommander(QObject):
         if ms > SLOW_MS:
             log.warning(f"Commander: the {player.name.lower()} pass took {ms:.0f} ms")
         self.passed.emit(player)
+
+
+@contextlib.contextmanager
+def _logged(step: str) -> Iterator[None]:
+    """Whatever goes wrong in the step is logged, no more."""
+    try:
+        yield
+    except Exception:
+        log.exception(f"Commander: {step} failed")
 
 
 class _ModelAto:
