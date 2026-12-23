@@ -1111,7 +1111,6 @@ def test_war_window_shows_the_pass(airborne: Airborne, game: Game) -> None:
         Reason.QUEUE: "Queue full",
         Reason.TOO_BIG: "Over the limit",
         Reason.NO_AIRCRAFT: "No aircraft",
-        Reason.NO_ESCORT: "No escort",
         Reason.PLAN_FAILED: "No route",
         # Forbidden at the pass, and no more since.
         Reason.FORBIDDEN: "Open",
@@ -1154,6 +1153,43 @@ def test_war_window_shows_the_pass(airborne: Airborne, game: Game) -> None:
     red = win.panels[RED]
     assert not red.decide_button.isEnabled(), "red's commander is switched off"
     assert "switched off" in red.hint.text()
+
+
+def test_war_window_names_the_missing_escorts(airborne: Airborne, game: Game) -> None:
+    [site] = sam_sites(game, 1)
+    need = Need(NeedKey(NeedKind.DEAD, str(site.id)), site, (), (), None, None)
+    win = war_window(airborne)
+    texts = {
+        (FlightType.SEAD,): "No SEAD",
+        (FlightType.SEAD_ESCORT, FlightType.SEAD_SWEEP): "No SEAD Escort or SEAD Sweep",
+        (FlightType.ESCORT,): "No fighter escort",
+    }
+    game.war.side(BLUE).statuses = [
+        NeedStatus(need, None, Reason.NO_ESCORT, False, missing) for missing in texts
+    ]
+
+    airborne.send(0)
+
+    assert [row[2] for row in table_rows(win.panels[BLUE])] == list(texts.values())
+
+
+def test_pass_says_why_it_ran(
+    war: Callable[[], War], game: Game, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, "game.warcommander")
+    w = war()
+    w.at(0)
+    w.commander.decide_now(BLUE)
+    [site] = sam_sites(game, 1)
+    w.kill(1, site)
+    w.at(30)
+
+    lines = [r.message for r in caplog.records if " pass (" in r.message]
+    assert [line.split(", ")[0] for line in lines] == [
+        "Commander: red pass (regular)",
+        "Commander: blue pass (asked for by the user)",
+        "Commander: red pass (the war changed)",
+    ]
 
 
 def test_package_flies_once_an_aircraft_is_in_the_air(

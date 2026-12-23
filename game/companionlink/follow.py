@@ -40,6 +40,7 @@ from game.theater import NavalControlPoint, TheaterGroundObject
 if TYPE_CHECKING:
     from game import Game
     from game.ato.flight import Flight
+    from game.companionlink.snapshot import LiveSnapshot
 
 log = logging.getLogger(__name__)
 
@@ -90,9 +91,12 @@ _STILL = Movement(0.0, 0.0)
 _memo: Optional[tuple[LiveTick, dict[UUID, Movement]]] = None
 
 
-def movements(game: Game) -> dict[UUID, Movement]:
+def movements(
+    game: Game, snapshot: Optional[LiveSnapshot] = None
+) -> dict[UUID, Movement]:
     """Every TGO that moved, by its id; none when the game is not a dynamic
-    campaign or has no tick or name map. Worked out once per tick."""
+    campaign or has no tick or name map. Worked out once per tick, from
+    `snapshot` when that is the tick's, else the tick is parsed again."""
     global _memo
     tick = game.live.tick
     name_map = game.live.name_map
@@ -100,7 +104,9 @@ def movements(game: Game) -> dict[UUID, Movement]:
         return {}
     if _memo is not None and _memo[0] is tick:
         return _memo[1]
-    live = {u.name: (u.x, u.y) for u in tick.snapshot().units if u.category in _GROUND}
+    if snapshot is None or snapshot.packed is not tick.packed:
+        snapshot = tick.snapshot()
+    live = {u.name: (u.x, u.y) for u in snapshot.units if u.category in _GROUND}
     names = {
         id(mapping.theater_unit): name
         for name, mapping in name_map.theater_objects.items()
@@ -138,14 +144,17 @@ def marker_movement(target: object, moves: dict[UUID, Movement]) -> Optional[Mov
 
 
 def follow_snapshot(
-    game: Game, before: dict[UUID, Movement], now: Optional[datetime]
+    game: Game,
+    before: dict[UUID, Movement],
+    now: Optional[datetime],
+    snapshot: Optional[LiveSnapshot] = None,
 ) -> GameUpdateEvents:
-    """The map updates after a kept snapshot: every TGO whose movement is not
+    """The map updates after `snapshot` was kept: every TGO whose movement is not
     what it was `before` (moved, moved on or back within `MOVED_M`), or its
     control point instead when it is one (the map draws a carrier group as
     its control point only)."""
     events = GameUpdateEvents()
-    after = movements(game)
+    after = movements(game, snapshot)
     for tgo_id in before.keys() | after.keys():
         if before.get(tgo_id) == after.get(tgo_id):
             continue

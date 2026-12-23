@@ -268,7 +268,7 @@ def test_pickup_adopts_spawn_after_save(
     assert loaded.live.name_map.flight_units(planned) == list(units)
     assert loaded.live.moved_on_reason is None
     assert w.link.status_text() == (
-        "DCS Companion time: 3 minutes\n"
+        "DCS Companion time: 19 minutes\n"
         "Picked up the running mission, 3 minutes after the save"
     )
     assert pickup_lines(caplog)[-1] == (
@@ -475,6 +475,46 @@ def test_pickup_waits_for_entries_up_to_the_snapshot(
     w.wait_for(lambda: following(loaded))
     assert loaded.live.moved_on_reason is None
     assert followed_save.launched not in ato_flights(loaded)
+
+
+def test_pickup_gives_late_entries_time(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+) -> None:
+    """With a snapshot each second the next one can come before the entries of
+    the flight's death too: the check waits for one 5 s later."""
+    loaded = followed_save.game
+    commands.spawns = [
+        SpawnInfo(4, "LIVE 1", 2, "spawned", TAKEN - timedelta(minutes=20), ())
+    ]
+    commands.spawns_mission = ("b1", 1, 1180.0)
+
+    def snapshots(*seconds: int) -> list[str]:
+        return [
+            running(followed_save, 3, 1180.0 + s, TAKEN + timedelta(seconds=s))
+            for s in seconds
+        ]
+
+    gate, late = threading.Event(), threading.Event()
+    fake = serve(
+        [*snapshots(0, 1, 4), gate, event("events", "{}"), late, *snapshots(5)]
+    )
+
+    w = opened(fake, loaded)
+    w.wait_for(lambda: len(commands.lists) == 3)
+    w.pump()
+    assert loaded.live.checking and not following(loaded)
+
+    with fake.lock:
+        fake.entries.append(plane(1, "dead", "LIVE 1-1") | {"modelTime": 1179.0})
+        fake.entries.append(plane(2, "dead", "LIVE 1-2") | {"modelTime": 1179.5})
+    gate.set()
+    w.wait_for(lambda: loaded.live.cursor == 2)
+    late.set()
+    w.wait_for(lambda: following(loaded))
+    assert loaded.live.moved_on_reason is None
 
 
 def test_pickup_unknown_spawn_holds(
@@ -953,7 +993,7 @@ def test_checked_mission_not_followed_on_screen(waiting_spawn: WaitingSpawn) -> 
     o.spawn("spawned")
     o.next_snapshot(groups=("LIVE 1", o.name))
     o.w.wait_for(lambda: following(loaded))
-    assert o.w.link.status_text().startswith("DCS Companion time: 5 minutes\n")
+    assert o.w.link.status_text().startswith("DCS Companion time: 21 minutes\n")
     assert len(o.w.live_maps()) == 1 and len(received) == 1
     snapshot_now = LiveStateContext.get()
     assert snapshot_now is not None and snapshot_now.minute == 5

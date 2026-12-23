@@ -30,7 +30,7 @@ from PySide6.QtCore import QEvent, QSettings  # noqa: E402
 from PySide6.QtWidgets import QApplication, QMessageBox, QWidget  # noqa: E402
 
 from game import persistency  # noqa: E402
-from game.companionlink import saveindex  # noqa: E402
+from game.companionlink import link, liverecord, saveindex  # noqa: E402
 from game.ato.flight import Flight  # noqa: E402
 from game.ato.flighttype import FlightType  # noqa: E402
 from game.ato.package import Package  # noqa: E402
@@ -51,7 +51,7 @@ from game.companionlink.liverecord import (  # noqa: E402
 )
 from game.companionlink.liveunitmap import LiveUnitMap  # noqa: E402
 from game.companionlink.restore import write_restore  # noqa: E402
-from game.companionlink.snapshot import parse_snapshot  # noqa: E402
+from game.companionlink.snapshot import LiveSnapshot, parse_snapshot  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.server import EventStream  # noqa: E402
 from game.server.eventstream.models import GameUpdateEventsJs  # noqa: E402
@@ -836,6 +836,24 @@ def test_launched_flight_status_follows_its_units(
     assert ato_text(f.w, flight) == "Taxiing"
     f.snapshot(live_group(AIR, AIR))
     assert ato_text(f.w, flight) == "In Flight"
+
+
+def test_snapshot_parsed_once(
+    feed: Callable[[], Feed], game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f = feed()
+    parsed: list[str] = []
+
+    def counted(text: str) -> LiveSnapshot:
+        parsed.append(text)
+        return parse_snapshot(text)
+
+    monkeypatch.setattr(link, "parse_snapshot", counted)
+    monkeypatch.setattr(liverecord, "parse_snapshot", counted)
+
+    f.snapshot()
+
+    assert len(parsed) == 1
 
 
 def test_status_tie_keeps_current(feed: Callable[[], Feed], game: Game) -> None:
@@ -1746,7 +1764,7 @@ def test_pickup_follows_saved_mission(
     try:
         w.wait_for(lambda: following(loaded) and "LIVE 1-1" in loaded.live.dead)
         assert w.link.status_text() == (
-            "DCS Companion time: 3 minutes\n"
+            "DCS Companion time: 19 minutes\n"
             "Picked up the running mission, 3 minutes after the save"
         )
         assert w.link.pickup_note == (
@@ -1861,7 +1879,7 @@ def test_pickup_waits_for_command_port(
     w.wait_for(lambda: following(loaded) and "LIVE 1-1" in loaded.live.dead)
     # At minute 4 the planned flight is past its start by more than OVERDUE_S.
     assert w.link.status_text() == (
-        "DCS Companion time: 4 minutes\n"
+        "DCS Companion time: 20 minutes\n"
         "Picked up the running mission, 3 minutes after the save\n"
         "1 overdue flights deleted"
     )

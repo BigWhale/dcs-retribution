@@ -54,6 +54,8 @@ class PackageFulfiller:
         self.default_start_type = settings.default_start_type
         #: Why the newest `plan_mission` planned no package; None if it did.
         self.refusal: Optional[Refusal] = None
+        #: With `NO_ESCORT`, the tasks of the escorts there are no aircraft for.
+        self.missing_escorts: tuple[FlightType, ...] = ()
 
     @property
     def is_player(self) -> bool:
@@ -186,6 +188,7 @@ class PackageFulfiller:
         why, and no aircraft of the package's flights stay claimed.
         """
         self.refusal = None
+        self.missing_escorts = ()
         builder = PackageBuilder(
             mission.location,
             ObjectiveDistanceCache.get_closest_airfields(mission.location),
@@ -281,6 +284,10 @@ class PackageFulfiller:
         # Check again for unavailable aircraft. If the escort was required and
         # none were found, scrub the mission.
         if missing_types:
+            # Before the scrub, which adds escorts that are not needed.
+            self.missing_escorts = tuple(
+                escort.task for escort in escorts if escort.task in missing_types
+            )
             self.scrub_mission_missing_aircraft(
                 mission, builder, missing_types, escorts, purchase_multiplier
             )

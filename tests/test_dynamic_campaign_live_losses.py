@@ -120,15 +120,16 @@ def written_map(started: Started) -> LiveUnitMap:
 def snapshot(
     boot: str, session: int, *names: str, minute: int = 0, units: int = 0
 ) -> LiveSnapshot:
+    """The mission's snapshot at its `minute`, one being taken every 10 s."""
     live = tuple(
         LiveUnit(f"u{i}", "g", "ground", "T-72", 1, 0, 0, 0, 0, 0, False, None)
         for i in range(units)
     )
     return LiveSnapshot(
-        minute=minute,
+        minute=6 * minute,
         boot=boot,
         session=session,
-        model_time=0,
+        model_time=60.0 * minute,
         units=live,
         size=0,
         names=frozenset(names),

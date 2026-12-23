@@ -456,7 +456,7 @@ def snapshot_of(
     midnight = datetime(at.year, at.month, at.day)
     data = json.dumps(
         {
-            "minute": int((at - start).total_seconds() // 60),
+            "minute": int((at - start).total_seconds() // 10),
             "boot": boot,
             "session": 1,
             "modelTime": (at - start).total_seconds(),

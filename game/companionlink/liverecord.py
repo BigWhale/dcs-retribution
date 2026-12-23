@@ -927,8 +927,7 @@ def companion_status(
         return text
     if checking:
         return "Companion: checking the running mission against this save"
-    unit = "minute" if snapshot.minute == 1 else "minutes"
-    text = f"DCS Companion time: {snapshot.minute} {unit}"
+    text = f"DCS Companion time: {_minutes(snapshot.model_time)}"
     if note is not None:
         text += "\n" + note
     return text

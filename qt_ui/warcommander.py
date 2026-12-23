@@ -121,12 +121,15 @@ class _Times:
     #: The war changed since its last pass.
     wanted: bool = False
 
-    def due(self, now: datetime) -> bool:
+    def due(self, now: datetime) -> Optional[str]:
+        """Why the side has its pass at `now`; None while it has none."""
         if now >= self.regular:
-            return True
-        return self.wanted and (
+            return "regular"
+        if self.wanted and (
             self.last_extra is None or now >= self.last_extra + EXTRA_INTERVAL
-        )
+        ):
+            return "the war changed"
+        return None
 
     def passing(self, now: datetime) -> None:
         """The side has its pass at `now`."""
@@ -225,8 +228,9 @@ class WarCommander(QObject):
         # What that cancelled asks for no pass.
         self._flights = _flights(game)
         for player, times in self._times.items():
-            if times.due(now) and switched_on(game, player):
-                self._pass(game, player, now)
+            why = times.due(now)
+            if why is not None and switched_on(game, player):
+                self._pass(game, player, now, why)
                 return
 
     def decide_now(self, player: Player) -> None:
@@ -239,7 +243,7 @@ class WarCommander(QObject):
         if now is None or not switched_on(game, player):
             log.info(f"Commander: no pass for {player.name.lower()} now")
             return
-        self._pass(game, player, now)
+        self._pass(game, player, now, "asked for by the user")
 
     def why_no_pass(self, player: Player) -> Optional[str]:
         """Why `decide_now` would do nothing for the side; None when it runs a
@@ -506,15 +510,20 @@ class WarCommander(QObject):
         assert self._game_model is not None
         return self._game_model.ato_model_for(player)
 
-    def _pass(self, game: Game, player: Player, now: datetime) -> None:
-        """The side's pass; whatever goes wrong is logged."""
+    def _pass(self, game: Game, player: Player, now: datetime, why: str) -> None:
+        """The side's pass, for the reason `why`; whatever goes wrong is logged."""
         self._times[player].passing(now)
         ato_model = self._ato_model(player)
         tots = [(p, p.time_over_target) for p in ato_model.ato.packages]
         started = time.perf_counter()
         try:
             run_pass(
-                game, player, now, _ModelAto(ato_model), self._launcher.busy_flights()
+                game,
+                player,
+                now,
+                _ModelAto(ato_model),
+                self._launcher.busy_flights(),
+                why,
             )
             _show_moved(ato_model, tots)
         except Exception:

@@ -43,7 +43,7 @@ from game.companionlink.missionclock import dated_time
 from game.theater import Player
 from game.warcommander.limit import has_begun
 from game.warcommander.needs import NeedKey, NeedKind
-from game.warcommander.warstate import NeedStatus, Reason, SideWar
+from game.warcommander.warstate import NeedStatus, Reason, SideWar, escort_name
 from qt_ui.companionlinkcontroller import CompanionLinkController
 from qt_ui.flightlauncher import FlightLauncher
 from qt_ui.flightremover import FlightRemover
@@ -65,13 +65,12 @@ _KINDS = {
     NeedKind.ANTISHIP: "Anti-ship",
 }
 
-#: The refusals that hold until the next pass, but for `BLOCKED`.
+#: The refusals that hold until the next pass, but for `BLOCKED` and `NO_ESCORT`.
 _REFUSALS = {
     Reason.SHARE: "Share used up",
     Reason.QUEUE: "Queue full",
     Reason.TOO_BIG: "Over the limit",
     Reason.NO_AIRCRAFT: "No aircraft",
-    Reason.NO_ESCORT: "No escort",
     Reason.PLAN_FAILED: "No route",
 }
 
@@ -407,6 +406,8 @@ def _open_state(status: NeedStatus, side: SideWar, names: dict[NeedKey, str]) ->
         return "Forbidden"
     if status.reason is Reason.BLOCKED:
         return f"Blocked by {_listed(need.blocked_by, names)}"
+    if status.reason is Reason.NO_ESCORT:
+        return f"No {' or '.join(map(escort_name, status.missing))}"
     if status.reason in _REFUSALS:
         return _REFUSALS[status.reason]
     until = side.cooldowns.get(need.key)

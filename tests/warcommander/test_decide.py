@@ -6,6 +6,7 @@ SAMs), blue's commander unless said otherwise.
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Collection
 from datetime import datetime, timedelta
@@ -288,6 +289,49 @@ def test_every_reason(
     assert key not in [package.need for package in result.added]
     assert (key in side(game).cooldowns) == waits
     assert game.settings.auto_ato_behavior is AutoAtoBehavior.Default
+
+
+@pytest.mark.parametrize(
+    "missing, said",
+    [
+        ([FlightType.SEAD], "SEAD"),
+        (
+            [FlightType.SEAD_ESCORT, FlightType.SEAD_SWEEP],
+            "SEAD Escort and SEAD Sweep",
+        ),
+        ([FlightType.ESCORT], "fighter escort"),
+    ],
+)
+def test_missing_escorts_are_named(
+    game: Game,
+    caplog: pytest.LogCaptureFixture,
+    missing: list[FlightType],
+    said: str,
+) -> None:
+    """A squadron for the attack on a SAM site and one for the escorts there are."""
+    disband_all(game)
+    tasks = {
+        FlightType.SEAD,
+        FlightType.SEAD_ESCORT,
+        FlightType.SEAD_SWEEP,
+        FlightType.ESCORT,
+    }
+    striker = blue_squadron(game, FlightType.STRIKE)
+    equip(game, striker, 12, FlightType.DEAD, *(tasks - set(missing)))
+    game.settings.commander_limit_blue = 200
+    key = only(game, NeedKind.DEAD)[0].need.key
+    side(game).forbidden_targets = {
+        s.need.key.target for s in side(game).statuses if s.need.key != key
+    }
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, "game.warcommander"):
+        decide(game)
+
+    assert status(game, key).reason is Reason.NO_ESCORT
+    assert status(game, key).missing == tuple(missing)
+    [line] = [r.message for r in caplog.records if " pass" in r.message]
+    assert f"1 NO_ESCORT ({said})" in line
 
 
 def test_blocked_strike_after_its_site_dies(game: Game) -> None:

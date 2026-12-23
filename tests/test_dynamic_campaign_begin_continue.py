@@ -390,7 +390,7 @@ def test_continue_while_followed_confirms(
     restored_at = (start + timedelta(minutes=3)).replace(second=0, microsecond=0)
     autosave = persistency.dynamic_autosave_path()
 
-    w = window(serve([event("state", state(game, 3, start=start))]))
+    w = window(serve([event("state", state(game, 3, start=start, model_time=250.0))]))
     mission = mission_of(w)
     launcher = FlightLauncher(w.link)
     launcher.set_game(game)
@@ -407,13 +407,13 @@ def test_continue_while_followed_confirms(
         autosave.unlink(missing_ok=True)  # live losses saved the first cursor
         marker = game.live.marker
         followed_status = w.link.status_text()
-        assert followed_status == "DCS Companion time: 3 minutes"
+        assert followed_status == "DCS Companion time: 4 minutes"
         maps = len(w.live_maps())
         files = dated_files()
 
         boxes.answer = CANCEL
         mission.continue_()
-        assert boxes.shown == [restore_question(f"{restored_at:%H:%M}", 3)]
+        assert boxes.shown == [restore_question(f"{restored_at:%H:%M}", 4)]
         assert dated_files() == files and not autosave.exists()
         assert game.live.marker == marker and following(game)
         assert w.link.status_text() == followed_status
@@ -423,7 +423,7 @@ def test_continue_while_followed_confirms(
         boxes.shown.clear()
         boxes.answer = OK
         mission.continue_()
-        assert boxes.shown == [restore_question(f"{restored_at:%H:%M}", 3)]
+        assert boxes.shown == [restore_question(f"{restored_at:%H:%M}", 4)]
         file = game.live.mission_file
         assert file is not None and dated_files() == files | {file}
         assert game.live.marker != marker

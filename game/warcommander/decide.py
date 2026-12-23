@@ -46,6 +46,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Protocol, TYPE_CHECKING
 
 from game.ato.flightplans.planningerror import PlanningError
+from game.ato.flighttype import FlightType
 from game.ato.packageschedule import package_start_time
 from game.commander.missionproposals import ProposedFlight, ProposedMission
 from game.commander.packagefulfiller import PackageFulfiller, Refusal
@@ -73,7 +74,7 @@ from game.warcommander.needs import (
     propose,
     relieves,
 )
-from game.warcommander.warstate import NeedStatus, Reason
+from game.warcommander.warstate import NeedStatus, Reason, escort_name
 
 if TYPE_CHECKING:
     from game import Game
@@ -152,9 +153,10 @@ def run_pass(
     now: datetime,
     ato: AtoPort,
     launching: Collection[Flight],
+    why: str = "regular",
 ) -> PassResult:
     """Plans for the side's needs at `now`. `launching` holds the flights on
-    their way into the mission."""
+    their way into the mission; `why` says in the log why there is a pass."""
     started = time.perf_counter()
     decision = _Pass(game, player, now, ato, launching)
     decision.run()
@@ -162,7 +164,7 @@ def run_pass(
     result = decision.result
     states = Counter(_state(status) for status in decision.side.statuses)
     log.info(
-        f"Commander: {_name(player)} pass, {len(decision.needs)} needs "
+        f"Commander: {_name(player)} pass ({why}), {len(decision.needs)} needs "
         f"({', '.join(f'{count} {state}' for state, count in states.items())}), "
         f"{len(result.added)} added, {len(result.cancelled)} cancelled, {ms:.0f} ms"
     )
@@ -223,6 +225,8 @@ class _Pass:
         #: In the fixed order.
         self.needs: list[Need] = []
         self._proposals: dict[NeedKey, list[ProposedFlight]] = {}
+        #: The escorts that the first plan of a need found no aircraft for.
+        self._missing: dict[NeedKey, tuple[FlightType, ...]] = {}
         #: The needs still to come are refused: places are held for one above.
         #: They are all offence, not pinned, by the fixed order.
         self._holding = False
@@ -309,7 +313,8 @@ class _Pass:
             self.side.cooldowns[need.key] = self.now + COOLDOWN
         if package is not None:
             self._add(package, need)
-        return NeedStatus(need, package, reason, pinned)
+        missing = self._missing[need.key] if reason is Reason.NO_ESCORT else ()
+        return NeedStatus(need, package, reason, pinned, missing)
 
     def _refused_unplanned(self, need: Need) -> Optional[Reason]:
         """The first of the rules that no change to the ATO in this pass can
@@ -456,6 +461,7 @@ class _Pass:
             )
             if package is None:
                 assert fulfiller.refusal is not None
+                self._missing.setdefault(need.key, fulfiller.missing_escorts)
                 return None, _REFUSALS[fulfiller.refusal]
             package.time_over_target = earliest_tot(package, self.now)
             if need.on_station_until is not None:
@@ -650,6 +656,8 @@ def _describe(need: Need) -> str:
 def _state(status: NeedStatus) -> str:
     if status.package is not None:
         return "covered"
+    if status.reason is Reason.NO_ESCORT:
+        return f"NO_ESCORT ({' and '.join(map(escort_name, status.missing))})"
     if status.reason is not None:
         return status.reason.name
     return "open"

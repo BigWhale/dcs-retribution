@@ -12,6 +12,7 @@ from datetime import datetime
 from enum import Enum, auto
 from typing import Optional, TYPE_CHECKING
 
+from game.ato.flighttype import FlightType
 from game.theater.player import Player
 
 if TYPE_CHECKING:
@@ -51,6 +52,13 @@ class NeedStatus:
     #: packages before it came to this need.
     reason: Optional[Reason]
     pinned: bool
+    #: With `NO_ESCORT`, the tasks of the escorts there are no aircraft for.
+    missing: tuple[FlightType, ...] = ()
+
+
+def escort_name(task: FlightType) -> str:
+    """The escort of that task, as the log and the War window call it."""
+    return "fighter escort" if task is FlightType.ESCORT else task.value
 
 
 @dataclass

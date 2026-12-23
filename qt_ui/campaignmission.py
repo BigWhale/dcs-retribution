@@ -215,9 +215,9 @@ class CampaignMission(QObject):
             return self._ask(
                 "Restore the campaign's mission?",
                 "The campaign's mission is running. The restored mission starts "
-                f"at {restore_start(tick):%H:%M}, minute {tick.minute} of the "
-                "running one. From now on only the restored mission is followed; "
-                "nothing that happens in the running one is applied. DCS "
+                f"at {restore_start(tick):%H:%M}, minute "
+                f"{tick.model_time // 60:.0f} of the running one. From now on only "
+                "the restored mission is followed; nothing that happens in the running one is applied. DCS "
                 "Companion loads it on the server; players go back to slot "
                 "selection.",
             )

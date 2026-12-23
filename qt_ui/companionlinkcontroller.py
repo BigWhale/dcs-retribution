@@ -51,13 +51,14 @@ settled, and a snapshot of the mission is covered by the event log:
   second), so a snapshot can reach the link before the entries of the second
   before it: a unit killed just before it would look vanished. A snapshot is
   covered once an entry of its mission with a later model time was read (the
-  log is in the hook's order), or a later snapshot came on the same stream
-  (the stream sends an `events` notice after each write, and the link reads
-  the entries on a notice before it reads on). Whatever breaks the stream
+  log is in the hook's order), or a snapshot at least `COVERED_AFTER_S` of
+  mission time later came on the same stream (the stream sends an `events`
+  notice after each write, and the link reads the entries on a notice before it
+  reads on). Whatever breaks the stream
   (a lost link, a stale one, the link stopped) forgets the check's snapshots.
 
 The check runs at a snapshot, on the newest covered one (that snapshot when
-the entries read are later than it, else the one before it on the stream); it
+the entries read are later than it, else an earlier one on the stream); it
 outlives the link being stopped and started again for the same game. A spawn
 no flight was found for, or a flight in the air gone from the mission without
 a record (`vanished_flights`), holds the mission (`end_check` with the
@@ -133,6 +134,9 @@ log = logging.getLogger(__name__)
 
 #: How far the live mission's start may be from the game's before a warning.
 START_TOLERANCE_S = 60.0
+#: How much later in mission time a snapshot is that shows the event log read up
+#: to an earlier one: the companion reads the hook's events every second.
+COVERED_AFTER_S = 5.0
 #: With no snapshot for this long (monotonic seconds) the server's mission has
 #: stopped or DCS is down; snapshots come every minute.
 STALE_S = 150.0
@@ -168,9 +172,11 @@ class _Check:
     settled: bool = False
     #: The spawn numbers already told waited for.
     told: set[int] = field(default_factory=set)
-    #: The newest snapshot of the mission on this stream, and the newest the
-    #: event log is known to have caught up with.
+    #: The newest snapshot of the mission on this stream, one that waits for a
+    #: snapshot `COVERED_AFTER_S` later, and the newest the event log is known
+    #: to have caught up with.
     newest: Optional[LiveSnapshot] = None
+    waiting: Optional[LiveSnapshot] = None
     covered: Optional[LiveSnapshot] = None
 
 
@@ -386,7 +392,7 @@ class CompanionLinkController(QObject):
         """The stream broke: the snapshots of a check waiting are forgotten
         (a new stream's first snapshot need not follow them)."""
         if self._check is not None:
-            self._check.newest = self._check.covered = None
+            self._check.newest = self._check.waiting = self._check.covered = None
 
     def _unfollow(self) -> None:
         """Stops following the live mission: the clock holds at its last time
@@ -505,9 +511,11 @@ class CompanionLinkController(QObject):
         if check is not None and check.mission == mission:
             if not deciding:
                 self._read_spawns(game, check)
-            # The stream's earlier snapshot is covered by now.
-            if check.newest is not None:
-                check.covered = check.newest
+            if check.waiting is None:
+                check.waiting = snapshot
+            elif snapshot.model_time >= check.waiting.model_time + COVERED_AFTER_S:
+                check.covered = check.waiting
+                check.waiting = snapshot
             check.newest = snapshot
             self._cover(check)
             if self._try_check(game, check):
@@ -534,14 +542,15 @@ class CompanionLinkController(QObject):
         LiveStateContext.clock().update(snapshot, time.monotonic())
         try:
             with not_the_users():
-                events = follow_snapshot(game, before, LiveStateContext.clock().now())
+                now = LiveStateContext.clock().now()
+                events = follow_snapshot(game, before, now, snapshot)
         except Exception:
             log.exception("Follow: the snapshot was not followed")
             events = GameUpdateEvents()
         self._check_mission_start(snapshot)
         log.info(
             "Companion snapshot: minute %d, %d units, %d statics, %d bytes",
-            snapshot.minute,
+            snapshot.model_time // 60,
             snapshot.unit_count,
             len(snapshot.units) - snapshot.unit_count,
             snapshot.size,
@@ -694,6 +703,7 @@ class CompanionLinkController(QObject):
         read_to = self._entries_to.get(check.mission)
         if newest is not None and read_to is not None and read_to > newest.model_time:
             check.covered = newest
+            check.waiting = None
 
     def _try_check(self, game: Game, check: _Check) -> bool:
         """Runs the check on the newest covered snapshot once every adopted

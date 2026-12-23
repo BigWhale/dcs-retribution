@@ -364,7 +364,7 @@ class CompanionLink(threading.Thread):
             snap = replace(snap, packed=zlib.compress(raw, 6))
             log.debug(
                 "companion snapshot: minute %d, %d units, %d statics, %d bytes",
-                snap.minute,
+                snap.model_time // 60,
                 snap.unit_count,
                 len(snap.units) - snap.unit_count,
                 snap.size,

@@ -289,6 +289,7 @@ class RestorePlacement:
 class RestoreResult:
     path: Path
     start: datetime
+    #: The running mission's minute it starts from.
     minute: int
     placed: int
     unplaced: int
@@ -399,7 +400,7 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
     result = RestoreResult(
         path=path,
         start=start,
-        minute=tick.minute,
+        minute=int(tick.model_time // 60),
         placed=placement.placed,
         unplaced=placement.unplaced,
         in_air=len(launched.in_air),
