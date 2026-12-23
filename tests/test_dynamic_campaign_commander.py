@@ -36,7 +36,7 @@ from game.warcommander.needs import NeedKey, NeedKind  # noqa: E402
 from qt_ui import uiconstants, warcommander  # noqa: E402
 from qt_ui.dialogs import Dialog  # noqa: E402
 from qt_ui.flightlauncher import FlightLauncher  # noqa: E402
-from qt_ui.models import AtoModel  # noqa: E402
+from qt_ui.models import AtoModel, PackageModel  # noqa: E402
 from qt_ui.warcommander import WarCommander  # noqa: E402
 from qt_ui.widgets.ato import QPackageList  # noqa: E402
 from tests.conftest import (  # noqa: E402
@@ -68,12 +68,17 @@ class War(Feed):
         self.commander = WarCommander(self.launcher, w.losses)
         self.commander.set_game(w.game_model)
         #: The sides that had a pass since they were last asked for.
-        self._passes: list[Player] = []
-        self.commander.passed.connect(self._passes.append)
+        self.passes: list[Player] = []
+        self.commander.passed.connect(self.passes.append)
 
     def at(self, seconds: float) -> list[Player]:
-        """The mission `seconds` after its first snapshot, whose arrival is
-        waited for; the sides that then had a pass, in order."""
+        """The sides that have a pass `seconds` after the mission's first
+        snapshot, in order."""
+        self.send(seconds)
+        return self.check()
+
+    def send(self, seconds: float) -> None:
+        """Sends the mission's snapshot of that time and waits for it."""
         self.minute += 1
         minute = self.minute
         start = self.game.conditions.start_time - timedelta(minutes=minute)
@@ -86,15 +91,14 @@ class War(Feed):
         self.w.wait_for(
             lambda: (s := LiveStateContext.get()) is not None and s.minute == minute
         )
-        return self.check()
 
     def check(self) -> list[Player]:
         """A few seconds' checks; the sides that had a pass, in order."""
         for _ in range(4):
             self.commander.check()
             self.w.pump()
-        passes = self._passes[:]
-        self._passes.clear()
+        passes = self.passes[:]
+        self.passes.clear()
         return passes
 
     def kill(self, seq: int, site: TheaterGroundObject) -> int:
@@ -205,7 +209,9 @@ def test_commanders_plan_when_the_mission_is_followed(
 def test_switched_off(war: Callable[[], War], game: Game) -> None:
     game.settings.commander_blue = False
     w = war()
-    assert w.at(0) == [RED]
+    w.send(0)
+    w.commander.decide_now(RED)
+    assert w.check() == [RED], "not another one a second later"
     assert w.at(200) == []
     assert game.red.ato.packages and not game.blue.ato.packages
 
@@ -216,6 +222,11 @@ def test_switched_off(war: Callable[[], War], game: Game) -> None:
 
 def test_pass_after_a_loss(war: Callable[[], War], game: Game) -> None:
     w = war()
+    lead = plan_by_hand(game, 1)
+    pair: PackageModel = w.model(BLUE).package_models.acquire(lead.package)
+    second_flight = Flight.clone_flight(lead)
+    pair.add_flight(second_flight)
+    second_flight.recreate_flight_plan()
     assert w.at(0) == [RED]
     first, second = sam_sites(game, 2)
 
@@ -228,10 +239,34 @@ def test_pass_after_a_loss(war: Callable[[], War], game: Game) -> None:
     assert w.at(40) == [], "at most once a minute"
     assert w.at(85) == [RED, BLUE]
 
-    # The user cancels a package: one pass again, not one after another.
-    w.model(RED).cancel_or_abort_package(game.red.ato.packages[0])
+    # The user cancels one flight of a package: one pass again, not one after
+    # another.
+    pair.cancel_or_abort_flight(second_flight)
+    assert lead.package in game.blue.ato.packages
     assert w.at(200) == [RED, BLUE]
     assert w.at(220) == []
+
+
+def test_timer_survives_a_failed_pass(
+    war: Callable[[], War],
+    game: Game,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def fail(*_args: object) -> None:
+        raise RuntimeError("a bad pass")
+
+    run_pass = warcommander.run_pass
+    monkeypatch.setattr(warcommander, "run_pass", fail)
+    monkeypatch.setattr(warcommander, "CHECK_INTERVAL_MS", 20)
+    w = war()
+    w.send(0)
+    w.w.wait_for(lambda: "Commander: the pass of red failed" in caplog.text)
+    assert w.passes == [] and not game.red.ato.packages
+
+    monkeypatch.setattr(warcommander, "run_pass", run_pass)
+    w.send(310)
+    w.w.wait_for(lambda: RED in w.passes)
 
 
 def test_package_in_a_dialog_is_left(

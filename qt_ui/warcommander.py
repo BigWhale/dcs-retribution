@@ -6,7 +6,7 @@ Every second `check` looks whether a side is due for a pass
 opens in a mission of the campaign (Begin, Continue, a save picked up), and
 another mission starts the times afresh. They are not saved. A side also has one
 at once, at most every `EXTRA_INTERVAL`, after the war changed
-(`LiveLosses.war_changed`) or a package left an ATO, such as one the user
+(`LiveLosses.war_changed`) or a flight left an ATO, such as one the user
 cancelled; what a pass cancels itself asks for none. These extra passes do not
 move the regular ones.
 
@@ -20,7 +20,7 @@ over `SLOW_MS` is logged as a warning, one that fails is logged, and the next
 comes at its time.
 
 A package shown in the package dialog, or with a flight in the edit-flight dialog,
-is not cancelled; a pass after the dialog has closed does that.
+is neither cancelled nor moved; a pass after the dialog has closed does that.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from typing import Optional
 from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from game import Game
+from game.ato.flight import Flight
 from game.ato.package import Package
 from game.companionlink.livestate import LiveStateContext
 from game.server import EventStream
@@ -104,8 +105,8 @@ class WarCommander(QObject):
         # first pass of a game.
         self._mission: Optional[tuple[str, int]] = None
         self._times: dict[Player, _Times] = {}
-        # Both ATOs' packages at the last check.
-        self._packages: list[Package] = []
+        # Both ATOs' flights when last looked at.
+        self._flights: list[Flight] = []
         losses.war_changed.connect(self._want_passes)
         self._timer = QTimer(self)
         self._timer.setInterval(CHECK_INTERVAL_MS)
@@ -122,9 +123,9 @@ class WarCommander(QObject):
         self._game = game
         self._mission = None
         self._times = {}
-        self._packages = []
+        self._flights = []
         if game is not None and game.dynamic_campaign:
-            self._packages = _packages(game)
+            self._flights = _flights(game)
             self._timer.start()
         else:
             self._timer.stop()
@@ -139,21 +140,9 @@ class WarCommander(QObject):
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
-        packages = _packages(game)
-        in_ato = {id(package) for package in packages}
-        if any(id(package) not in in_ato for package in self._packages):
-            self._want_passes()
-        self._packages = packages
-
         now = self._time_to_plan(game)
         if now is None:
             return
-        if self._mission != game.live.current:
-            self._mission = game.live.current
-            self._times = {
-                Player.RED: _Times(now),
-                Player.BLUE: _Times(now + BLUE_AFTER),
-            }
         for player, times in self._times.items():
             if times.due(now) and _switched_on(game, player):
                 self._pass(game, player, now)
@@ -172,7 +161,14 @@ class WarCommander(QObject):
         self._pass(game, player, now)
 
     def _time_to_plan(self, game: Game) -> Optional[datetime]:
-        """The mission's time, when a pass may run now; None otherwise."""
+        """The mission's time, when a pass may run now; None otherwise. Notes the
+        flights that have left the ATOs, and starts the times of a new mission."""
+        flights = _flights(game)
+        in_ato = {id(flight) for flight in flights}
+        if any(id(flight) not in in_ato for flight in self._flights):
+            self._want_passes()
+        self._flights = flights
+
         if (
             not game.live.following_own_mission
             or not self._launcher.receiving
@@ -180,7 +176,14 @@ class WarCommander(QObject):
             or game.live.has_held
         ):
             return None
-        return LiveStateContext.clock().now()
+        now = LiveStateContext.clock().now()
+        if now is not None and self._mission != game.live.current:
+            self._mission = game.live.current
+            self._times = {
+                Player.RED: _Times(now),
+                Player.BLUE: _Times(now + BLUE_AFTER),
+            }
+        return now
 
     @Slot()
     def _want_passes(self) -> None:
@@ -191,9 +194,7 @@ class WarCommander(QObject):
         """The side's pass; whatever goes wrong is logged."""
         game_model = self._game_model
         assert game_model is not None
-        times = self._times.get(player)
-        if times is not None:
-            times.passing(now)
+        self._times[player].passing(now)
         ato_model = game_model.ato_model_for(player)
         tots = [(p, p.time_over_target) for p in ato_model.ato.packages]
         started = time.perf_counter()
@@ -207,7 +208,7 @@ class WarCommander(QObject):
             return
         finally:
             # What the pass cancelled asks for no other.
-            self._packages = _packages(game)
+            self._flights = _flights(game)
         ms = (time.perf_counter() - started) * 1000
         if ms > SLOW_MS:
             log.warning(f"Commander: the {player.name.lower()} pass took {ms:.0f} ms")
@@ -227,8 +228,11 @@ class _ModelAto:
                 events.new_flight(flight)
         self._model.add_package(package)
 
+    def may_change(self, package: Package) -> bool:
+        return not shown_in_dialog(package)
+
     def cancel(self, package: Package) -> bool:
-        if shown_in_dialog(package):
+        if not self.may_change(package):
             return False
         # Gives back what its flights hold, and sends them to the map as deleted.
         self._model.cancel_or_abort_package(package)
@@ -255,5 +259,10 @@ def _switched_on(game: Game, player: Player) -> bool:
     return settings.commander_blue if player.is_blue else settings.commander_red
 
 
-def _packages(game: Game) -> list[Package]:
-    return [*game.blue.ato.packages, *game.red.ato.packages]
+def _flights(game: Game) -> list[Flight]:
+    return [
+        flight
+        for ato in (game.blue.ato, game.red.ato)
+        for package in ato.packages
+        for flight in package.flights
+    ]

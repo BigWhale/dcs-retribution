@@ -45,7 +45,7 @@ def game(saved_games: Path) -> Game:
 
 class PlainAto:
     """The side's ATO without its models. Packages `in_dialog` are not
-    cancelled."""
+    cancelled or changed."""
 
     def __init__(self, game: Game, player: Player) -> None:
         self.ato = game.coalition_for(player).ato
@@ -53,6 +53,9 @@ class PlainAto:
 
     def add(self, package: Package) -> None:
         self.ato.add_package(package)
+
+    def may_change(self, package: Package) -> bool:
+        return package not in self.in_dialog
 
     def cancel(self, package: Package) -> bool:
         if package in self.in_dialog:
@@ -714,8 +717,10 @@ def test_cap_on_station_is_lost(game: Game, by_hand: bool) -> None:
         second.need = None
 
     game.blue.ato.remove_package(first)
-    decide(game, minutes + 1)
+    decide(game, minutes + 1, in_dialog=[second])
+    assert (second.takes_over, second.time_over_target) == (True, planned)
 
+    decide(game, minutes + 1)
     assert not second.takes_over
     if by_hand:
         assert second.time_over_target == planned

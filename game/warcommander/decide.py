@@ -124,6 +124,10 @@ class AtoPort(Protocol):
 
     def add(self, package: Package) -> None: ...
 
+    def may_change(self, package: Package) -> bool:
+        """Whether the package's time may be moved now; False while it is open in
+        a dialog."""
+
     def cancel(self, package: Package) -> bool:
         """Removes the package, its aircraft and pilots free in their squadrons
         again; False when it is left alone (open in a dialog).
@@ -231,9 +235,10 @@ class _Pass:
     def _end_handovers(self) -> None:
         """Packages planned to take over a station no longer do once nobody is
         there to relieve. When that one was lost early, a waiting package of the
-        commander goes at once instead of at the time it would have left."""
+        commander goes at once instead of at the time it would have left. One that
+        may not be changed now is left to a later pass."""
         for package in self.packages:
-            if not package.takes_over:
+            if not package.takes_over or not self.ato.may_change(package):
                 continue
             package.takes_over = any(
                 relieves(package, need, self.packages, self.now)
