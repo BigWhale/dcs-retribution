@@ -67,6 +67,9 @@ class Package(RadioFrequencyContainer):
         # A flight of it was launched into the running mission and has left the
         # package since. Those still in it are asked themselves.
         self.begun = False
+        # One of its aircraft has been in the air, in the dynamic campaign's running
+        # mission.
+        self.flown = False
         # Since when a commander's package waits, though due, for room under the
         # limit of aircraft in the air; None while it does not.
         self.standby_since: Optional[datetime] = None

@@ -733,6 +733,8 @@ class FlightLauncher(QObject):
         flight.live_status = flightstatus.start_status(
             self._sent_start.pop(flight, flight.start_type)
         )
+        if flight.live_status is flightstatus.FlightStatus.IN_FLIGHT:
+            flight.package.flown = True
         log.info("Launch: %s is in flight (spawn %s)", flight, spawn_id)
         # The map locks the route's pins.
         EventStream.put_nowait(GameUpdateEvents().update_flight(flight))

@@ -92,7 +92,8 @@ def _unit_status(unit: LiveUnit) -> FlightStatus:
 def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
     """Sets each launched flight's status of both ATOs from `snapshot`: the
     status more than half of its living units found in it have, or the one it
-    had. Notes the units in the air (`game.live.flown`)."""
+    had. Notes the units in the air (`game.live.flown`) and their packages
+    (`Package.flown`)."""
     record = game.live
     units = {u.name: u for u in snapshot.units}
     found: dict[Flight, list[LiveUnit]] = {}
@@ -102,6 +103,7 @@ def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
             found.setdefault(mapped.flight, []).append(unit)
             if unit.in_air:
                 record.flown.add(name)
+                mapped.flight.package.flown = True
     for ato in (game.blue.ato, game.red.ato):
         for package in ato.packages:
             for flight in package.flights:

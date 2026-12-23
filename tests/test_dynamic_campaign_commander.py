@@ -1156,6 +1156,32 @@ def test_war_window_shows_the_pass(airborne: Airborne, game: Game) -> None:
     assert "switched off" in red.hint.text()
 
 
+def test_package_flies_once_an_aircraft_is_in_the_air(
+    airborne: Airborne, game: Game
+) -> None:
+    package = airborne.cap(0, 200, start_type=StartType.COLD)
+    first, second = package.flights
+    win = war_window(airborne)
+    airborne.commander.decide_now(BLUE)
+
+    def state() -> str:
+        return table_rows(win.panels[BLUE])[row_of(game, package.need)][2]
+
+    assert state() == "Waiting"
+    airborne.fly(205)
+    assert up(package) == [True, True]
+    airborne.send(300, group_of(game, first, 0), group_of(game, second, 0))
+    assert state() == "Launched"
+    airborne.send(400, group_of(game, first, 1), group_of(game, second, 0))
+    assert state() == "Flying"
+    # So it stays: with the first on the ground again, and gone.
+    airborne.send(500, group_of(game, first, 0), group_of(game, second, 0))
+    assert state() == "Flying"
+    package.remove_flight(first)
+    airborne.send(600, group_of(game, second, 0))
+    assert state() == "Flying"
+
+
 def test_pin_and_forbid(
     airborne: Airborne, game: Game, monkeypatch: pytest.MonkeyPatch
 ) -> None:

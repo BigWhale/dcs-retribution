@@ -245,7 +245,7 @@ class SidePanel(QWidget):
 
     def _package_state(self, package: Package) -> str:
         if has_begun(package, self.launcher.busy_flights()):
-            return "Flying"
+            return "Flying" if package.flown else "Launched"
         return "Waiting" if package.standby_since is None else "Standby"
 
     def update_buttons(self) -> None:
