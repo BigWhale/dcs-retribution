@@ -56,6 +56,13 @@ loggers:
   qt_ui.livelosses:
     # One line per batch of live losses, and a chunk that fails to apply.
     level: INFO
+  game.warcommander:
+    # The commanders' passes: one line each, and one per package added,
+    # cancelled or moved.
+    level: INFO
+  qt_ui.warcommander:
+    # A commander's pass that fails or takes over a second.
+    level: INFO
   qt_ui.dynamicautosave:
     # One line per dynamic campaign autosave (every 10 minutes).
     level: INFO

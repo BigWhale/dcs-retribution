@@ -41,6 +41,7 @@ from qt_ui.simcontroller import SimController
 from qt_ui.uiconstants import URLS
 from qt_ui.uiflags import UiFlags
 from qt_ui.uncaughtexceptionhandler import UncaughtExceptionHandler
+from qt_ui.warcommander import WarCommander
 from qt_ui.widgets.QTopPanel import QTopPanel
 from qt_ui.widgets.ato import QAirTaskingOrderPanel
 from qt_ui.widgets.map.QLiberationMap import QLiberationMap
@@ -99,6 +100,8 @@ class QLiberationWindow(QMainWindow):
         self.live_losses = LiveLosses(self.companion_link, self)
         # A dynamic campaign's overdue flights are deleted, not launched late.
         self.flight_launcher.overdue.connect(self.live_losses.delete_overdue)
+        # Red and blue plan by themselves in a dynamic campaign.
+        self.war_commander = WarCommander(self.flight_launcher, self.live_losses, self)
         self.dynamic_autosave = DynamicAutosave(
             self.companion_link, lambda: self.flight_launcher.launching, self
         )
@@ -540,6 +543,7 @@ class QLiberationWindow(QMainWindow):
             self.companion_link.set_game(game)
             self.flight_launcher.set_game(game)
             self.live_losses.set_game(self.game_model)
+            self.war_commander.set_game(self.game_model)
             self.dynamic_autosave.set_game(game)
             self.campaign_mission.set_game(game)
             self.command_watch.set_game(game)
@@ -744,6 +748,7 @@ class QLiberationWindow(QMainWindow):
             # `QUIT_WAIT_S`), once this load has followed a mission of the
             # campaign or written one (skipped and logged otherwise).
             self.dynamic_autosave.autosave_on_quit()
+            self.war_commander.stop()
             self.flight_launcher.stop()
             self.command_watch.stop()
             self.companion_link.stop()

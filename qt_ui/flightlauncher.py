@@ -300,6 +300,10 @@ class FlightLauncher(QObject):
         """Whether any flight is on its way to the live mission."""
         return bool(self._in_progress)
 
+    def busy_flights(self) -> frozenset[Flight]:
+        """The flights on their way to the live mission."""
+        return frozenset(self._in_progress)
+
     def launch_now(self, flight: Flight) -> None:
         """Launches the flight now, through the same path as the check.
 

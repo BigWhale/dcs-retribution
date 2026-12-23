@@ -28,6 +28,10 @@ aircraft and pilots free again in its squadron; one log line per call that
 deletes. One open in a dialog is deleted when the dialog closes, unless it is
 launched, on its way or failed meanwhile, or no longer overdue (its start
 moved, or the campaign's mission is not followed any more).
+
+`war_changed` tells the commanders (`qt_ui.warcommander`) that there may be
+something new to plan. A finished flight with an aircraft that landed, and was
+not lost afterwards, marks its package (`came_home`).
 """
 
 from __future__ import annotations
@@ -36,11 +40,12 @@ import logging
 import time
 from typing import Literal, Optional
 
-from PySide6.QtCore import QObject, QTimer, Slot
+from PySide6.QtCore import QObject, QTimer, Signal, Slot
 from PySide6.QtWidgets import QDialog
 
 from game import Game, persistency
 from game.ato.flight import Flight
+from game.ato.package import Package
 from game.companionlink.eventlog import EventBatch
 from game.companionlink.launching import overdue_flights
 from game.companionlink.livelosses import LiveBatch, apply_entries, settle
@@ -65,6 +70,10 @@ Reason = Literal["finished", "stranded", "overdue"]
 
 
 class LiveLosses(QObject):
+    #: A batch finished a flight, captured a base or changed the threats, or
+    #: flights left the ATO outside a batch; after the game has settled.
+    war_changed = Signal()
+
     def __init__(
         self, link: CompanionLinkController, parent: Optional[QObject] = None
     ) -> None:
@@ -165,6 +174,10 @@ class LiveLosses(QObject):
             # waits for the next turn of the event loop.
             if game.live.has_held:
                 QTimer.singleShot(0, self._drain)
+        if batch is not None and (
+            batch.finished or batch.captured or batch.threat_changed
+        ):
+            self.war_changed.emit()
         if failed or batch is None:
             return
         ms = (time.perf_counter() - started) * 1000
@@ -180,6 +193,9 @@ class LiveLosses(QObject):
     def _remove_flights(self, game: Game, batch: LiveBatch) -> None:
         """The batch's finished and stranded flights leave the ATO."""
         for flight in batch.finished:
+            units = game.live.name_map.flight_units(flight)
+            if any(u in game.live.landed and u not in game.live.dead for u in units):
+                flight.package.came_home = True
             self._remove(flight, "finished", batch.events)
         for flight in batch.stranded:
             game.message(
@@ -253,6 +269,7 @@ class LiveLosses(QObject):
             ),
         )
         EventStream.put_nowait(events)
+        self.war_changed.emit()
 
     def _log_overdue(self, deleted: list[Flight]) -> None:
         if not deleted:
@@ -287,15 +304,31 @@ def _still_overdue(game: Game, flight: Flight) -> bool:
     return any(f is flight for f in overdue_flights(game, now, set(), set()))
 
 
+def shown_in_dialog(package: Package) -> bool:
+    """Whether the package dialog shows the package, or the edit-flight dialog
+    one of its flights."""
+    return _package_dialog(package) is not None or any(
+        _dialog_showing(flight) is not None for flight in package.flights
+    )
+
+
+def _package_dialog(package: Package) -> Optional[QDialog]:
+    """The open package dialog, when it shows the package."""
+    dialog = Dialog.edit_package_dialog
+    if (
+        dialog is not None
+        and dialog.isVisible()
+        and dialog.package_model.package is package
+    ):
+        return dialog
+    return None
+
+
 def _dialog_showing(flight: Flight) -> Optional[QDialog]:
     """The open dialog that shows the flight: the package dialog of its
     package, or its edit-flight dialog; None when neither is open."""
-    package_dialog = Dialog.edit_package_dialog
-    if (
-        package_dialog is not None
-        and package_dialog.isVisible()
-        and package_dialog.package_model.package is flight.package
-    ):
+    package_dialog = _package_dialog(flight.package)
+    if package_dialog is not None:
         return package_dialog
     flight_dialog = Dialog.edit_flight_dialog
     if (

@@ -490,6 +490,10 @@ class QPackageList(QListView):
         self.ato_model.cancel_or_abort_package_at_index(index)
 
     def on_new_packages(self, _parent: QModelIndex, first: int, _last: int) -> None:
+        # A dynamic campaign's commander plans at any time: what the player has
+        # selected stays selected.
+        if self.ato_model.ato.packages[first].need is not None:
+            return
         # Select the newly created pacakges. This should only ever happen due to
         # the player saving a new package, so selecting it helps them view/edit
         # it faster.

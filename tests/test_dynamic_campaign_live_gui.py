@@ -388,6 +388,7 @@ def test_losses_applied_in_chunks(
     assert flight not in ato_flights(game)
     assert package not in game.blue.ato.packages
     assert any(flight.id in e.deleted_flights for e in w.map_events)
+    assert package.came_home
     squadron = flight.squadron
     held = sum(f.count for f in ato_flights(game) if f.squadron is squadron)
     assert squadron.untasked_aircraft == squadron.owned_aircraft - held
@@ -1365,6 +1366,8 @@ def main_window(
                 liberation_install, "companion_address", lambda: fake.address
             )
             monkeypatch.setattr(liberation_install, "companion_token", lambda: TOKEN)
+        # Their packages are not what these tests are about.
+        game.settings.commander_blue = game.settings.commander_red = False
         win = QLiberationWindow(
             game, UiFlags(dev_ui_webserver=False, show_sim_speed_controls=False)
         )
