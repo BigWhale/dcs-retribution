@@ -248,7 +248,9 @@ def test_menu_names_what_else_reaches_a_site(game: Game) -> None:
 
 
 def test_menu_stops_trying(game: Game, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Not so for pinned needs, which go past the last line too."""
     monkeypatch.setattr(menu_module, "MENU_BUDGET_S", 0)
+    monkeypatch.setattr(menu_module, "MENU_LINES", 1)
     cap, *_, pin = [s.need for s in only(game, NeedKind.CAP)]
     side(game).pins.append(pin.key)
     fighters = blue_squadron(game, FlightType.BARCAP)

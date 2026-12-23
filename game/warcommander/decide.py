@@ -114,9 +114,8 @@ HOLD = timedelta(minutes=30)
 #: The kinds that may push out a waiting offence package, as pinned needs may.
 _PUSHING = STATIONS | {NeedKind.CAS}
 
-#: The kinds' place in the fixed order. `DEAD` on a site that blocks nothing
-#: comes last, `ANTISHIP` on ships that block something with the `DEAD`s that do
-#: (`in_order`).
+#: The kinds' place in the fixed order. `DEAD` on a site that blocks nothing comes last
+#: (`in_order`); `ANTISHIP` keeps its place, whether the ships block something or not.
 _RANKS = {
     NeedKind.AWACS: 1,
     NeedKind.CAP: 2,

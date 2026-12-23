@@ -77,7 +77,8 @@ def system_text() -> str:
 
 def answer_schema(menu: Menu) -> dict[str, Any]:
     """The JSON schema of the answer to a report with this menu. The model may break
-    it all the same: Gemini, for one, ignores `maxLength`."""
+    it all the same: Gemini, for one, ignores `maxLength`, so the descriptions name
+    the limits too."""
     order = {
         "type": "object",
         "properties": {
@@ -92,8 +93,16 @@ def answer_schema(menu: Menu) -> dict[str, Any]:
     return {
         "type": "object",
         "properties": {
-            "assessment": {"type": "string", "maxLength": MAX_ASSESSMENT},
-            "plan": {"type": "string", "maxLength": MAX_PLAN},
+            "assessment": {
+                "type": "string",
+                "description": f"At most {MAX_ASSESSMENT} characters.",
+                "maxLength": MAX_ASSESSMENT,
+            },
+            "plan": {
+                "type": "string",
+                "description": f"At most {MAX_PLAN} characters.",
+                "maxLength": MAX_PLAN,
+            },
             "orders": {"type": "array", "maxItems": MAX_ORDERS, "items": order},
         },
         "required": parts,
@@ -365,16 +374,14 @@ def _part(heading: str, lines: list[str]) -> list[str]:
 
 
 def _role(squadron: Squadron) -> Optional[str]:
-    """What the squadron counts as; None for one that neither fights nor attacks."""
-    if squadron.can_auto_assign(FlightType.SEAD) or squadron.can_auto_assign(
-        FlightType.DEAD
-    ):
-        return "SEAD"
-    if squadron.can_auto_assign(FlightType.BARCAP):
+    """What the squadron counts as, by its own primary task: many can fly them all.
+    None for one that neither fights nor attacks."""
+    task = squadron.primary_task
+    if task.is_air_to_air:
         return "fighter"
-    if any(t.is_air_to_ground for t in squadron.auto_assignable_mission_types):
-        return "strike"
-    return None
+    if task in (FlightType.SEAD, FlightType.DEAD):
+        return "SEAD"
+    return "strike" if task.is_air_to_ground else None
 
 
 def _weapon(site: _AirDefence) -> str:

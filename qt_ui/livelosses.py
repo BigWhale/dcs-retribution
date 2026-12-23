@@ -30,7 +30,8 @@ launched, on its way or failed meanwhile, or no longer overdue (its start
 moved, or the campaign's mission is not followed any more).
 
 A flight removed from the running mission (`qt_ui.flightremover`) leaves the same
-way (`delete_removed`): no loss, its aircraft and pilots free at once. The landed
+way (`delete_removed`): no loss, its aircraft and pilots free at once. It is marked
+(`Flight.taken_away`), so that no general is told it was lost. The landed
 aircraft of a finished flight are in turnaround from its end on
 (`begin_turnaround`), counted once it has left the ATO.
 
@@ -282,7 +283,7 @@ class LiveLosses(QObject):
             if not any(f is flight for f, _, _ in waiting):
                 waiting.append((flight, reason, finished_at))
             return False
-        self._delete(flight, events, finished_at)
+        self._delete(flight, reason, events, finished_at)
         return True
 
     def _remove_deferred(self, dialog: QDialog) -> None:
@@ -308,7 +309,7 @@ class LiveLosses(QObject):
                 if group is None or not launched_as(flight, *group):
                     continue
             if any(f is flight for f in flight.package.flights):
-                self._delete(flight, events, finished_at)
+                self._delete(flight, reason, events, finished_at)
                 removed.append(flight)
                 if reason == "overdue":
                     overdue.append(flight)
@@ -352,6 +353,7 @@ class LiveLosses(QObject):
     def _delete(
         self,
         flight: Flight,
+        reason: Reason,
         events: GameUpdateEvents,
         finished_at: Optional[datetime],
     ) -> None:
@@ -362,6 +364,7 @@ class LiveLosses(QObject):
         assert game_model is not None
         if finished_at is not None:
             begin_turnaround(flight.coalition.game, flight, finished_at)
+        flight.taken_away = reason == "removed"
         package = flight.package
         ato_model = game_model.ato_model_for(flight.blue)
         package_model: PackageModel = ato_model.package_models.acquire(package)

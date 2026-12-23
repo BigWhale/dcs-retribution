@@ -2,13 +2,14 @@
 last look.
 
 A look finds bases that changed hands, air-defence sites and warships of both sides
-that died, CAPs and AWACS that were lost or whose relief is due, and attacks that are
-over. All of them ask for a call. The first look finds nothing, but notes how
-everything stands.
+that died, CAPs and AWACS that were lost, left early or whose relief is due, and
+attacks that are over. All of them ask for a call. The first look finds nothing, but
+notes how everything stands.
 
 Packages are watched from their first launch on, those planned by hand too when they
-cover a need. One whose main flights never flew ends without an event: that its
-launch failed is the launcher's to tell.
+cover a need. One whose main flights never flew has no event when it ends: that its
+launch failed is the launcher's to tell. Neither has one whose main flights were all
+taken out of the mission on purpose (`Flight.taken_away`); such an attack is no attempt.
 
 An attack is over when none of its main flights has a living aircraft in the ATO any
 more, or when each that has is past its target: seen within `NEAR_TARGET` of it on a
@@ -33,8 +34,9 @@ from typing import Optional, TYPE_CHECKING
 from uuid import UUID
 
 from game.ato.flightwaypointtype import FlightWaypointType
+from game.companionlink.flightstatus import runway_destroyed
 from game.companionlink.resume import flown_to_index
-from game.theater import FrontLine, Player
+from game.theater import ControlPoint, FrontLine, Player
 from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
 from game.transfers import MultiGroupTransport
 from game.utils import meters, nautical_miles
@@ -183,10 +185,15 @@ class WarWatch:
             watched.key = None
             if not _has_flown(game, package, key.kind) or now >= watched.end:
                 continue
-            aircraft, lost = _losses(game, package)
-            if watched.end == datetime.max and len(lost) < len(aircraft):
+            # An escort that lives keeps no station.
+            aircraft, lost = _losses(game, package, key.kind)
+            if len(lost) == len(aircraft):
+                how = "was lost"
+            elif watched.end == datetime.max:
                 continue  # its route was edited: it may have left in time
-            texts.append(f"{self._label(game, package)} {what} was lost")
+            else:
+                how = f"left early, {_count_lost(len(lost), len(aircraft))}"
+            texts.append(f"{self._label(game, package)} {what} {how}")
         return texts
 
     def _begin(self, game: Game, now: datetime, package: Package) -> None:
@@ -237,7 +244,7 @@ class WarWatch:
             package.attack_over = True
             if not _has_flown(game, package, key.kind):
                 continue
-            outcome = self._outcome(game, package, key in needs)
+            outcome = self._outcome(game, package, key.kind, key in needs)
             aircraft, lost = _losses(game, package)
             outcome += f", {_count_lost(len(lost), len(aircraft))}"
             kept = attempts.setdefault(key, [])
@@ -275,7 +282,9 @@ class WarWatch:
                 _follow(run, flight, lead, at)
         return all(watched.runs[id(flight)].past for flight in flights)
 
-    def _outcome(self, game: Game, package: Package, still_needed: bool) -> str:
+    def _outcome(
+        self, game: Game, package: Package, kind: NeedKind, still_needed: bool
+    ) -> str:
         target = package.target
         if isinstance(target, FrontLine):
             if not any(target is front for front in game.theater.conflicts()):
@@ -288,6 +297,13 @@ class WarWatch:
             return "not destroyed, it has arrived"
         if target.is_friendly(self.player):
             return "not destroyed, it is ours now"
+        if (
+            kind is NeedKind.RUNWAY
+            and isinstance(target, ControlPoint)
+            and target.runway_is_operational()
+            and not runway_destroyed(game, target)
+        ):
+            return "not destroyed"  # no need any more: few aircraft are left there
         return "destroyed"
 
     def _label(self, game: Game, package: Package) -> str:
@@ -333,23 +349,29 @@ def living_names(game: Game, flight: Flight) -> list[str]:
 
 
 def _has_flown(game: Game, package: Package, kind: NeedKind) -> bool:
-    """Whether an aircraft of the package's main flights was in the air or died."""
+    """Whether an aircraft of the package's main flights was in the air or died, not
+    counting the flights that were taken away."""
     record = game.live
     return any(
         name in record.flown or name in record.landed or name in record.dead
         for name, unit in record.name_map.aircraft.items()
-        if unit.flight.package is package and is_main_flight(unit.flight, kind)
+        if unit.flight.package is package
+        and is_main_flight(unit.flight, kind)
+        and not unit.flight.taken_away
     )
 
 
-def _losses(game: Game, package: Package) -> tuple[list[str], list[str]]:
+def _losses(
+    game: Game, package: Package, kind: Optional[NeedKind] = None
+) -> tuple[list[str], list[str]]:
     """The package's launched aircraft, those of flights that have left it too, and
-    which of them did not come away."""
+    which of them did not come away. With `kind` only those of its main flights."""
     record = game.live
     aircraft = [
         name
         for name, unit in record.name_map.aircraft.items()
         if unit.flight.package is package
+        and (kind is None or is_main_flight(unit.flight, kind))
     ]
     return aircraft, [
         n for n in aircraft if n in record.dead and n not in record.landed

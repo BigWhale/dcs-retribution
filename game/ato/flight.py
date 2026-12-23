@@ -93,6 +93,9 @@ class Flight(
         # The mission clock when its spawn was confirmed; None for one a pick-up
         # adopted, whose spawn nobody here saw.
         self.launched_at: Optional[datetime] = None
+        # It was removed from the live mission on purpose, by the user or a commander:
+        # that it is gone tells nothing of how it fared.
+        self.taken_away = False
         # When its landed aircraft are free again, once it has finished.
         self.turned_around_at: Optional[datetime] = None
         # The group id and name it has or will be launched with in one live

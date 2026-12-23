@@ -318,6 +318,42 @@ def test_attack_shot_down(war: Watching) -> None:
     assert package in game.blue.ato.packages and package.attack_over
 
 
+def test_attack_taken_away(war: Watching) -> None:
+    """It is no attempt at its target."""
+    game = war.game  # noqa: F811
+    _, package = attack(war, "A")
+    war.look(clock(game, 0), A=at(package, -30, 0))
+    war.log("dead", "A-2")
+    package.flights[0].taken_away = True
+    finish_flight(package.flights[0])
+    assert war.look(clock(game, 50)) == []
+    assert side(game).general.attempts == {}
+
+
+@pytest.mark.parametrize("hit", [False, True])
+def test_attack_on_a_runway_with_few_aircraft_left(war: Watching, hit: bool) -> None:
+    """The need is gone either way."""
+    game = war.game  # noqa: F811
+    need, *_ = [s.need for s in only(game, NeedKind.RUNWAY)]
+    striker = blue_squadron(game, FlightType.STRIKE)
+    equip(game, striker, 4, FlightType.OCA_RUNWAY)
+    package = let_wait(game, need, striker, 2, FlightType.OCA_RUNWAY)
+    package.time_over_target = clock(game, 60)
+    package.flights[0].recreate_flight_plan()
+    launch(game, package.flights[0], "A")
+    war.look(clock(game, 0), A=at(package, -30, 0))
+
+    game.settings.oca_target_autoplanner_min_aircraft_count = 1000
+    if hit:
+        game.live.cratered.add(need.target.name)
+    war.log("land", "A-1", "A-2")
+
+    outcome = "destroyed" if hit else "not destroyed"
+    assert war.look(clock(game, 90)) == [
+        f"F1 RUNWAY {need.target.name}: {outcome}, none lost"
+    ]
+
+
 def test_whole_package_shot_down(war: Watching) -> None:
     game = war.game  # noqa: F811
     need, _ = attack(war, "A")
@@ -384,6 +420,27 @@ def test_cap_lost_and_relief_due(war: Watching) -> None:
     assert war.look(due + minute, A=air["A"]) == []
     war.log("land", "A-1", "A-2")
     assert war.look(end + minute) == []
+
+
+@pytest.mark.parametrize("lost, told", [(0, "none lost"), (1, "1 of 2 lost")])
+def test_cap_left_early(war: Watching, lost: int, told: str) -> None:
+    game = war.game  # noqa: F811
+    need, *_ = [s.need for s in only(game, NeedKind.CAP)]
+    fighters = blue_squadron(game, FlightType.BARCAP)
+    equip(game, fighters, 2, FlightType.BARCAP)
+    package = let_wait(game, need, fighters, 2, FlightType.BARCAP)
+    package.time_over_target = clock(game, 60)
+    package.flights[0].recreate_flight_plan()
+    launch(game, package.flights[0], "A")
+    war.look(clock(game, 0), A=at(package, 0, 0))
+
+    names = ["A-1", "A-2"]
+    war.log("dead", *names[:lost])
+    war.log("land", *names[lost:])
+
+    assert war.look(clock(game, 65)) == [
+        f"F1 CAP {need.target.name} left early, {told}"
+    ]
 
 
 def test_package_keeps_its_number(war: Watching, tmp_path: Path) -> None:

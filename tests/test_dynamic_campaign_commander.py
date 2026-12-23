@@ -51,8 +51,10 @@ from game.theater.theatergroundobject import (  # noqa: E402
     TheaterGroundObject,
 )
 from game.warcommander import decide  # noqa: E402
+from game.warcommander.general import GeneralEvent  # noqa: E402
 from game.warcommander.needs import Need, NeedKey, NeedKind  # noqa: E402
 from game.warcommander.warstate import NeedStatus, Reason  # noqa: E402
+from game.warcommander.watch import WarWatch  # noqa: E402
 from qt_ui import (  # noqa: E402
     flightlauncher,
     liberation_theme,
@@ -1136,6 +1138,15 @@ def test_astray_flight_removed(
     assert not seen(missing), "nobody knows where the other is"
     assert not seen(group_of(game, other, 2, 900, 900)), "planned by hand"
     assert not seen()
+    watch = WarWatch(BLUE)
+
+    def told() -> list[GeneralEvent]:
+        """What a general is told after the newest snapshot."""
+        snapshot = LiveStateContext.get()
+        assert snapshot is not None and snapshot.abs_time is not None
+        return watch.look(game, snapshot.abs_time, snapshot)
+
+    told()
     game.settings.commander_mode_blue = CommanderMode.OFF
     assert not seen(group_of(game, flight, 2, 201, 201)), "switched off"
     game.settings.commander_mode_blue = CommanderMode.FIXED
@@ -1143,6 +1154,7 @@ def test_astray_flight_removed(
     airborne.entries(entry(1, "dead", unit={"name": names[1], "type": "Plane"}))
     owned = flight.squadron.owned_aircraft
     assert seen(group_of(game, flight, 1, 201)) == 1
+    assert told() == [], "it was not lost"
 
     assert commands.despawns[0][0] == {"name": flight.live_group_name}
     assert game.blue.ato.packages == [by_hand]

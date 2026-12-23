@@ -8,8 +8,8 @@ Each `PLAN` line was tried: its package was planned within the limit (`room_for`
 taken apart again. One that can be had only in size `LIGHT` says so. The needs are
 tried in this order: the pinned ones; the first 3 of each kind; more of the kinds
 that have fewer than 3 lines yet; the rest. That ends when the menu is full
-(`MENU_LINES`) or after `MENU_BUDGET_S`, which does not hold for pinned needs. Those
-not tried by then are only counted (`Menu.left_out`).
+(`MENU_LINES`) or after `MENU_BUDGET_S`; neither holds for pinned needs, which are
+always tried. Those not tried by then are only counted (`Menu.left_out`).
 
 The lines stand in the fixed order (`in_order`) whatever the order of trying: pinned
 needs, packages to cancel, the other needs.
@@ -48,7 +48,7 @@ if TYPE_CHECKING:
     from game.ato.flight import Flight
     from game.ato.package import Package
 
-#: The most lines of a menu.
+#: The most lines of a menu, unless pinned needs take it past them.
 MENU_LINES = 40
 #: How many lines each kind gets, if it has as many, before one gets more.
 KIND_LINES = 3
@@ -197,9 +197,12 @@ class _Trials:
             self._try(need)
 
     def _try(self, need: Need, pinned: bool = False) -> None:
-        if need.key in self.tried or len(self.sizes) >= self.lines:
+        if need.key in self.tried:
             return
-        if not pinned and time.perf_counter() - self._started >= MENU_BUDGET_S:
+        if not pinned and (
+            len(self.sizes) >= self.lines
+            or time.perf_counter() - self._started >= MENU_BUDGET_S
+        ):
             return
         self.tried.add(need.key)
         normal = self.planner.proposals(need)

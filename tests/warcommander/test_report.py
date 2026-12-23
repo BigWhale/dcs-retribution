@@ -78,7 +78,8 @@ def test_report(game: Game) -> None:
     )
     side(game).forbidden_kinds.clear()
     fighters = blue_squadron(game, FlightType.BARCAP)
-    equip(game, fighters, 9, FlightType.BARCAP)
+    # It counts by its primary task, whatever else it can fly.
+    equip(game, fighters, 9, FlightType.BARCAP, FlightType.SEAD)
     fighters.begin_turnaround(1, clock(game, 40))
     # One of a CAP's two aircraft is lost, the other on station.
     flying = let_wait(game, first, fighters, 2, FlightType.BARCAP)
@@ -235,6 +236,8 @@ def test_schema(game: Game) -> None:
     parts = ["assessment", "plan", "orders"]
     assert schema["propertyOrdering"] == schema["required"] == parts
     assert list(schema["properties"]) == parts
+    for name, limit in (("assessment", 200), ("plan", 300)):
+        assert f"{limit} characters" in schema["properties"][name]["description"]
     orders = schema["properties"]["orders"]
     assert orders["maxItems"] == 8
     order = orders["items"]["properties"]
