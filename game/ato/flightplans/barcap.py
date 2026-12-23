@@ -38,7 +38,7 @@ class Builder(CapBuilder[BarCapFlightPlan, PatrollingLayout]):
         if isinstance(location, FrontLine):
             raise InvalidObjectiveLocation(self.flight.flight_type, location)
 
-        start_pos, end_pos = self.cap_racetrack_for_objective(location, barcap=True)
+        start_pos, end_pos = self.barcap_racetrack(location)
 
         builder = WaypointBuilder(self.flight)
         patrol_alt = builder.get_patrol_altitude

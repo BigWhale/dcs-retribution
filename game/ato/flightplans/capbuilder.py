@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import math
 import random
 from abc import ABC
 from typing import Any, TYPE_CHECKING, TypeVar
 
 from dcs import Point
-from shapely.geometry import Point as ShapelyPoint
+from shapely.geometry import LineString, Point as ShapelyPoint
+from shapely.geometry.base import BaseGeometry
+from shapely.ops import unary_union
 
 from game.utils import Heading, meters, nautical_miles
 from .flightplan import FlightPlan
@@ -15,70 +18,112 @@ from ..flightplans.ibuilder import IBuilder
 from ..flightplans.planningerror import PlanningError
 
 if TYPE_CHECKING:
-    from game.theater import MissionTarget
+    from game.theater import ControlPoint, MissionTarget
 
 FlightPlanT = TypeVar("FlightPlanT", bound=FlightPlan[Any])
 LayoutT = TypeVar("LayoutT", bound=PatrollingLayout)
 
 
 class CapBuilder(IBuilder[FlightPlanT, LayoutT], ABC):
-    def cap_racetrack_for_objective(
-        self, location: MissionTarget, barcap: bool
-    ) -> tuple[Point, Point]:
-        closest_cache = ObjectiveDistanceCache.get_closest_airfields(location)
-        for airfield in closest_cache.operational_airfields:
-            # If the mission is a BARCAP of an enemy airfield, find the *next*
-            # closest enemy airfield.
-            if airfield == self.package.target:
-                continue
-            if airfield.captured != self.is_player:
-                closest_airfield = airfield
-                break
-        else:
-            for airfield in closest_cache.closest_airfields:
-                if airfield.captured != self.is_player:
-                    closest_airfield = airfield
-                    break
-            else:
-                raise PlanningError("Could not find any enemy airfields")
+    def barcap_racetrack(self, location: MissionTarget) -> tuple[Point, Point]:
+        """A racetrack across the line from the location to the nearest enemy airfield.
 
+        It lies in front of the location, never behind it, and keeps out of the
+        reach of the enemy's air defenses. The CAP may still go after enemies that
+        fly in that reach.
+        """
+        enemy_airfield = self._closest_enemy_airfield(location)
         heading = Heading.from_degrees(
-            location.position.heading_between_point(closest_airfield.position)
+            location.position.heading_between_point(enemy_airfield.position)
+        )
+        origin = ShapelyPoint(location.position.x, location.position.y)
+        keep_out, room = self._barcap_keep_out(origin)
+
+        # Less than half way to the enemy, so that the CAP does not become offensive.
+        # ThreatZones.barcap_threat_range uses the same share.
+        limit = min(room, 0.45 * location.distance_to(enemy_airfield))
+        distance = random.randint(
+            int(min(self.doctrine.cap_min_distance_from_cp.meters, limit)),
+            int(min(self.doctrine.cap_max_distance_from_cp.meters, limit)),
+        )
+        min_length = self.doctrine.cap_min_track_length.meters
+        length = random.randint(
+            int(min_length), int(self.doctrine.cap_max_track_length.meters)
         )
 
-        position = ShapelyPoint(
-            self.package.target.position.x, self.package.target.position.y
+        def clear_distance(center: Point, side: Heading) -> float:
+            far = center.point_from_heading(side.degrees, length)
+            blocked = LineString([(center.x, center.y), (far.x, far.y)]).intersection(
+                keep_out
+            )
+            if blocked.is_empty:
+                return length
+            # A meter short of it, so that the track does not touch it.
+            return max(0.0, blocked.distance(ShapelyPoint(center.x, center.y)) - 1)
+
+        # Air defenses beside the track push it to the other side. Where they leave no
+        # room for a track on both sides, it moves back toward the location, and it is
+        # shortened when there is no room there either.
+        best: tuple[float, Point, float, float] | None = None
+        for share in (1.0, 0.75, 0.5, 0.25, 0.0):
+            center = location.position.point_from_heading(
+                heading.degrees, distance * share
+            )
+            left = clear_distance(center, heading.left)
+            right = clear_distance(center, heading.right)
+            if best is None or left + right > best[0]:
+                best = left + right, center, left, right
+            if left + right >= min_length:
+                break
+        assert best is not None
+        clear, center, left, right = best
+
+        track_length = min(length, clear)
+        to_left = min(left, max(track_length / 2, track_length - right))
+        return (
+            center.point_from_heading(heading.left.degrees, to_left),
+            center.point_from_heading(heading.right.degrees, track_length - to_left),
         )
 
-        if barcap:
-            # BARCAPs should remain far enough back from the enemy that their
-            # commit range does not enter the enemy's threat zone. Include a 5nm
-            # buffer.
-            distance_to_no_fly = (
-                meters(position.distance(self.threat_zones.all))
-                - self.doctrine.cap_engagement_range
-                - nautical_miles(5)
-            )
-            max_track_length = self.doctrine.cap_max_track_length
-        else:
-            # Other race tracks (TARCAPs, currently) just try to keep some
-            # distance from the nearest enemy airbase, but since they are by
-            # definition in enemy territory they can't avoid the threat zone
-            # without being useless.
-            min_distance_from_enemy = nautical_miles(
-                self.coalition.game.settings.tarcap_threat_buffer_min_distance
-            )
-            distance_to_airfield = meters(
-                closest_airfield.position.distance_to_point(
-                    self.package.target.position
-                )
-            )
-            distance_to_no_fly = distance_to_airfield - min_distance_from_enemy
+    def _barcap_keep_out(self, origin: ShapelyPoint) -> tuple[BaseGeometry, float]:
+        """The area a BARCAP's racetrack stays out of, and the room in front.
 
-            # TARCAPs fly short racetracks because they need to react faster.
-            max_track_length = self.doctrine.cap_min_track_length + 0.3 * (
-                self.doctrine.cap_max_track_length - self.doctrine.cap_min_track_length
-            )
+        The room is the distance in meters from the origin that is free of air
+        defenses, with a 5nm buffer. An origin with less than that has no room, and
+        its racetrack keeps out of the air defenses' reach without the buffer. An area
+        that the origin itself lies in cannot be avoided and is left out.
+        """
+        air_defenses = self.threat_zones.air_defenses
+        buffered = air_defenses.buffer(nautical_miles(5).meters)
+        room = math.inf
+        areas: list[BaseGeometry] = [self.threat_zones.airbases]
+        if not air_defenses.is_empty:
+            room = origin.distance(buffered)
+            areas.append(buffered if room > 0 else air_defenses)
+        return unary_union([a for a in areas if not a.intersects(origin)]), room
+
+    def tarcap_racetrack(self, location: MissionTarget) -> tuple[Point, Point]:
+        """A racetrack along the line from the location to the nearest enemy airfield."""
+        enemy_airfield = self._closest_enemy_airfield(location)
+        heading = Heading.from_degrees(
+            location.position.heading_between_point(enemy_airfield.position)
+        )
+
+        # TARCAPs just try to keep some distance from the nearest enemy airbase, but
+        # since they are by definition in enemy territory they can't avoid the threat
+        # zone without being useless.
+        min_distance_from_enemy = nautical_miles(
+            self.coalition.game.settings.tarcap_threat_buffer_min_distance
+        )
+        distance_to_airfield = meters(
+            enemy_airfield.position.distance_to_point(self.package.target.position)
+        )
+        distance_to_no_fly = distance_to_airfield - min_distance_from_enemy
+
+        # TARCAPs fly short racetracks because they need to react faster.
+        max_track_length = self.doctrine.cap_min_track_length + 0.3 * (
+            self.doctrine.cap_max_track_length - self.doctrine.cap_min_track_length
+        )
 
         min_cap_distance = min(
             self.doctrine.cap_min_distance_from_cp, distance_to_no_fly
@@ -98,3 +143,17 @@ class CapBuilder(IBuilder[FlightPlanT, LayoutT], ABC):
         )
         start = end.point_from_heading(heading.opposite.degrees, track_length)
         return start, end
+
+    def _closest_enemy_airfield(self, location: MissionTarget) -> ControlPoint:
+        closest_cache = ObjectiveDistanceCache.get_closest_airfields(location)
+        for airfield in closest_cache.operational_airfields:
+            # If the mission is a CAP of an enemy airfield, find the *next*
+            # closest enemy airfield.
+            if airfield == self.package.target:
+                continue
+            if airfield.captured != self.is_player:
+                return airfield
+        for airfield in closest_cache.closest_airfields:
+            if airfield.captured != self.is_player:
+                return airfield
+        raise PlanningError("Could not find any enemy airfields")

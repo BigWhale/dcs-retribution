@@ -98,7 +98,7 @@ class Builder(CapBuilder[TarCapFlightPlan, TarCapLayout]):
         builder = WaypointBuilder(self.flight)
         patrol_alt = builder.get_patrol_altitude
 
-        orbit0p, orbit1p = self.cap_racetrack_for_objective(location, barcap=False)
+        orbit0p, orbit1p = self.tarcap_racetrack(location)
 
         start, end = builder.race_track(orbit0p, orbit1p, patrol_alt)
 

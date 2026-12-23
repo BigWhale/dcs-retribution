@@ -63,12 +63,12 @@ class Doctrine:
     #: The maximum length of the CAP race track.
     cap_max_track_length: Distance
 
-    #: The minimum distance between the defended position and the *end* of the
-    #: CAP race track.
+    #: The minimum distance between the defended position and the CAP race track (for
+    #: a TARCAP, its *end*).
     cap_min_distance_from_cp: Distance
 
-    #: The maximum distance between the defended position and the *end* of the
-    #: CAP race track.
+    #: The maximum distance between the defended position and the CAP race track (for
+    #: a TARCAP, its *end*).
     cap_max_distance_from_cp: Distance
 
     #: The engagement range of CAP flights. Any enemy aircraft within this range
