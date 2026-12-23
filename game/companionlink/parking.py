@@ -1,11 +1,11 @@
 """Parking spots for a Cold or Warm launch from an airfield.
 
 `plan_parking` picks the spots a flight is spawned on, from the newest snapshot
-of the live mission: first the slots of parked spare aircraft of the flight's
-type (the launcher despawns them before the spawn), then free slots that suit
-the type. The snapshot's `x`/`y` are map metres in pydcs's frame (`x` north,
-`y` east, DCS's `z`), so they are compared with `ParkingSlot.position` as they
-are.
+of the live mission, close together: the slots of parked spare aircraft of the
+flight's type (the launcher despawns them before the spawn) before free slots
+that suit the type. The snapshot's `x`/`y` are map metres in pydcs's frame (`x`
+north, `y` east, DCS's `z`), so they are compared with `ParkingSlot.position`
+as they are.
 
 The snapshot can be a minute old, and its records older still (the companion
 reads the mission in slices), so the launcher keeps one `ParkingClaims` per
@@ -33,6 +33,10 @@ from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 PARKING_RADIUS_M = 15.0
 #: A spare stands still: slower than this.
 SPARE_MAX_SPEED = 1.0  # m/s
+#: A flight whose slots are all within this of each other stands together. Far
+#: apart, DCS holds every other flight at the field until the last wingman has
+#: taxied past.
+CLOSE_M = 400.0
 
 
 @dataclass(frozen=True)
@@ -119,48 +123,115 @@ def plan_parking(
 ) -> ParkingPlan | None:
     """`count` slots at `airport` for `aircraft` of `side`; None if too few.
 
-    Spares, in snapshot order and whole groups only (none of more units than
-    still needed), go first; `not_spares` names the groups never taken (the
-    launcher's sent groups and every flight's live group). Then free slots, in
-    pydcs's order for the type: no unit or static of the snapshot within
-    `PARKING_RADIUS_M`, not claimed. Nothing of `airport` is changed.
+    They are spares' slots, whole groups only, and free ones; `not_spares`
+    names the groups never taken (the launcher's sent groups and every
+    flight's live group). A free slot suits the type (pydcs), has no unit or
+    static of the snapshot within `PARKING_RADIUS_M` and is not claimed.
+    Of these, a set close together (`_closest`), spares first. Nothing of
+    `airport` is changed.
     """
     near = _near(airport, snapshot.units)
     claimed = claims.claimed_slots(airport.id, snapshot)
     spent = claims.spent(snapshot)
 
-    slots: list[ParkingSlot] = []
-    despawn: list[str] = []
-    used: set[int] = set()
+    stands: list[_Stand] = []
     for name, units in _groups(near, snapshot.units).items():
-        need = count - len(slots)
-        if need <= 0:
-            break
-        if len(units) > need or name in not_spares or name in spent:
+        if len(units) > count or name in not_spares or name in spent:
             continue
         spots = _spare_slots(airport, aircraft, side, units)
-        if spots is None:
+        if spots is None or any(s.crossroad_idx in claimed for s in spots):
             continue
-        idx = {s.crossroad_idx for s in spots}
-        if idx & (used | claimed):
-            continue
-        slots.extend(spots)
-        used |= idx
-        despawn.append(name)
+        stands.append(_Stand(tuple(spots), name))
+    stands.extend(
+        _Stand((s,))
+        for s in _suitable(airport, aircraft)
+        if s.crossroad_idx not in claimed and not any(_on(u, s) for u in near)
+    )
 
-    need = count - len(slots)
-    if need > 0:
-        free = [
-            s
-            for s in _suitable(airport, aircraft)
-            if s.crossroad_idx not in used
-            and s.crossroad_idx not in claimed
-            and not any(_on(u, s) for u in near)
-        ]
-        if len(free) < need:
-            return None
-        slots.extend(free[:need])
-    return ParkingPlan(airport_id=airport.id, slots=slots, despawn=despawn)
+    chosen = _closest(stands, count)
+    if chosen is None:
+        return None
+    return ParkingPlan(
+        airport_id=airport.id,
+        slots=[s for stand in chosen for s in stand.slots],
+        despawn=[stand.spare for stand in chosen if stand.spare is not None],
+    )
+
+
+@dataclass(frozen=True)
+class _Stand:
+    """A spare group's slots, or one free slot."""
+
+    slots: tuple[ParkingSlot, ...]
+    spare: Optional[str] = None  # the group's name
+
+    @property
+    def cost(self) -> tuple[bool, bool, float]:
+        """Spares first, then pydcs's order: the narrow slots are used up
+        before those that big aircraft need."""
+        if self.spare is not None:
+            return False, False, 0.0
+        slot = self.slots[0]
+        return True, slot.helicopter, slot.width or 0.0
+
+
+def _closest(stands: list[_Stand], count: int) -> list[_Stand] | None:
+    """Stands for `count` aircraft, in the order of `stands`; None if too few.
+
+    Of the sets no wider than `CLOSE_M`, the one with the most spares and the
+    narrowest slots; without one, the set that is the least spread out. Each
+    stand in turn is tried as the first of a set, so it is quick, but a set
+    found that way is not always the very closest.
+    """
+    in_order = _fill(stands, count)
+    if in_order is None or count == 1:
+        return in_order
+    close: list[list[_Stand]] = []
+    apart = [in_order]
+    for first in stands:
+        away = {id(s): _spread([first, s]) for s in stands}
+        by_cost = sorted(stands, key=lambda s: (s is not first, s.cost, away[id(s)]))
+        by_distance = sorted(stands, key=lambda s: (s is not first, away[id(s)]))
+        if (chosen := _fill(by_cost, count, CLOSE_M)) is not None:
+            close.append(chosen)
+        if (chosen := _fill(by_distance, count)) is not None:
+            apart.append(chosen)
+    if close:
+        best = min(
+            close,
+            key=lambda c: (sorted((s.cost for s in c), reverse=True), _spread(c)),
+        )
+    else:
+        best = min(apart, key=_spread)
+    return [s for s in stands if s in best]
+
+
+def _fill(
+    stands: Iterable[_Stand], count: int, within: float = math.inf
+) -> list[_Stand] | None:
+    """The first stands that make up exactly `count` slots, none of them
+    further than `within` from another."""
+    out: list[_Stand] = []
+    used: set[int] = set()
+    for stand in stands:
+        idx = {s.crossroad_idx for s in stand.slots}
+        if (
+            len(used) + len(idx) > count
+            or idx & used
+            or _spread([*out, stand]) > within
+        ):
+            continue
+        out.append(stand)
+        used |= idx
+        if len(used) == count:
+            return out
+    return None
+
+
+def _spread(stands: Iterable[_Stand]) -> float:
+    """The distance between the two slots furthest apart, in metres."""
+    at = [(s.position.x, s.position.y) for stand in stands for s in stand.slots]
+    return max(math.dist(a, b) for a in at for b in at)
 
 
 def _suitable(airport: Airport, aircraft: type[FlyingType]) -> list[ParkingSlot]:

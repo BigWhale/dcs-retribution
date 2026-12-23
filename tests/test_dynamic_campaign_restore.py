@@ -9,7 +9,7 @@ none.
 
 A restore writes the campaign's mission again at the tick's minute, read back
 here with pydcs: only the flights in the air at the tick (resumed, in
-`test_dynamic_campaign_resume.py`), the other aircraft parked, a new marker;
+`test_dynamic_campaign_resume.py`), a new marker;
 the flights are sorted from the tick and the replaced mission is retired.
 
 The games are generated headless from a campaign shipped with Retribution,
@@ -43,12 +43,9 @@ from game.companionlink.liverecord import MARKER_PREFIX, MissionVerdict
 from game.companionlink.liveunitmap import LiveUnitMap
 from game.companionlink.restore import (
     RestoreError,
-    RestorePlacement,
     restore_start,
-    sort_launched,
     write_restore,
 )
-from game.companionlink.resume import plan_resume
 from game.companionlink.snapshot import LiveSnapshot, parse_snapshot
 from game.data.units import UnitClass
 from game.game import Game
@@ -569,7 +566,7 @@ def test_restore_starts_at_the_minute(
     ) in [r.getMessage() for r in caplog.records]
 
 
-def test_restore_writes_only_airborne_flights_and_parks_the_rest(
+def test_restore_writes_only_airborne_flights(
     own: Game, start_miz: Path, tmp_path: Path
 ) -> None:
     squadron = red_squadron(own)
@@ -583,19 +580,8 @@ def test_restore_writes_only_airborne_flights_and_parks_the_rest(
         own, start_miz, in_air={"LIVE 1-1"}, launched=[airborne, ramp, landed]
     )
     assert own.live.written_map is not None
-    before = parked_per_squadron(own, own.live.written_map)
-    base = [s for s in squadrons(own) if s.location is squadron.location]
-    assert all(before[s] == s.owned_aircraft for s in base), "the base parks all"
-    launched = sort_launched(own, tick)
+    assert not parked_per_squadron(own, own.live.written_map)
     assert tick.abs_time is not None
-    plans = [plan_resume(own, f, tick, tick.abs_time) for f in launched.in_air]
-    placement = RestorePlacement(own, tick, launched, [p for p in plans if p])
-    assert placement.parked(squadron) == squadron.owned_aircraft - 1
-    assert all(
-        placement.parked(s) == s.owned_aircraft
-        for s in squadrons(own)
-        if s is not squadron
-    )
     landed_pilots = [p for p in landed.roster.iter_pilots() if p is not None]
     path = tmp_path / "retribution_dynamic.miz"
 
@@ -627,12 +613,7 @@ def test_restore_writes_only_airborne_flights_and_parks_the_rest(
     assert unmapped == started, "only the airborne flight and the JTACs"
     [group] = flying
     assert len(group.units) == 1 and not group.uncontrolled
-    after = parked_per_squadron(own, written)
-    for s in squadrons(own):
-        if s.location is squadron.location:
-            assert after[s] == placement.parked(s), s
-        else:
-            assert after[s] == before[s], s
+    assert not parked_per_squadron(own, written), "the airfields are clear"
 
     assert not ramp.launched and ramp.live_group_name is None
     assert not any(f is landed for f in landed.package.flights)

@@ -16,7 +16,7 @@ from typing import Any, Callable
 import pytest
 
 from game.ato.flight import Flight
-from game.ato.flightplans import barcap
+from game.ato.flightplans import barcap, seadsweep
 from game.ato.flightplans.patrolling import PatrollingFlightPlan
 from game.ato.flightplans.planningerror import PlanningError
 from game.ato.flighttype import FlightType
@@ -27,7 +27,7 @@ from game.settings import AutoAtoBehavior
 from game.sim import GameUpdateEvents
 from game.squadrons import Squadron
 from game.theater import Player
-from game.theater.theatergroundobject import TheaterGroundObject
+from game.theater.theatergroundobject import IadsGroundObject, TheaterGroundObject
 from game.warcommander.decide import PassResult, run_pass
 from game.warcommander.limit import aircraft_up
 from game.warcommander.needs import Need, NeedKey, NeedKind
@@ -291,15 +291,35 @@ def test_every_reason(
     assert game.settings.auto_ato_behavior is AutoAtoBehavior.Default
 
 
+SEAD_TASKS = [FlightType.SEAD_ESCORT, FlightType.SEAD_SWEEP, FlightType.SEAD]
+
+
+def lone_dead(game: Game, *tasks: FlightType) -> tuple[Squadron, NeedKey]:
+    """Blue's only aircraft: a squadron for the attack on a SAM site, and for these
+    tasks. That site is all it may attack."""
+    disband_all(game)
+    striker = blue_squadron(game, FlightType.STRIKE)
+    equip(game, striker, 30, FlightType.DEAD, *tasks)
+    game.settings.commander_limit_blue = 200
+    dead = next(
+        s.need
+        for s in only(game, NeedKind.DEAD)
+        if isinstance(s.need.target, IadsGroundObject)
+        and s.need.target.has_live_radar_sam
+    )
+    side(game).forbidden_targets = {
+        s.need.key.target for s in side(game).statuses if s.need.key != dead.key
+    }
+    return striker, dead.key
+
+
 @pytest.mark.parametrize(
     "missing, said",
     [
-        ([FlightType.SEAD], "SEAD"),
-        (
-            [FlightType.SEAD_ESCORT, FlightType.SEAD_SWEEP],
-            "SEAD Escort and SEAD Sweep",
-        ),
+        (SEAD_TASKS, "SEAD Escort"),
         ([FlightType.ESCORT], "fighter escort"),
+        ([FlightType.SEAD_ESCORT, FlightType.ESCORT], "fighter escort"),
+        ([*SEAD_TASKS, FlightType.ESCORT], "SEAD Escort and fighter escort"),
     ],
 )
 def test_missing_escorts_are_named(
@@ -308,30 +328,193 @@ def test_missing_escorts_are_named(
     missing: list[FlightType],
     said: str,
 ) -> None:
-    """A squadron for the attack on a SAM site and one for the escorts there are."""
-    disband_all(game)
-    tasks = {
-        FlightType.SEAD,
-        FlightType.SEAD_ESCORT,
-        FlightType.SEAD_SWEEP,
-        FlightType.ESCORT,
-    }
-    striker = blue_squadron(game, FlightType.STRIKE)
-    equip(game, striker, 12, FlightType.DEAD, *(tasks - set(missing)))
-    game.settings.commander_limit_blue = 200
-    key = only(game, NeedKind.DEAD)[0].need.key
-    side(game).forbidden_targets = {
-        s.need.key.target for s in side(game).statuses if s.need.key != key
-    }
+    """The others there are."""
+    tasks = {*SEAD_TASKS, FlightType.ESCORT} - set(missing)
+    _, key = lone_dead(game, *tasks)
     caplog.clear()
 
     with caplog.at_level(logging.INFO, "game.warcommander"):
         decide(game)
 
     assert status(game, key).reason is Reason.NO_ESCORT
-    assert status(game, key).missing == tuple(missing)
+    names = {FlightType.SEAD_ESCORT: "SEAD Escort", FlightType.ESCORT: "fighter escort"}
+    assert " and ".join(names[t] for t in status(game, key).missing) == said
     [line] = [r.message for r in caplog.records if " pass" in r.message]
     assert f"1 NO_ESCORT ({said})" in line
+
+
+def test_one_sead_flight_is_enough(game: Game) -> None:
+    """The others come with the aircraft that are left."""
+    striker, key = lone_dead(game, *SEAD_TASKS, FlightType.ESCORT)
+    [full] = decide(game).added
+    needed = sum(f.count for f in full.flights)
+    assert {f.flight_type for f in full.flights} > set(SEAD_TASKS)
+
+    def sead(aircraft: int) -> set[FlightType]:
+        """The SEAD flights of the package that so many aircraft fly."""
+        for planned in list(game.blue.ato.packages):
+            forget(game, planned)
+        side(game).cooldowns.clear()
+        equip(game, striker, aircraft, *striker.auto_assignable_mission_types)
+        decide(game)
+        package = status(game, key).package
+        if package is None:
+            assert status(game, key).missing == (FlightType.ESCORT,)
+            return set()
+        tasks = [f.flight_type for f in package.flights]
+        assert FlightType.ESCORT in tasks
+        return set(tasks) & set(SEAD_TASKS)
+
+    assert sead(needed) == set(SEAD_TASKS)
+    assert sead(needed - 1) == {FlightType.SEAD_ESCORT, FlightType.SEAD_SWEEP}
+    assert sead(needed - 4) == {FlightType.SEAD_ESCORT}
+    assert sead(needed - 5) == set()
+
+
+def nobody(game: Game) -> None:
+    for squadron in game.blue.air_wing.iter_squadrons():
+        squadron.auto_assignable_mission_types.discard(FlightType.SEAD_ESCORT)
+
+
+def none_free(game: Game) -> None:
+    """The squadrons that fly SEAD escorts have no aircraft."""
+    assert game.blue.air_wing.can_auto_plan(FlightType.SEAD_ESCORT)
+
+
+def helicopters(game: Game) -> None:
+    """They do not escort planes."""
+    squadron = next(
+        s for s in game.blue.air_wing.iter_squadrons() if s.aircraft.helicopter
+    )
+    equip(game, squadron, 8, FlightType.SEAD_ESCORT)
+
+
+@pytest.mark.parametrize("sead_escorts", [nobody, none_free, helicopters])
+@pytest.mark.parametrize("sead", [FlightType.SEAD_SWEEP, FlightType.SEAD])
+def test_the_sead_flight_is_one_that_can_fly(
+    game: Game, sead_escorts: Callable[[Game], None], sead: FlightType
+) -> None:
+    lone_dead(game, sead, FlightType.ESCORT)
+    sead_escorts(game)
+
+    [package] = decide(game).added
+
+    tasks = [f.flight_type for f in package.flights]
+    assert set(tasks) == {FlightType.DEAD, sead, FlightType.ESCORT}
+
+
+@pytest.mark.parametrize("others", [[], [FlightType.SEAD]])
+def test_sead_flight_without_a_route(
+    game: Game, monkeypatch: pytest.MonkeyPatch, others: list[FlightType]
+) -> None:
+    """Another SEAD flight goes instead, or the package without it."""
+
+    def fail(*_args: Any) -> None:
+        raise PlanningError("no route")
+
+    monkeypatch.setattr(seadsweep.Builder, "layout", fail)
+    required = others or [FlightType.SEAD_ESCORT]
+    tasks = [FlightType.SEAD_SWEEP, *required, FlightType.ESCORT]
+    lone_dead(game, *tasks)
+
+    [package] = decide(game).added
+
+    assert {f.flight_type for f in package.flights} == {
+        FlightType.DEAD,
+        *required,
+        FlightType.ESCORT,
+    }
+
+
+@pytest.mark.parametrize(
+    "room, sead",
+    [
+        (12, SEAD_TASKS),
+        (10, [FlightType.SEAD_ESCORT, FlightType.SEAD_SWEEP]),
+        (8, [FlightType.SEAD_ESCORT]),
+        (7, []),
+    ],
+)
+@pytest.mark.parametrize("in_use", [0, 4])
+def test_other_sead_flights_stay_where_room_is_short(
+    game: Game, room: int, sead: list[FlightType], in_use: int
+) -> None:
+    """The offence share has so much room for a package of 12, 8 of which it needs."""
+    striker, key = lone_dead(game, *SEAD_TASKS, FlightType.ESCORT)
+    if in_use:
+        other = next(
+            s.need.target
+            for s in side(game).statuses
+            if s.need.key.kind is NeedKind.DEAD and s.need.key != key
+        )
+        package = Package(other, game.db.flights)
+        package.add_flight(
+            Flight(package, striker, in_use, FlightType.DEAD, StartType.COLD, None)
+        )
+        package.flights[0].recreate_flight_plan()
+        package.set_tot_asap(clock(game, 0))
+        game.blue.ato.add_package(package)
+    game.settings.commander_limit_blue = math.ceil((room + in_use) / 0.6)
+
+    decide(game)
+
+    planned = status(game, key).package
+    if not sead:
+        assert planned is None
+        assert status(game, key).reason is Reason.SHARE
+        return
+    assert planned is not None
+    assert {f.flight_type for f in planned.flights} == {
+        FlightType.DEAD,
+        FlightType.ESCORT,
+        *sead,
+    }
+    assert side(game).holding_since is None, "nothing below has to wait"
+
+
+@pytest.mark.parametrize(
+    "fighters, share, escorted, caps",
+    [
+        (0, True, False, 0),
+        (3, True, False, 1),  # the escort would leave one: no CAP
+        (4, True, True, 1),
+        (3, False, True, 0),  # no CAP may be planned, whoever is free
+    ],
+)
+def test_awacs_escort_spares_the_cap(
+    game: Game, fighters: int, share: bool, escorted: bool, caps: int
+) -> None:
+    """One base needs a CAP."""
+    disband_all(game)
+    equip(game, blue_squadron(game, FlightType.AEWC), 2, FlightType.AEWC)
+    squadron = blue_squadron(game, FlightType.BARCAP)
+    equip(game, squadron, fighters, FlightType.ESCORT, FlightType.BARCAP)
+    awacs, _, *others = only(game, NeedKind.AWACS, NeedKind.CAP)
+    side(game).forbidden_targets = {s.need.key.target for s in others}
+    game.settings.commander_limit_blue = 30 if share else 3
+
+    added = decide(game).added
+
+    tasks = [f.flight_type for f in added[0].flights]
+    assert added[0].need == awacs.need.key
+    assert tasks == [FlightType.AEWC] + [FlightType.ESCORT] * escorted
+    assert len(added[1:]) == caps
+
+
+def test_awacs_keeps_its_escort_with_fighters_to_spare(game: Game) -> None:
+    """Many CAPs are due, but defence has a place for one."""
+    disband_all(game)
+    equip(game, blue_squadron(game, FlightType.AEWC), 2, FlightType.AEWC)
+    squadron = blue_squadron(game, FlightType.BARCAP)
+    equip(game, squadron, 4, FlightType.ESCORT, FlightType.BARCAP)
+    assert len(only(game, NeedKind.AWACS, NeedKind.CAP)) > 3
+    game.settings.commander_limit_blue = 4
+
+    awacs, cap = decide(game).added
+
+    tasks = [f.flight_type for f in awacs.flights]
+    assert tasks == [FlightType.AEWC, FlightType.ESCORT]
+    assert [f.flight_type for f in cap.flights] == [FlightType.BARCAP]
 
 
 def test_blocked_strike_after_its_site_dies(game: Game) -> None:
@@ -653,11 +836,12 @@ def test_places_held_for_a_big_package(game: Game) -> None:
     squadron = blue_squadron(game, FlightType.STRIKE)
     taken = let_wait(game, others[-1], squadron, 2, FlightType.STRIKE)
 
-    # Offence may hold one aircraft less than the DEAD and what is taken.
+    # Offence may hold one aircraft less than what the DEAD needs and what is taken.
     game.settings.commander_limit_blue = 200
     side(game).forbidden_kinds.add(NeedKind.STRIKE)
     [dead] = decide(game).added
-    places = sum(f.count for f in dead.flights) + 2 - 1
+    needed = [f.count for f in dead.flights if f.flight_type not in SEAD_TASKS[1:]]
+    places = sum(needed) + 2 - 1
     forget(game, dead)
     side(game).forbidden_kinds.remove(NeedKind.STRIKE)
     game.settings.commander_limit_blue = math.ceil(places / 0.6)

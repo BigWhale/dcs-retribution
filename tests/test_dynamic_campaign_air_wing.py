@@ -88,7 +88,7 @@ def test_dynamic_campaign_loaded_keeps_held_aircraft_and_pilots(
 def test_dynamic_campaign_starting_mission_keeps_pilots_free(
     saved_games: Path, tmp_path: Path
 ) -> None:
-    """The starting mission parks the untasked aircraft; they hold no pilot."""
+    """The untasked aircraft of the starting mission hold no pilot."""
     game = new_game(dynamic=True, squadrons_start_full=True)
     flight = plan_by_hand(game, 2)
     pilots = [p for p in flight.roster.iter_pilots() if p is not None]
@@ -100,7 +100,7 @@ def test_dynamic_campaign_starting_mission_keeps_pilots_free(
         free = [p for p in s.active_pilots if not any(p is q for q in pilots)]
         assert s.available_pilots == free, s
     # A flight created as the Create flight dialog does, as big as the airfield
-    # squadron that parked the most aircraft can crew, has all its pilots.
+    # squadron with the most untasked aircraft can crew, has all its pilots.
     squadron = max(
         (
             s

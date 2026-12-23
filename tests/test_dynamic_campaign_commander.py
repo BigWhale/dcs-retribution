@@ -412,14 +412,14 @@ class Airborne(War):
         *tasks: FlightType,
         start_type: StartType = StartType.IN_FLIGHT,
     ) -> Package:
-        """A package of blue's commander in the ATO, a pair for each task, all
-        of which start at `start`."""
+        """A package of blue's commander in the ATO, a pair for each task but
+        one AWACS, all of which start at `start`."""
         package = Package(target, self.game.db.flights)
         package.need = need
         for task in tasks:
-            package.add_flight(
-                Flight(package, self.squadron(task), 2, task, start_type, None)
-            )
+            count = 1 if task is FlightType.AEWC else 2
+            squadron = self.squadron(task, count)
+            package.add_flight(Flight(package, squadron, count, task, start_type, None))
         for flight in package.flights:
             flight.recreate_flight_plan()
         begin = self.game.conditions.start_time + timedelta(seconds=start)
@@ -449,13 +449,13 @@ class Airborne(War):
         tasks = [FlightType.BARCAP] * pairs
         return self.plan(need.key, need.target, start, *tasks, start_type=start_type)
 
-    def squadron(self, task: FlightType) -> Squadron:
+    def squadron(self, task: FlightType, aircraft: int = 2) -> Squadron:
         return next(
             s
             for s in self.game.blue.air_wing.iter_squadrons()
             if s.capable_of(task)
             and not s.aircraft.helicopter
-            and s.untasked_aircraft >= 2
+            and s.untasked_aircraft >= aircraft
         )
 
     def land(self, seq: int, flight: Flight) -> int:
@@ -966,14 +966,40 @@ def test_menu_only_in_debug_mode(
     assert not choose(airborne, waiting, monkeypatch)[REMOVE]
 
 
-def group_of(game: Game, flight: Flight, in_air: int) -> dict[str, Any]:
-    """The flight's group as a snapshot has it, so many of it in the air."""
+def group_of(
+    game: Game,
+    flight: Flight,
+    in_air: int,
+    *km_off: float,
+    player: str = "",
+    rolled: Optional[float] = None,
+) -> dict[str, Any]:
+    """The flight's group as a snapshot has it, so many of it in the air; each of
+    its aircraft so far off the flight's route, on it when not said, or all of them
+    `rolled` metres from their stands at its field. The first may have a player."""
+    corner = min(
+        (w.position for w in flight.flight_plan.waypoints if w.name != "BULLSEYE"),
+        key=lambda position: position.x,
+    )
+    off = dict(enumerate(km_off))
+    field = flight.departure.position
     return {
         "name": flight.live_group_name,
         "cat": 0,
         "side": 2,
         "units": [
-            {"name": name, "type": "Plane", "x": 0.0, "y": 0.0, "inAir": n < in_air}
+            {
+                "name": name,
+                "type": "Plane",
+                "x": (
+                    corner.x - 1000 * off.get(n, 0)
+                    if rolled is None
+                    else field.x + rolled
+                ),
+                "y": corner.y if rolled is None else field.y,
+                "inAir": n < in_air,
+                "player": player if n == 0 else "",
+            }
             for n, name in enumerate(game.live.name_map.flight_units(flight))
         ],
     }
@@ -1010,23 +1036,23 @@ def test_stuck_flight_removed(
         airborne.commander.check()
         airborne.w.wait_for(lambda: not airborne.remover.removing)
 
-    seen(24, 0, 2, 0)
-    airborne.send(205 + 60 * 26)  # without any of them
+    seen(44, 0, 2, 0)
+    airborne.send(205 + 60 * 45.5)  # without any of them
     airborne.commander.check()
     assert not airborne.remover.removing
     # The second has landed, which the log does not say yet.
     game.settings.commander_blue = False
-    seen(27, 0, 0, 0)
+    seen(46, 0, 0, 0)
     assert not commands.despawns, "switched off, it removes nothing"
     game.settings.commander_blue = True
     spawned, flights[0].launched_at = flights[0].launched_at, None
-    seen(27.3, 0, 0, 0)
+    seen(46.3, 0, 0, 0)
     assert not commands.despawns, "nobody saw when it was spawned"
     flights[0].launched_at = spawned
-    seen(27.6, 1, 0, 0)
+    seen(46.6, 1, 0, 0)
     assert not commands.despawns, "one of the pair is in the air"
     commands.despawn_refuse = 503
-    seen(28, 0, 0, 0)
+    seen(47, 0, 0, 0)
     assert len(commands.despawns) == 1
     assert game.blue.ato.packages == [jammed, home, by_hand]
     told = [r.message for r in caplog.records if "503" in r.message]
@@ -1035,17 +1061,210 @@ def test_stuck_flight_removed(
 
     commands.despawn_refuse = None
     if then == "off the ground":
-        seen(29, 2, 0, 0)
-        seen(31, -1, 0, 0)
+        seen(48, 2, 0, 0)
+        seen(50, -1, 0, 0)
         assert len(commands.despawns) == 1
         assert game.blue.ato.packages == [jammed, home, by_hand]
         return
-    seen(31, -1 if then == "gone" else 0, 0, 0)
+    seen(50, -1 if then == "gone" else 0, 0, 0)
     assert commands.despawns[1][0] == {"name": flights[0].live_group_name}
     assert game.blue.ato.packages == [home, by_hand]
+    # It was found at 47 minutes; the second try removed it.
     [line] = [r.message for r in caplog.records if "stuck" in r.message]
     assert line.startswith("Commander: blue: removed CAP ")
+    assert line.endswith(": stuck on the ground 47 min after its spawn")
     assert airborne.reason(jammed.need) is Reason.COOLDOWN
+
+
+def test_astray_flight_removed(
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """More than 200 km off its route, as measured to the line between its points,
+    all of it that has not landed in the air."""
+    caplog.set_level(logging.INFO)
+    astray, by_hand = (airborne.cap(rank, 200, pairs=1) for rank in (0, 1))
+    by_hand.need = None
+    airborne.fly(205)
+    [flight], [other] = astray.flights, by_hand.flights
+    names = game.live.name_map.flight_units(flight)
+    commands.despawns.clear()
+    clock = 205.0
+
+    def seen(*groups: dict[str, Any]) -> int:
+        """How many have been removed after a snapshot with these groups."""
+        nonlocal clock
+        clock += 10
+        airborne.send(clock, *groups)
+        airborne.commander.check()
+        airborne.w.wait_for(lambda: not airborne.remover.removing)
+        return len(commands.despawns)
+
+    assert not seen(group_of(game, flight, 2, 199, 199))
+    assert not seen(group_of(game, flight, 2, 201, 199)), "one is near its route"
+    assert not seen(group_of(game, flight, 1, 201, 201)), "one is on the ground"
+    assert not seen(group_of(game, flight, 2, 201, 201, player="Viper"))
+    missing = group_of(game, flight, 2, 201, 201)
+    del missing["units"][1]
+    assert not seen(missing), "nobody knows where the other is"
+    assert not seen(group_of(game, other, 2, 900, 900)), "planned by hand"
+    assert not seen()
+    game.settings.commander_blue = False
+    assert not seen(group_of(game, flight, 2, 201, 201)), "switched off"
+    game.settings.commander_blue = True
+
+    airborne.entries(entry(1, "dead", unit={"name": names[1], "type": "Plane"}))
+    owned = flight.squadron.owned_aircraft
+    assert seen(group_of(game, flight, 1, 201)) == 1
+
+    assert commands.despawns[0][0] == {"name": flight.live_group_name}
+    assert game.blue.ato.packages == [by_hand]
+    assert flight.squadron is other.squadron
+    assert flight.squadron.owned_aircraft == owned, "no loss but the one shot down"
+    assert flight.squadron.untasked_aircraft == owned - other.count
+    [line] = [r.message for r in caplog.records if "off its route" in r.message]
+    assert line.startswith("Commander: blue: removed CAP ")
+    assert airborne.reason(astray.need) is Reason.COOLDOWN
+
+
+def test_awacs_escort_is_not_astray(
+    airborne: Airborne, game: Game, commands: FakeCommands
+) -> None:
+    """Its own route stays near the base. It is where the AWACS is, and comes home
+    from there when that is lost."""
+    [need] = [
+        s.need
+        for s in game.war.side(BLUE).statuses
+        if s.need.key.kind is NeedKind.AWACS
+    ]
+    tasks = FlightType.AEWC, FlightType.ESCORT
+    package = airborne.plan(need.key, need.target, 200, *tasks)
+    awacs, escort = package.flights
+    airborne.fly(205)
+    for waypoint in awacs.flight_plan.waypoints:
+        waypoint.position = waypoint.position.point_from_heading(180, 300_000)
+    assert up(package) == [True, True]
+    commands.despawns.clear()
+    there = group_of(game, awacs, 1)
+    beside = group_of(game, escort, 2)
+    for unit in beside["units"]:
+        unit |= {axis: there["units"][0][axis] for axis in "xy"}
+
+    airborne.send(215, there, beside)
+    airborne.commander.check()
+    assert not airborne.remover.removing
+
+    model: PackageModel = airborne.model(BLUE).package_models.acquire(package)
+    model.cancel_or_abort_flight(awacs)
+    assert package.flights == [escort]
+    airborne.send(225, beside)
+    airborne.commander.check()
+    assert not airborne.remover.removing
+    assert not commands.despawns
+
+
+@pytest.mark.parametrize("lost", ["astray", "shot down"])
+def test_escort_of_a_gone_awacs_astray(
+    airborne: Airborne, game: Game, commands: FakeCommands, lost: str
+) -> None:
+    """It comes home from where the AWACS was, a way that is on no route any more;
+    one that flies on is removed. A flight plan of one point stops nothing."""
+    [need] = [
+        s.need
+        for s in game.war.side(BLUE).statuses
+        if s.need.key.kind is NeedKind.AWACS
+    ]
+    pointless = airborne.cap(0, 200, pairs=1)
+    tasks = FlightType.AEWC, FlightType.ESCORT
+    package = airborne.plan(need.key, need.target, 200, *tasks)
+    awacs, escort = package.flights
+    airborne.fly(205)
+    for waypoint in awacs.flight_plan.waypoints:
+        waypoint.position = waypoint.position.point_from_heading(180, 600_000)
+    commands.despawns.clear()
+    [unrouted] = pointless.flights
+    nowhere = group_of(game, unrouted, 2)
+    plan, point = type(unrouted.flight_plan), unrouted.flight_plan.waypoints[0]
+    clock = 205.0
+
+    def seen(*groups: dict[str, Any]) -> list[str]:
+        """What has been removed after a snapshot with these groups."""
+        nonlocal clock
+        clock += 10
+        airborne.send(clock, nowhere, *groups)
+        airborne.commander.check()
+        airborne.w.wait_for(lambda: not airborne.remover.removing)
+        return [despawn[0]["name"] for despawn in commands.despawns]
+
+    def escort_at(share: float) -> dict[str, Any]:
+        """The escort so far on its way home from the AWACS's station."""
+        group = group_of(game, escort, 2)
+        home = escort.arrival.position
+        for unit in group["units"]:
+            unit["x"] = station["x"] + share * (home.x - station["x"])
+            unit["y"] = station["y"] + share * (home.y - station["y"])
+        return group
+
+    [station] = group_of(game, awacs, 1)["units"]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(plan, "waypoints", property(lambda _: [point]))
+        gone = []
+        if lost == "astray":
+            gone = [awacs.live_group_name]
+            assert seen(group_of(game, awacs, 1, 1000), escort_at(0)) == gone
+        else:
+            model: PackageModel = airborne.model(BLUE).package_models.acquire(package)
+            model.cancel_or_abort_flight(awacs)
+        assert package.flights == [escort]
+
+        for share in (0, 0.25, 0.5, 0.75, 1):
+            assert seen(escort_at(share)) == gone
+        name = escort.live_group_name
+        assert seen(group_of(game, escort, 2, 1500, 1500)) == [*gone, name]
+    assert package not in game.blue.ato.packages
+
+
+@pytest.mark.parametrize("field", ["quiet", "queue", "take-off", "unseen", "starting"])
+def test_jammed_flight_removed(
+    airborne: Airborne, game: Game, commands: FakeCommands, field: str
+) -> None:
+    """The flight rolls 3 minutes after its spawn, then stands still; `field` is
+    what else its airfield shows. It is removed after 5 quiet minutes."""
+    package = airborne.cap(0, 200, pairs=1, start_type=StartType.COLD)
+    [flight] = package.flights
+    airborne.fly(205)
+    assert flight.launched
+    commands.despawns.clear()
+    at = flight.departure.position
+
+    def other(name: str, x: float, in_air: bool = False) -> dict[str, Any]:
+        unit = {"name": name, "type": "Su-25", "x": at.x + x, "y": at.y}
+        return {"name": name, "cat": 0, "side": 2, "units": [unit | {"inAir": in_air}]}
+
+    removed_at: Optional[float] = None
+    for step in range(0, 24):  # to 11.5 minutes after the spawn
+        minutes = step / 2
+        if field == "unseen" and 4 <= minutes < 8:
+            continue
+        rolled = 300.0 if minutes >= 3 and field != "starting" else 0.0
+        airborne.send(
+            205 + 60 * minutes,
+            group_of(game, flight, 0, rolled=rolled),
+            other("Parked", 500),
+            other("Queue", 600 + (20 * (step // 2) if field == "queue" else 0)),
+            other("Leaving", 900, in_air=field == "take-off" and minutes >= 6),
+        )
+        airborne.commander.check()
+        airborne.w.wait_for(lambda: not airborne.remover.removing)
+        if commands.despawns:
+            removed_at = minutes
+            break
+    # Unseen for 4 minutes: what moved then is not known, so it counts afresh.
+    expected = {"quiet": 8, "queue": None, "take-off": 11, "unseen": None}
+    assert removed_at == expected.get(field)
+    assert (package in game.blue.ato.packages) == (removed_at is None)
 
 
 def table_rows(panel: SidePanel) -> list[list[str]]:

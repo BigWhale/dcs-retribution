@@ -71,7 +71,6 @@ if TYPE_CHECKING:
     from game.ato.flightmember import FlightMember
     from game.ato.flightstate import FlightState
     from game.dcs.groundunittype import GroundUnitType
-    from game.squadrons import Squadron
     from game.theater import ControlPoint
     from game.unitmap import UnitMap
 
@@ -217,13 +216,6 @@ class RestorePlacement:
             key: deque(s for spots in groups.values() for s in spots)
             for key, groups in front.items()
         }
-
-    def parked(self, squadron: Squadron) -> int:
-        """The squadron's aircraft but the resumed ones."""
-        flying = sum(
-            len(p.members) for p in self.plans if p.state.flight.squadron is squadron
-        )
-        return max(0, squadron.owned_aircraft - flying)
 
     def place_ground(self, mission: Mission, unit_map: UnitMap) -> None:
         """Places the generated theater units, ships, convoys and cargo ships

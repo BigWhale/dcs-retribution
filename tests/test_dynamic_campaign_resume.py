@@ -48,7 +48,6 @@ from game.companionlink.resume import (
 )
 from game.data.weapons import Weapon
 from game.game import Game
-from game.squadrons import Squadron
 from game.theater import Airfield
 from game.utils import meters
 from tests.conftest import plan_by_hand, squadrons
@@ -58,7 +57,6 @@ from tests.test_dynamic_campaign_restore import (  # noqa: F401
     begun,
     launch,
     own,
-    parked_per_squadron,
     read_miz,
     red_squadron,
     running,
@@ -308,12 +306,6 @@ def written_group(mission: Mission, flight: Flight) -> FlyingGroup[Any]:
     return group
 
 
-def parked(game: Game, squadron: Squadron) -> int:
-    written = game.live.written_map
-    assert written is not None
-    return parked_per_squadron(game, written)[squadron]
-
-
 def to_racetrack(flight: Flight) -> dict[str, dict[str, Any]]:
     """The flight's two aircraft halfway to the racetrack's start, apart."""
     points = lay_out(flight)
@@ -361,7 +353,6 @@ def test_resumed_flight_written(own: Game, start_miz: Path, tmp_path: Path) -> N
     assert flight.count == 2
     assert flight.state is state
     assert (result.in_air, result.resumed) == (1, 2)
-    assert parked(own, squadron) == squadron.owned_aircraft - 2
 
 
 def task_ids(tasks: Any) -> Iterator[str]:
@@ -429,7 +420,6 @@ def test_mixed_flight_resumes_the_airborne(
     assert squadron.untasked_aircraft == squadron.owned_aircraft - held
     for pilot in pilots[1:]:
         assert any(p is pilot for p in squadron.available_pilots)
-    assert parked(own, squadron) == squadron.owned_aircraft - 1
 
 
 def test_unit_without_fuel_gets_planned_fuel(
@@ -719,4 +709,3 @@ def test_second_restore_resumes_the_same_aircraft(
     assert (second.in_air, second.resumed, second.again) == (1, 1, 0)
     assert flight.launched and flight.count == 1
     assert list(flight.roster.iter_pilots()) == [pilots[1]]
-    assert parked(own, squadron) == squadron.owned_aircraft - 1

@@ -7,11 +7,12 @@ north and `y` east, the frame of pydcs's `Point`).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Optional
 
 import pytest
-from dcs.planes import F_16C_50, FA_18C_hornet
-from dcs.terrain import Airport, PersianGulf
+from dcs.planes import F_16C_50, FA_18C_hornet, Su_27
+from dcs.terrain import Airport, Caucasus, PersianGulf
 from dcs.terrain.terrain import ParkingSlot
 
 from game.companionlink.parking import ParkingClaims, ParkingPlan, plan_parking
@@ -91,13 +92,19 @@ def free(airport: Airport) -> list[ParkingSlot]:
     return airport.free_parking_slots(F_16C_50)
 
 
+def red(units: list[LiveUnit]) -> list[LiveUnit]:
+    return [replace(u, side=RED) for u in units]
+
+
 def test_spares_first_then_free_slots(airport: Airport) -> None:
     slots = free(airport)
-    a, b = slots[10], slots[11]
+    # Side by side, with free slots on both sides of them.
+    a, b = slots[7], slots[8]
     big = slots[20:24]
-    # A slot an earlier generator run marked as used: the live mission says it
-    # is free, and the mark is still there afterwards.
-    slots[0].unit_id = 99
+    # Slots an earlier generator run marked as used: the live mission says they
+    # are free, and the marks are still there afterwards.
+    for s in slots:
+        s.unit_id = 99
     units = [unit("Spare A", a)]
     units += [unit("Big", s, n=i) for i, s in enumerate(big, start=1)]
     units += [unit("Spare B", b)]
@@ -108,11 +115,10 @@ def test_spares_first_then_free_slots(airport: Airport) -> None:
 
     assert plan == ParkingPlan(
         airport_id=airport.id,
-        slots=[a, b, slots[0], slots[1]],
+        slots=[a, b, slots[5], slots[6]],
         despawn=["Spare A", "Spare B"],
     )
-    assert slots[0].unit_id == 99
-    assert all(s.unit_id is None for s in airport.parking_slots if s is not slots[0])
+    assert all(s.unit_id == (99 if s in slots else None) for s in airport.parking_slots)
 
 
 def test_only_spares_are_taken(airport: Airport) -> None:
@@ -151,14 +157,15 @@ def test_only_spares_are_taken(airport: Airport) -> None:
         ParkingClaims(),
     )
 
-    assert plan == ParkingPlan(
-        airport_id=airport.id, slots=[slots[6], slots[7]], despawn=[]
-    )
+    assert plan is not None
+    assert plan.despawn == []
+    assert not any(s in taken for s in plan.slots)
 
 
 def test_occupied_slots_not_free(airport: Airport) -> None:
-    slots = free(airport)
-    c, d = slots[0], slots[1]
+    empty = plan_parking(airport, F_16C_50, 2, BLUE, snapshot([]), (), ParkingClaims())
+    assert empty is not None
+    c, d = empty.slots
     units = [static("Tent", c), unit("Hornet", d, type=FA_18C_hornet.id)]
 
     plan = plan_parking(
@@ -166,25 +173,26 @@ def test_occupied_slots_not_free(airport: Airport) -> None:
     )
 
     assert plan is not None
-    assert plan.slots == [slots[2], slots[3]]
     assert c not in plan.slots and d not in plan.slots
 
 
 def test_claimed_spots_and_spent_spares_skipped(airport: Airport) -> None:
     slots = free(airport)
-    a, b = slots[10], slots[11]
+    a, b = slots[7], slots[8]
     units = [unit("Spare A", a), unit("Spare B", b)]
+    # Room for two flights of 3 in a row, and no more.
+    units += [static("Tent", s) for s in slots if s not in slots[3:9]]
     claims = ParkingClaims()
 
     first = plan_parking(airport, F_16C_50, 3, BLUE, snapshot(units), (), claims)
     assert first is not None
-    assert first.slots == [a, b, slots[0]]
+    assert first.slots == [a, b, slots[6]]
     claims.claim(first, "Uzi 1")
 
     second = plan_parking(airport, F_16C_50, 3, BLUE, snapshot(units), (), claims)
     assert second is not None
     assert second.despawn == []
-    assert second.slots == [slots[1], slots[2], slots[3]]
+    assert second.slots == [slots[3], slots[4], slots[5]]
     assert not {s.crossroad_idx for s in first.slots} & {
         s.crossroad_idx for s in second.slots
     }
@@ -260,3 +268,51 @@ def test_not_enough_spots_is_none(airport: Airport) -> None:
     )
 
     assert plan is None
+
+
+def test_a_flight_stands_together() -> None:
+    # Two spares 2.3 km apart, at the two ends of Kutaisi, as flown: DCS held
+    # the field until the far wingman had taxied past.
+    airport = Caucasus().airports["Kutaisi"]
+    slots = {s.slot_name: s for s in airport.free_parking_slots(Su_27)}
+    spares = [
+        unit("Spare 54", slots["54"], type=Su_27.id),
+        unit("Spare 13", slots["13"], type=Su_27.id),
+    ]
+
+    plan = plan_parking(
+        airport, Su_27, 2, RED, snapshot(red(spares)), (), ParkingClaims()
+    )
+
+    # One spare and the slot beside it, 120 m away. 14, nearer to 13, is a wide
+    # one that a bomber may need.
+    assert plan == ParkingPlan(
+        airport_id=airport.id, slots=[slots["54"], slots["52"]], despawn=["Spare 54"]
+    )
+
+
+def test_far_apart_if_nothing_closer_is_free() -> None:
+    airport = Caucasus().airports["Kutaisi"]
+    slots = {s.slot_name: s for s in airport.free_parking_slots(Su_27)}
+    spares = [
+        unit("Spare 54", slots["54"], type=Su_27.id),
+        unit("Spare 13", slots["13"], type=Su_27.id),
+    ]
+    tents = [static(n, s) for n, s in slots.items() if n not in ("54", "13", "26")]
+
+    pair = plan_parking(
+        airport, Su_27, 2, RED, snapshot(red(spares + tents)), (), ParkingClaims()
+    )
+    three = plan_parking(
+        airport, Su_27, 3, RED, snapshot(red(spares + tents)), (), ParkingClaims()
+    )
+
+    # The closest two of the three left; all three when all are needed.
+    assert pair == ParkingPlan(
+        airport_id=airport.id, slots=[slots["13"], slots["26"]], despawn=["Spare 13"]
+    )
+    assert three == ParkingPlan(
+        airport_id=airport.id,
+        slots=[slots["54"], slots["13"], slots["26"]],
+        despawn=["Spare 54", "Spare 13"],
+    )

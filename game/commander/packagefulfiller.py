@@ -8,6 +8,7 @@ from typing import Dict, Iterable, Optional, Set, TYPE_CHECKING
 
 from game.ato.airtaaskingorder import AirTaskingOrder
 from game.ato.closestairfields import ObjectiveDistanceCache
+from game.ato.flightplans.planningerror import PlanningError
 from game.ato.flighttype import FlightType
 from game.ato.package import Package
 from game.commander.missionproposals import EscortType, ProposedFlight, ProposedMission
@@ -223,7 +224,7 @@ class PackageFulfiller:
         missing_types: Set[FlightType] = set()
         escorts = []
         for proposed_flight in mission.flights:
-            if proposed_flight.escort_type is not None:
+            if proposed_flight.escort_type is not None or proposed_flight.optional:
                 # Escorts are planned after the primary elements of the package.
                 # If the package does not need escorts they may be pruned.
                 escorts.append(proposed_flight)
@@ -270,15 +271,18 @@ class PackageFulfiller:
 
         needed_escorts = self.check_needed_escorts(builder)
         for escort in escorts:
-            # This list was generated from the not None set, so this should be
-            # impossible.
-            assert escort.escort_type is not None
-            if needed_escorts[escort.escort_type] and self.can_plan_escort(
-                escort.escort_type
+            # Without a type it is an optional flight, wanted whatever the threat.
+            if escort.escort_type is None or (
+                needed_escorts[escort.escort_type]
+                and self.can_plan_escort(escort.escort_type)
             ):
                 with tracer.trace("Flight planning"):
                     self.plan_flight(
-                        mission, escort, builder, missing_types, purchase_multiplier
+                        mission,
+                        escort,
+                        builder,
+                        set() if escort.optional else missing_types,
+                        purchase_multiplier,
                     )
 
         # Check again for unavailable aircraft. If the escort was required and
@@ -295,11 +299,17 @@ class PackageFulfiller:
             return None
 
         package = builder.build()
+        optional = {escort.task for escort in escorts if escort.optional}
         # Add flight plans for escorts.
-        for flight in package.flights:
-            if not flight.flight_plan.waypoints:
-                with tracer.trace("Flight plan population"):
-                    flight.recreate_flight_plan()
+        for flight in list(package.flights):
+            try:
+                if not flight.flight_plan.waypoints:
+                    with tracer.trace("Flight plan population"):
+                        flight.recreate_flight_plan()
+            except PlanningError:
+                if flight.flight_type not in optional:
+                    raise
+                package.remove_flight(flight)
 
         if package.has_players and self.player_missions_asap:
             package.auto_asap = True

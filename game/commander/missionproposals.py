@@ -36,6 +36,10 @@ class ProposedFlight:
 
     preferred_type: Optional[AircraftType] = field(default=None)
 
+    #: The package flies without this flight when no aircraft are left for it, or it
+    #: has no flight plan. Only a dynamic campaign's commanders propose such flights.
+    optional: bool = field(default=False)
+
     def __str__(self) -> str:
         return f"{self.task} {self.num_aircraft} ship"
 

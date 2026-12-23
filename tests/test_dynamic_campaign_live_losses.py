@@ -173,9 +173,8 @@ def test_starting_mission_has_marker_and_name_map(started: Started) -> None:
         cast(ZoneShape, m.trigger_zone).corners is not None
         for m in name_map.scenery_objects.values()
     )
-    parked = [u for u in name_map.aircraft.values() if u.flight is not started.planned]
-    assert parked
-    assert all(u.pilot is None for u in parked)
+    idle = [u for u in name_map.aircraft.values() if u.flight is not started.planned]
+    assert not idle, "the airfields are clear"
     # The flight planned by hand keeps its pilots.
     planned = name_map.flight_units(started.planned)
     assert len(planned) == 2
@@ -1351,26 +1350,6 @@ def test_finished_flight_landed_aircraft_holds_no_pilot(live: Live) -> None:
     assert squadron.owned_aircraft == owned - 1
     assert wing.alive
     assert [p for p in squadron.current_roster if not p.alive] == [lead]
-
-
-def test_parked_aircraft_destroyed(live: Live) -> None:
-    game = live.game
-    name, parked = next(
-        (n, u)
-        for n, u in game.live.name_map.aircraft.items()
-        if u.pilot is None and u.flight.squadron.player.is_red
-    )
-    squadron = parked.flight.squadron
-    owned = squadron.owned_aircraft
-    pilots = list(squadron.available_pilots)
-
-    batch = apply_entries(game, [log(1, "dead", name, category="plane")])
-    settle(game, batch)
-
-    assert squadron.owned_aircraft == owned - 1
-    assert squadron.available_pilots == pilots
-    assert all(p.alive for p in squadron.current_roster)
-    assert batch.finished == []
 
 
 def isolated_circle(game: Game) -> ZoneShape:

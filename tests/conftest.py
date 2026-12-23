@@ -131,7 +131,7 @@ def save_and_load(game: Game, path: Path) -> Game:
 
 
 def generate_starting_mission(game: Game, folder: Path) -> MissionSimulation:
-    """Writes the mission as Begin Campaign does, parked aircraft and all."""
+    """Writes the mission as Begin Campaign does."""
     sim = MissionSimulation(game)
     sim.begin_simulation()
     sim.generate_miz(folder / "start.miz")

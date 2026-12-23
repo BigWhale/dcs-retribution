@@ -19,6 +19,7 @@ from ..radio.RadioFrequencyContainer import RadioFrequencyContainer
 from ..radio.radios import RadioFrequency
 
 if TYPE_CHECKING:
+    from game.ato.flightwaypoint import FlightWaypoint
     from game.theater import ControlPoint, MissionTarget
     from game.warcommander.needs import NeedKey
 
@@ -67,6 +68,8 @@ class Package(RadioFrequencyContainer):
         # A flight of it was launched into the running mission and has left the
         # package since. Those still in it are asked themselves.
         self.begun = False
+        # The waypoints of those flights.
+        self.past_waypoints: list[FlightWaypoint] = []
         # One of its aircraft has been in the air, in the dynamic campaign's running
         # mission.
         self.flown = False
@@ -163,6 +166,7 @@ class Package(RadioFrequencyContainer):
         self.flights.remove(flight)
         if flight.launched:
             self.begun = True
+            self.past_waypoints += flight.flight_plan.waypoints
         self._db.remove(flight.id)
         flight.return_pilots_and_aircraft()
         if flight.cargo is not None:

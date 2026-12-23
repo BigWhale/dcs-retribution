@@ -35,12 +35,13 @@ and the ATO at each check, not taken from the launcher's signals, which come onc
 a dialog or a commander switched off may put the cancelling off.
 
 Each new snapshot is searched for commander flights that never got off the ground
-(`flightstatus.stuck`): they are removed from the mission (`FlightRemover`), or they
-would hold their places under the limit for good. One that cannot be removed is
-tried again after `RETRY_AFTER`, also when the snapshots do not show it any more:
-the answer to the first try may be all that was lost. Every check also frees the
-aircraft of both sides whose turnaround is over, those of flights planned by hand
-too, whether or not a commander is switched on.
+(`flightstatus.stuck`) or have left their route for good (`flightstatus.astray`):
+they are removed from the mission (`FlightRemover`), or they would hold their places
+under the limit for good. One that cannot be removed is tried again after
+`RETRY_AFTER`, also when the snapshots do not show it any more: the answer to the
+first try may be all that was lost. Every check also frees the aircraft of both sides
+whose turnaround is over, those of flights planned by hand too, whether or not a
+commander is switched on.
 
 A commander that is switched off cancels and removes nothing. Its packages go on:
 they are still held to the limit, released when they fit, and a failed launch is
@@ -49,8 +50,8 @@ until the user presses Launch, and is cancelled when the commander is switched o
 again.
 
 A package shown in the package dialog, or with a flight in the edit-flight dialog,
-is neither cancelled, moved nor removed as stuck; a check or pass after the dialog
-has closed does that.
+is neither cancelled, moved nor removed as stuck or astray; a check or pass after the
+dialog has closed does that.
 
 What the user forbids in the War window (`qt_ui.windows.WarWindow`) also cancels the
 commander's waiting packages for it at once (`cancel_forbidden`), whether or not a
@@ -73,10 +74,13 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot
 
 from game import Game
 from game.ato.flight import Flight
+from game.ato.flighttype import FlightType
 from game.ato.package import Package
 from game.companionlink.flightstatus import (
-    STUCK_AFTER,
+    ASTRAY,
     FlightStatus,
+    GroundWatch,
+    astray,
     status_of,
     stuck,
 )
@@ -87,6 +91,7 @@ from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.warcommander.decide import COOLDOWN, run_pass
 from game.warcommander.limit import STANDBY, expired, has_begun, release
+from game.warcommander.needs import NeedKind
 from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
@@ -104,7 +109,7 @@ BLUE_AFTER = timedelta(minutes=2.5)
 #: Mission time between a side's extra passes, at least.
 EXTRA_INTERVAL = timedelta(minutes=1)
 #: Mission time from a commander's failed launch to its second try, and between
-#: the tries to remove a stuck flight.
+#: the tries to remove a stuck or astray flight.
 RETRY_AFTER = timedelta(minutes=2)
 #: A pass slower than this many milliseconds is logged as a warning.
 SLOW_MS = 1000
@@ -140,6 +145,15 @@ class _Times:
         self.wanted = False
 
 
+@dataclass
+class _Removal:
+    """A flight to be removed from the mission."""
+
+    why: str
+    #: When to try again.
+    retry_at: datetime
+
+
 class WarCommander(QObject):
     #: A Player whose pass has ended, the ATO's lists and the map told.
     passed = Signal(object)
@@ -167,10 +181,12 @@ class WarCommander(QObject):
         self._retries: dict[Flight, Optional[datetime]] = {}
         # A launch was tried again at this check.
         self._retried = False
-        # The snapshot last searched for stuck flights.
+        # The snapshot last searched for stuck and astray flights.
         self._searched: Optional[LiveSnapshot] = None
-        # The flights found stuck: when to try again to remove them.
-        self._stuck: dict[Flight, datetime] = {}
+        # What it and those before it showed moving at the airfields.
+        self._watch = GroundWatch()
+        # Those found.
+        self._removals: dict[Flight, _Removal] = {}
         remover.removed.connect(self._on_removed)
         losses.war_changed.connect(self._want_passes)
         self._timer = QTimer(self)
@@ -190,7 +206,7 @@ class WarCommander(QObject):
         self._times = {}
         self._flights = []
         self._retries = {}
-        self._stuck = {}
+        self._removals = {}
         if game is not None and game.dynamic_campaign:
             self._flights = _flights(game)
             self._timer.start()
@@ -203,10 +219,10 @@ class WarCommander(QObject):
 
     @Slot()
     def check(self) -> None:
-        """Ends turnarounds, removes stuck flights and sees to the launches of both
-        sides' packages, then runs the pass of the first side that is due, red's
-        before blue's. What goes wrong in one step is logged, and the next goes
-        on."""
+        """Ends turnarounds, removes stuck and astray flights and sees to the launches
+        of both sides' packages, then runs the pass of the first side that is due,
+        red's before blue's. What goes wrong in one step is logged, and the next
+        goes on."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -220,8 +236,8 @@ class WarCommander(QObject):
             for coalition in (game.blue, game.red):
                 for squadron in coalition.air_wing.iter_squadrons():
                     squadron.end_turnaround(now)
-        with _logged("removing stuck flights"):
-            self._remove_stuck(game, now)
+        with _logged("removing stuck and astray flights"):
+            self._remove_lost(game, now)
         self._retried = False
         for player in self._times:
             self._see_to_launches(game, player, now)
@@ -312,7 +328,7 @@ class WarCommander(QObject):
         if now is not None and self._mission != game.live.current:
             self._mission = game.live.current
             self._retries = {}
-            self._stuck = {}
+            self._removals = {}
             self._times = {
                 Player.RED: _Times(now),
                 Player.BLUE: _Times(now + BLUE_AFTER),
@@ -324,9 +340,9 @@ class WarCommander(QObject):
         for times in self._times.values():
             times.wanted = True
 
-    def _remove_stuck(self, game: Game, now: datetime) -> None:
+    def _remove_lost(self, game: Game, now: datetime) -> None:
         """Has the commanders' flights removed that the newest snapshot shows stuck
-        on the ground."""
+        on the ground or astray."""
         snapshot = LiveStateContext.get()
         if (
             snapshot is None
@@ -335,6 +351,7 @@ class WarCommander(QObject):
         ):
             return
         self._searched = snapshot
+        self._watch.follow(game, snapshot)
         for player in self._times:
             if not switched_on(game, player):
                 continue
@@ -342,26 +359,24 @@ class WarCommander(QObject):
                 if package.need is None or shown_in_dialog(package):
                     continue
                 for flight in package.flights:
-                    retry_at = self._stuck.get(flight)
-                    if not stuck(game, flight, snapshot, before=retry_at is not None):
-                        # Off the ground after all, if it was.
-                        self._stuck.pop(flight, None)
-                    elif retry_at is None or now >= retry_at:
-                        self._stuck[flight] = now + RETRY_AFTER
+                    before = self._removals.get(flight)
+                    why = _why_remove(game, flight, snapshot, self._watch, before, now)
+                    if why is None:
+                        # Off the ground or on its route after all, if it was found.
+                        self._removals.pop(flight, None)
+                    elif before is None or now >= before.retry_at:
+                        self._removals[flight] = _Removal(why, now + RETRY_AFTER)
                         self._remover.remove(flight, by_user=False)
 
     @Slot(object)
     def _on_removed(self, flight: Flight) -> None:
         need = flight.package.need
-        if self._stuck.pop(flight, None) is None or need is None:
+        removal = self._removals.pop(flight, None)
+        if removal is None or need is None or self._remover.by_user(flight):
             return
-        if self._remover.by_user(flight):
-            return
-        minutes = STUCK_AFTER.total_seconds() / 60
         log.info(
             f"Commander: {flight.blue.name.lower()}: removed {need.kind.name} "
-            f"{flight.package.target.name}: {flight}: stuck on the ground "
-            f"{minutes:.0f} min after its spawn"
+            f"{flight.package.target.name}: {flight}: {removal.why}"
         )
 
     def _see_to_launches(self, game: Game, player: Player, now: datetime) -> None:
@@ -536,6 +551,29 @@ class WarCommander(QObject):
         if ms > SLOW_MS:
             log.warning(f"Commander: the {player.name.lower()} pass took {ms:.0f} ms")
         self.passed.emit(player)
+
+
+def _why_remove(
+    game: Game,
+    flight: Flight,
+    snapshot: LiveSnapshot,
+    watch: GroundWatch,
+    before: Optional[_Removal],
+    now: datetime,
+) -> Optional[str]:
+    """Why the commander's flight is to be removed from the mission, None when it is
+    not. `before` is what was found earlier."""
+    found = before is not None
+    if stuck(game, flight, snapshot, watch, before=found):
+        why = "stuck on the ground"
+        if flight.launched_at is not None:
+            minutes = (now - flight.launched_at).total_seconds() / 60
+            why += f" {minutes:.0f} min after its spawn"
+    elif astray(game, flight, snapshot, before=found):
+        why = f"more than {ASTRAY.kilometers:.0f} km off its route"
+    else:
+        return None
+    return why if before is None else before.why
 
 
 @contextlib.contextmanager

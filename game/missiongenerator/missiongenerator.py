@@ -67,8 +67,7 @@ class MissionGenerator:
         self.game = game
         self.time = time
         #: A dynamic campaign's restored mission: only the flights in the air
-        #: at the tick (state `Resumed`), the other aircraft parked
-        #: (`game.companionlink.restore`).
+        #: at the tick (state `Resumed`) (`game.companionlink.restore`).
         self.restore = restore
         self.mission = Mission(game.theater.terrain)
         self.unit_map = UnitMap()
@@ -347,7 +346,6 @@ class MissionGenerator:
             ground_spawns_large=tgo_generator.ground_spawns_large,
             ground_spawns=tgo_generator.ground_spawns,
             country_assigner=self.country_assigner,
-            parked=self.restore.parked if self.restore is not None else None,
         )
 
         aircraft_generator.clear_parking_slots()

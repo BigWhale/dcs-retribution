@@ -19,9 +19,16 @@ status more than half of those units have; a tie, no majority, or none of its
 units in the snapshot keeps the status it had (`update_statuses`). A launched
 flight without one (adopted by a pick-up, before a snapshot) is `IN_FLIGHT`.
 
-A launched flight is stuck (`stuck`) when a snapshot from `STUCK_AFTER` after its
-spawn or later has none of its aircraft in the air and one on the ground that never
-was: the taxiways are jammed, most likely.
+A launched flight is stuck (`stuck`) when a snapshot has none of its aircraft in the
+air and one on the ground that never was, and the taxiways are jammed: it has begun
+to taxi and nothing has moved on the ground or taken off at its airfield for
+`QUIET_AFTER` (`GroundWatch`). In a queue something always moves. One that has not
+left its stand is starting up, or held there by DCS until others have passed, so it
+is stuck only `STUCK_AFTER` after its spawn, as any flight still on the ground is.
+
+It is astray (`astray`) when all of it that has not landed is in the air and more
+than `ASTRAY` from the planned routes of its package and the area between them: it
+does not follow its route any more, and would fly on for ever.
 
 A flight with no status here shows its waiting text (`Waiting For Start At
 ...`) until it launches.
@@ -29,13 +36,18 @@ A flight with no status here shows its waiting text (`Waiting For Start At
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
+from shapely.geometry import MultiPoint, Point as ShapelyPoint
+
+from game.ato.flightwaypointtype import FlightWaypointType
 from game.ato.starttype import StartType
 from game.theater.controlpoint import Airfield, ControlPoint
+from game.utils import meters
 
 if TYPE_CHECKING:
     from game import Game
@@ -46,7 +58,19 @@ if TYPE_CHECKING:
 #: pace, below any taxi speed.
 TAXI_SPEED_MS = 2.0
 #: Mission time from its spawn within which a flight takes off, or is stuck.
-STUCK_AFTER = timedelta(minutes=25)
+STUCK_AFTER = timedelta(minutes=45)
+#: Mission time without a movement at its airfield after which a flight that has
+#: begun to taxi is stuck.
+QUIET_AFTER = timedelta(minutes=5)
+#: An aircraft on the ground this far (m) from where it stood has moved.
+MOVED_M = 5.0
+#: An aircraft on the ground within this (m) of an airfield is at that field.
+FIELD_RADIUS_M = 5000.0
+#: Snapshots further apart than this may have missed a movement.
+MAX_GAP = timedelta(seconds=90)
+#: This far from its package's routes a flight is astray. Of 81 recorded flights one flew
+#: off for good; none of the others was more than 69 km away.
+ASTRAY = meters(200_000)
 
 
 class FlightStatus(Enum):
@@ -115,31 +139,162 @@ def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
                     flight.live_status = status
 
 
+def _oldest_read(snapshot: LiveSnapshot) -> Optional[datetime]:
+    """The mission time every record of the snapshot was read at or after."""
+    if snapshot.abs_time is None:
+        return None
+    return snapshot.abs_time - timedelta(
+        seconds=snapshot.model_time - snapshot.read_since
+    )
+
+
+class GroundWatch:
+    """When something last moved on the ground or took off at each airfield, from
+    the snapshots of the followed mission, each given once (`follow`).
+
+    Memory only: after a load, in another mission and after a gap in the snapshots
+    it counts afresh."""
+
+    def __init__(self) -> None:
+        self._mission: Optional[tuple[str, int]] = None
+        #: The newest snapshot's time, and the first one's since the last gap.
+        self._last: Optional[datetime] = None
+        self._since: Optional[datetime] = None
+        #: Each aircraft's place when it last moved, and whether it was in the air.
+        self._places: dict[str, tuple[float, float, bool]] = {}
+        #: The aircraft that have moved on the ground.
+        self._taxied: set[str] = set()
+        #: The last movement at each control point.
+        self._moved: dict[ControlPoint, datetime] = {}
+
+    def follow(self, game: Game, snapshot: LiveSnapshot) -> None:
+        now = snapshot.abs_time
+        if now is None:
+            return
+        mission = snapshot.boot, snapshot.session
+        if mission != self._mission:
+            self._mission = mission
+            self._last = None
+            self._places = {}
+            self._taxied = set()
+            self._moved = {}
+        if self._last is None or now - self._last > MAX_GAP:
+            self._since = now
+        self._last = now
+        for u in snapshot.units:
+            if u.category not in ("plane", "helicopter"):
+                continue
+            place = self._places.get(u.name)
+            if place is None:
+                self._places[u.name] = u.x, u.y, u.in_air
+                continue
+            x, y, was_in_air = place
+            if u.in_air and was_in_air:
+                continue
+            if u.in_air == was_in_air:
+                if math.hypot(u.x - x, u.y - y) <= MOVED_M:
+                    continue
+                self._taxied.add(u.name)
+            self._places[u.name] = u.x, u.y, u.in_air
+            # Of an aircraft that took off, the field it left.
+            field = _field_at(game, *((x, y) if u.in_air else (u.x, u.y)))
+            if field is not None:
+                self._moved[field] = now
+
+    def taxied(self, name: str) -> bool:
+        """Whether the aircraft has moved on the ground."""
+        return name in self._taxied
+
+    def quiet(self, field: ControlPoint, until: datetime) -> bool:
+        """Whether nothing moved at the field in the `QUIET_AFTER` to `until`, all
+        of it seen."""
+        if self._since is None:
+            return False
+        moved = max(self._since, self._moved.get(field, self._since))
+        return until - moved >= QUIET_AFTER
+
+
+def _field_at(game: Game, x: float, y: float) -> Optional[ControlPoint]:
+    """The airfield nearest to the place, if it is close enough."""
+    distance, field = min(
+        (
+            (math.hypot(cp.position.x - x, cp.position.y - y), cp)
+            for cp in game.theater.controlpoints
+            if isinstance(cp, Airfield)
+        ),
+        key=lambda found: found[0],
+        default=(math.inf, None),
+    )
+    return field if distance <= FIELD_RADIUS_M else None
+
+
 def stuck(
-    game: Game, flight: Flight, snapshot: LiveSnapshot, before: bool = False
+    game: Game,
+    flight: Flight,
+    snapshot: LiveSnapshot,
+    watch: GroundWatch,
+    before: bool = False,
 ) -> bool:
     """Whether the flight is stuck on the ground by `snapshot`, one of the followed
-    mission. False on missing data: no time of its spawn, a snapshot with a record
-    older than `STUCK_AFTER` after it, or none of its aircraft in the snapshot. The
-    last is no doubt for a flight that was stuck `before`: a despawn whose answer was
-    lost has removed them."""
-    if (
-        not flight.launched
-        or flight.launched_at is None
-        or snapshot.abs_time is None
-        or snapshot.abs_time
-        - timedelta(seconds=snapshot.model_time - snapshot.read_since)
-        < flight.launched_at + STUCK_AFTER
-    ):
+    mission, which `watch` has followed too. False on missing data: no time of its
+    spawn or of the snapshot, records too old, or none of its aircraft in the
+    snapshot. The last is no doubt for a flight that was stuck `before`: a despawn
+    whose answer was lost has removed them."""
+    oldest = _oldest_read(snapshot)
+    if not flight.launched or flight.launched_at is None or oldest is None:
         return False
     record = game.live
     names = set(record.name_map.flight_units(flight)) - record.dead
     units = [u for u in snapshot.units if u.name in names]
     if not units:
         return before
+    if oldest < flight.launched_at + STUCK_AFTER and not (
+        any(watch.taxied(u.name) for u in units)
+        and watch.quiet(flight.departure, oldest)
+    ):
+        return False
     return not any(u.in_air for u in units) and any(
         u.name not in record.flown and u.name not in record.landed for u in units
     )
+
+
+def astray(
+    game: Game, flight: Flight, snapshot: LiveSnapshot, before: bool = False
+) -> bool:
+    """Whether the flight has left its route for good by `snapshot`, one of the
+    followed mission. False on missing data (one of its aircraft that has not landed
+    is not in the snapshot) and with a player in it. None of them there is no doubt
+    for a flight that was astray `before`, as for `stuck`.
+
+    The routes of the whole package count, since an escort goes where its flight does;
+    the way to the divert field does too. So do those of the flights that have left the
+    package, and all between the routes: the escort of an AWACS that is lost comes home
+    straight from its station.
+    """
+    if not flight.launched:
+        return False
+    record = game.live
+    names = set(record.name_map.flight_units(flight)) - record.dead
+    units = [u for u in snapshot.units if u.name in names]
+    if not units:
+        return before
+    flying = [u for u in units if u.in_air]
+    if (
+        not flying
+        or names - record.landed - {u.name for u in flying}
+        or any(u.player for u in units)
+    ):
+        return False
+    package = flight.package
+    waypoints = [w for f in package.flights for w in f.flight_plan.waypoints]
+    routes = MultiPoint(
+        [
+            (w.position.x, w.position.y)
+            for w in waypoints + package.past_waypoints
+            if w.waypoint_type is not FlightWaypointType.BULLSEYE
+        ]
+    ).convex_hull
+    return all(routes.distance(ShapelyPoint(u.x, u.y)) > ASTRAY.meters for u in flying)
 
 
 def launched_as(flight: Flight, name: str, mission: tuple[str, int]) -> bool:
