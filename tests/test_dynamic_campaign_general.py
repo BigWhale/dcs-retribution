@@ -589,6 +589,21 @@ def test_failed_scramble_holds_no_place(
     assert [f.launched for f in cap.flights] == [True]
 
 
+def test_scramble_does_not_wait_for_room(
+    airborne: Airborne,  # noqa: F811
+    game: Game,  # noqa: F811
+    commands: FakeCommands,  # noqa: F811
+    scramble: tuple[Model, Package],
+) -> None:
+    """When the room it was ordered with is gone, it is given up at once."""
+    game.settings.commander_limit_blue = 0
+    airborne.launcher.check()
+    airborne.commander.check()
+    assert not game.blue.ato.packages and not commands.requests
+    [told] = [e.text for e in of(game).events if "INTERCEPT X1" in e.text]
+    assert told.endswith("no room under the limit")
+
+
 @dataclass
 class OnStation:
     """Blue's CAP, a pair in the mission as `name`, whose general sends it to another
@@ -601,6 +616,8 @@ class OnStation:
     name: str
     need: NeedKey
     gate: threading.Event = field(default_factory=threading.Event)
+    #: Those that ran before: another test may have left some.
+    others: list[threading.Thread] = field(default_factory=threading.enumerate)
 
     @property
     def flight(self) -> Flight:
@@ -615,6 +632,13 @@ class OnStation:
 
     def busy(self) -> bool:
         return self.a.commander.redirector.busy
+
+    def working(self) -> bool:
+        """Whether a worker thread of its redirect still runs."""
+        return any(
+            t.name.startswith("redirect ") and t not in self.others
+            for t in threading.enumerate()
+        )
 
     def group(self, name: str) -> dict[str, Any]:
         """The flight's group as a snapshot has it: near the start of its track."""
@@ -895,7 +919,7 @@ def test_loss_just_before_the_removal(
     s.commands.groups[s.name] = 1
     s.order()
     s.gate.set()
-    s.a.w.wait_for(lambda: not _redirecting())
+    s.a.w.wait_for(lambda: not s.working())
     s.a.w.pump()
     assert s.busy() and not s.sent and flight.live_group_name == s.name
 
@@ -907,7 +931,7 @@ def test_loss_just_before_the_removal(
     if log != "in time":
         s.a.w.wait_for(lambda: not s.busy())
         s.a.w.pump()
-        assert not s.sent and not _redirecting()
+        assert not s.sent and not s.working()
     if log.endswith("gone"):
         assert s.package.flights == [flight] and s.package.need == s.need
         return
@@ -921,7 +945,6 @@ def test_loss_just_before_the_removal(
         assert unit["alt"] == 7000, "the first one"
         assert list(flight.roster.iter_pilots()) == [first_pilot]
         assert squadron.untasked_aircraft == free
-        s.a.w.wait_for(lambda: not _redirecting())  # none is left to the next test
     else:
         assert squadron.untasked_aircraft == free + 1
         assert s.told().count("was not redirected: ") == 1
@@ -1006,14 +1029,10 @@ def test_redirect_ends_with_its_mission(
     if then != "mission, not seen yet":
         assert not s.busy()
     s.gate.set()
-    s.a.w.wait_for(lambda: not s.busy() and not _redirecting())
+    s.a.w.wait_for(lambda: not s.busy() and not s.working())
     s.a.w.pump()
     assert len(s.sent) == before
     assert not s.busy() and s.package.flights
-
-
-def _redirecting() -> list[str]:
-    return [t.name for t in threading.enumerate() if t.name.startswith("redirect ")]
 
 
 def test_continue_waits_for_a_redirect(
@@ -1203,13 +1222,10 @@ def test_log_file(
 def test_old_events_are_forgotten(
     war: Callable[[], War], game: Game, model: Model  # noqa: F811
 ) -> None:
-    """The newest 40 are kept; one that is only listed pushes no urgent one out."""
+    """The newest 40 are kept."""
     game.settings.commander_mode_red = CommanderMode.OFF
     now = game.conditions.start_time
-    of(game).events = [
-        GeneralEvent(now, "the oldest", urgent=True),
-        *(GeneralEvent(now, f"listed {n}.", urgent=False) for n in range(45)),
-    ]
+    of(game).events = [GeneralEvent(now, f"told {n}.") for n in range(45)]
     gate = threading.Event()
     w = war()
     model.replies[BLUE] = [held(gate, refused(502, "no luck"))]
@@ -1220,5 +1236,4 @@ def test_old_events_are_forgotten(
     checks(w)
     told = [event.text for event in of(game).events]
     assert len(told) == 40
-    assert told[0] == "the oldest" and told[-1] == f"we took {base}"
-    assert told[1:-1] == [f"listed {n}." for n in range(7, 45)]
+    assert told == [*(f"told {n}." for n in range(6, 45)), f"we took {base}"]

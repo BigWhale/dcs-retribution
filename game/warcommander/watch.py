@@ -137,7 +137,7 @@ class WarWatch:
             self._first = False
             texts = []
         incursions = self.tracker.follow(game, self.player, snapshot, now)
-        return [*(GeneralEvent(now, text, urgent=True) for text in texts), *incursions]
+        return [*(GeneralEvent(now, text) for text in texts), *incursions]
 
     def _look_at_bases(self, game: Game) -> list[str]:
         """The bases, and the sites and warships that belong to them."""

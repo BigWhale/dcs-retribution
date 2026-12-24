@@ -99,7 +99,6 @@ from game.settings import CommanderMode
 from game.theater import Player
 from game.warcommander.decide import COOLDOWN, run_pass
 from game.warcommander.limit import (
-    STANDBY,
     expired,
     has_begun,
     mode_of,
@@ -547,9 +546,8 @@ class WarCommander(QObject):
     def _end_long_standby(self, game: Game, player: Player, now: datetime) -> None:
         if not switched_on(game, player):
             return
-        minutes = STANDBY.total_seconds() / 60
         for package in expired(game, player, now):
-            why = f"no room under the limit for {minutes:.0f} min"
+            why = "no room under the limit"
             self._cancel(game, player, package, package.flights, why, now)
 
     def _see_to_failed(self, game: Game, player: Player, now: datetime) -> None:

@@ -74,7 +74,7 @@ class Sky:
             self.units[name] = replace(self.units[name], heading=heading)
 
     def fly(self, minutes: float, sees: bool = True) -> list[str]:
-        """The events of a snapshot every 10 s, all of them urgent."""
+        """The events of a snapshot every 10 s."""
         events = []
         for _ in range(round(minutes * 6)):
             self.minutes += 1 / 6
@@ -94,7 +94,6 @@ class Sky:
         found = self.tracker.follow(
             self.game, self.player, snapshot(self.game, self.minutes, *units), now
         )
-        assert all(event.urgent for event in found)
         return [event.text for event in found]
 
     def known(self) -> dict[int, tuple[tuple[str, ...], bool]]:

@@ -103,7 +103,7 @@ class Flight(
         # station then: at the time it had before.
         self.redirected_at: Optional[datetime] = None
         self.station_end: Optional[datetime] = None
-        # A CAP low on fuel that has left its station, by the newest snapshot.
+        # A CAP that has left its station low on fuel (`flightstatus`).
         self.going_home = False
         # When its landed aircraft are free again, once it has finished.
         self.turned_around_at: Optional[datetime] = None

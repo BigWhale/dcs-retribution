@@ -6,9 +6,9 @@ each flight leaves the ATO (`aircraft_up`). The launcher asks `may_begin` for
 each flight that is due. A package of the commander that does not fit goes on
 standby as a whole (`Package.standby_since`): its flights are neither due nor
 overdue. Once it fits, `release` lets it go at the earliest time from then on.
-One on standby for `STANDBY` is `expired`: the commander gives it up. Packages
-planned by hand, and those with a flight launched or on its way, are never
-refused.
+One on standby for `STANDBY` is `expired`, an interception at once: the commander
+gives it up. Packages planned by hand, and those with a flight launched or on its
+way, are never refused.
 
 The shares are on what it has planned: waiting, on standby and flying, packages
 planned by hand included (`aircraft_planned`). Defence is CAP, CAS and
@@ -140,13 +140,7 @@ def release(
 
     standby.sort(key=rank)
     limit = limit_of(game, player)
-    up = aircraft_up(game, player, launching) + sum(
-        ai_aircraft(p)
-        for p in packages
-        if not has_begun(p, launching)
-        and p.standby_since is None
-        and (_is_due(p, now) or any(f in retrying for f in p.flights))
-    )
+    up = _up_or_due(game, player, now, launching, retrying)
     released = []
     for package in standby:
         size = ai_aircraft(package)
@@ -160,15 +154,43 @@ def release(
     return released
 
 
+def room_now(
+    game: Game, player: Player, now: datetime, launching: Collection[Flight]
+) -> int:
+    """How many aircraft the side may launch at once."""
+    return limit_of(game, player) - _up_or_due(game, player, now, launching)
+
+
+def _up_or_due(
+    game: Game,
+    player: Player,
+    now: datetime,
+    launching: Collection[Flight],
+    retrying: Collection[Flight] = (),
+) -> int:
+    """The side's AI aircraft in the air or launched next (`release`)."""
+    return aircraft_up(game, player, launching) + sum(
+        ai_aircraft(p)
+        for p in game.coalition_for(player).ato.packages
+        if not has_begun(p, launching)
+        and p.standby_since is None
+        and (_is_due(p, now) or any(f in retrying for f in p.flights))
+    )
+
+
 def expired(game: Game, player: Player, now: datetime) -> list[Package]:
     """The side's packages of the commander that have been on standby for
-    `STANDBY`."""
+    `STANDBY`, and its interceptions on standby."""
     return [
         package
         for package in game.coalition_for(player).ato.packages
         if package.standby_since is not None
-        and package.standby_since + STANDBY <= now
-        and not _is_exempt(package, ())
+        and package.need is not None
+        and not has_begun(package, ())
+        and (
+            package.need.kind is NeedKind.INTERCEPT
+            or package.standby_since + STANDBY <= now
+        )
     ]
 
 

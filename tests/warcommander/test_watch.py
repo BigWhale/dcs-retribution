@@ -65,7 +65,7 @@ class Watching:
 
     def look(self, now: datetime, **places: tuple[float, float]) -> list[str]:
         """The texts of the events at `now`, the aircraft of these groups being in the
-        air, each at its place. All of them are urgent."""
+        air, each at its place."""
         names = self.game.live.name_map.aircraft
         units = tuple(
             LiveUnit(name, group, "plane", "F", 2, x, y, 0, 0, 200, True, None)
@@ -77,7 +77,7 @@ class Watching:
         snapshot = LiveSnapshot(0, "b1", 1, seconds, units, 0, abs_time=now)
         update_statuses(self.game, snapshot)
         events = self.watch.look(self.game, now, snapshot)
-        assert all(event.urgent and event.at == now for event in events)
+        assert all(event.at == now for event in events)
         return [event.text for event in events]
 
     def log(self, kind: str, *names: str, by: str = "") -> None:
@@ -487,7 +487,8 @@ def test_cap_left_early(war: Watching, lost: int, told: str) -> None:
 
 
 def test_cap_goes_home_low_on_fuel(war: Watching) -> None:
-    """Its base is not covered any more, long before it lands."""
+    """Its base is not covered any more, long before it lands, and that stays so. One
+    that is on its way out or after an enemy goes on covering it."""
     game = war.game  # noqa: F811
     need, *_ = [s.need for s in only(game, NeedKind.CAP)]
     fighters = blue_squadron(game, FlightType.BARCAP)
@@ -499,15 +500,17 @@ def test_cap_goes_home_low_on_fuel(war: Watching) -> None:
     launch(game, flight, "A")
     plan = flight.flight_plan
     assert isinstance(plan, PatrollingFlightPlan)
-    track = plan.layout.patrol_start.position
+    track, field = plan.layout.patrol_start.position, flight.arrival.position
+    assert track.distance_to_point(field) > 20 * NM
 
-    def look(minutes: float, miles: float, *fuel: float) -> tuple[list[str], bool]:
-        """What is told, and whether the base is covered."""
+    def look(minutes: float, home: float, *fuel: float) -> tuple[list[str], bool]:
+        """What is told, and whether the base is covered. `home` is how much of the way
+        from the track to its field it is."""
         units = tuple(
             replace(
                 aircraft(f"A-{n}", "F", need.target, 0, 0, 0),
-                x=track.x - miles * NM,
-                y=track.y,
+                x=track.x + home * (field.x - track.x),
+                y=track.y + home * (field.y - track.y),
                 fuel=share,
             )
             for n, share in enumerate(fuel, 1)
@@ -519,13 +522,14 @@ def test_cap_goes_home_low_on_fuel(war: Watching) -> None:
         needs = find_needs(game, BLUE, now)
         return texts, next(n for n in needs if n.key == need.key).cover is package
 
-    assert look(1, 0, 0.9, 0.9) == ([], True)
-    assert look(5, 200, 0.5, 0.5) == ([], True), "after an enemy"
+    assert look(-1, 1, 0.3, 0.3) == ([], True), "not due yet"
+    assert look(5, 1, 0.5, 0.5) == ([], True)
     assert look(6, 0, 0.3, 0.3) == ([], True), "still on station"
-    assert look(7, 200, 0.3, 0.5) == ([], True), "one can stay"
+    assert look(7, 1, 0.3, 0.5) == ([], True), "one can stay"
+    assert look(7.5, -1, 0.3, 0.3) == ([], True), "after an enemy"
     home = f"F1 CAP {need.target.name} goes home early, low on fuel"
-    assert look(8, 200, 0.3, 0.3) == ([home], False)
-    assert look(9, 200, 0.3, 0.3) == ([], False)
+    assert look(8, 1, 0.3, 0.3) == ([home], False)
+    assert look(9, 0, 0.3, 0.3) == ([], False)
 
 
 def test_package_keeps_its_number(war: Watching, tmp_path: Path) -> None:

@@ -7,7 +7,8 @@ it may have changed what can be done. An order that fails leaves the others alon
 
 A package that cannot be had in the size ordered is planned in the next smaller one.
 Who intercepts an incursion is picked again when the order is carried out
-(`game.warcommander.intercept`). It is remembered from then on, whatever becomes of it
+(`game.warcommander.intercept`). When a CAP's redirect cannot begin, the next in question
+goes. The interception is remembered from then on, whatever becomes of it
 (`GeneralState.intercepted`).
 
 Then the side's needs are as after a staff pass (`SideWar.statuses`), so the War window
@@ -27,7 +28,7 @@ from game.warcommander.contacts import Incursion
 from game.warcommander.decide import AtoPort, add_package, cancel_package, in_order
 from game.warcommander.general import Answer
 from game.warcommander.intercept import FIGHTERS, find_cap, plan_scramble
-from game.warcommander.limit import has_begun, room_for
+from game.warcommander.limit import has_begun, room_for, room_now
 from game.warcommander.menu import Menu, MenuLine, Verb, package_label, target_names
 from game.warcommander.needs import (
     Need,
@@ -261,24 +262,9 @@ class _Orders:
         if side.forbids(need.key):
             return _said("your superior forbids it")
 
-        found = find_cap(
-            game, player, incursion, self.snapshot, self.now, self.launching
-        )
-        package: Optional[Package]
-        if found is not None:
-            package, redirected = found
-            label = package_label(game, player, package)
-            became = f"done, {label} is on it"
-            if redirected:
-                [flight] = package.flights
-                why_not = self._redirect(
-                    package, lambda: self.port.to_incursion(flight, incursion)
-                )
-                if why_not is not None:
-                    return _said(why_not)
-                became = f"done, by {label}"
-        else:
-            room = room_for(game, player, need)
+        package, became = self._send_cap(incursion)
+        if package is None:
+            room = room_now(game, player, self.now, self.launching)
 
             def plan(smaller: Size) -> Planned:
                 if FIGHTERS[smaller] > room:
@@ -293,6 +279,26 @@ class _Orders:
             add_package(game, player, self.ato, package, need)
         side.general.intercepted[number] = package_label(game, player, package)
         return became
+
+    def _send_cap(self, incursion: Incursion) -> tuple[Optional[Package], str]:
+        """The CAP that intercepts, if any, and what became of the order then. One whose
+        redirect cannot begin is passed over."""
+        not_these = set(self.launching)
+        while found := find_cap(
+            self.game, self.player, incursion, self.snapshot, self.now, not_these
+        ):
+            package, redirected = found
+            label = package_label(self.game, self.player, package)
+            if not redirected:
+                return package, f"done, {label} is on it"
+            [flight] = package.flights
+            why_not = self._redirect(
+                package, lambda: self.port.to_incursion(flight, incursion)
+            )
+            if why_not is None:
+                return package, f"done, by {label}"
+            not_these.add(flight)
+        return None, ""
 
     def redirect(self, line: MenuLine) -> str:
         package = line.package

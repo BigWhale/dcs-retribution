@@ -26,6 +26,7 @@ from game.companionlink.flightspawn import (
     prepare_spawn,
     reserve_package,
 )
+from game.companionlink.flightstatus import update_statuses
 from game.companionlink.resume import flown_to_index
 from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 from game.game import Game
@@ -89,6 +90,8 @@ class Patrol:
     minutes: float = 10
     seen_at: float = 10
     ports: list[tuple[str, Flight, object]] = field(default_factory=list)
+    #: The flights whose redirect is refused.
+    refused: list[Flight] = field(default_factory=list)
 
     @property
     def flight(self) -> Flight:
@@ -143,6 +146,8 @@ class Patrol:
         return [ln for ln in lines if ln.verb in (Verb.INTERCEPT, Verb.REDIRECT)]
 
     def to_incursion(self, flight: Flight, incursion: Incursion) -> Optional[str]:
+        if flight in self.refused:
+            return "no route"
         self.ports.append(("incursion", flight, incursion))
         return None
 
@@ -383,6 +388,92 @@ def test_who_intercepts(
     assert len(game.blue.ato.packages) == (2 if who == SCRAMBLE else 1)
     assert list(side(game).general.intercepted) == [4]
     assert Verb.INTERCEPT not in [ln.verb for ln in patrol.menu(incursion)]
+
+
+@pytest.mark.parametrize(
+    "aircraft_left, became",
+    [
+        pytest.param(2, "done, by F2", id="another CAP"),
+        pytest.param(2, "NORMAL, no aircraft for HEAVY", id="fighters"),
+        pytest.param(0, "refused, no aircraft", id="nobody"),
+    ],
+)
+def test_who_intercepts_when_a_redirect_is_refused(
+    patrol: Patrol, aircraft_left: int, became: str
+) -> None:
+    game = patrol.game  # noqa: F811
+    patrol.refused.append(patrol.flight)
+    patrol.fighters.untasked_aircraft = aircraft_left
+    incursion = patrol.incursion()
+    if "F2" in became:
+        another_cap(patrol, clock(game, 5))
+    line = next(ln for ln in patrol.menu(incursion) if ln.verb is Verb.INTERCEPT)
+    assert "by F1 " in line.text
+
+    [result] = patrol.order([incursion], line)
+    assert result.split(": ")[1] == became
+    sent = [flight for _, flight, _ in patrol.ports]
+    assert sent == (game.blue.ato.packages[-1].flights if "F2" in became else [])
+    refused = "refused" in became
+    assert list(side(game).general.intercepted) == ([] if refused else [4])
+
+
+def another_cap(patrol: Patrol, tot: datetime) -> Package:
+    """A second pair, in the air, a little further from the incursion."""
+    need = patrol.needs[2]
+    package = let_wait(patrol.game, need, patrol.fighters, 2, FlightType.BARCAP)
+    package.time_over_target = tot
+    package.flights[0].recreate_flight_plan()
+    launch(patrol.game, package.flights[0], "B")
+    lead, field = patrol.units[0], patrol.fighters.location.position
+    dx, dy = lead.x - field.x, lead.y - field.y
+    share = 5 * NM / math.hypot(dx, dy)
+    x, y = lead.x + share * dx, lead.y + share * dy
+    patrol.units += [replace(lead, name=f"B-{n}", group="B", x=x, y=y) for n in (1, 2)]
+    return package
+
+
+def test_scramble_needs_room_now(patrol: Patrol) -> None:
+    """What is in the air counts, a relief on its way too, what waits does not."""
+    game, fighters = patrol.game, patrol.fighters  # noqa: F811
+    fuel(0.3)(patrol)
+    equip(game, fighters, 8, FlightType.BARCAP)
+    incursion = patrol.incursion()
+
+    def menu() -> list[MenuLine]:
+        return [ln for ln in patrol.menu(incursion) if ln.verb is Verb.INTERCEPT]
+
+    waiting = let_wait(game, patrol.needs[1], fighters, 2, FlightType.BARCAP)
+    waiting.time_over_target = clock(game, 240)
+    waiting.flights[0].recreate_flight_plan()
+    game.settings.commander_limit_blue = 4
+    [line] = menu()
+
+    relief = let_wait(game, patrol.needs[0], fighters, 2, FlightType.BARCAP)
+    relief.takes_over = True
+    relief.flights[0].recreate_flight_plan()
+    launch(game, relief.flights[0], "B")
+    game.settings.commander_limit_blue = 5
+    assert menu() == []
+    [result] = patrol.order([incursion], line)
+    assert result.endswith("refused, no room under the limit")
+    assert side(game).general.intercepted == {}
+
+
+def test_redirected_cap_low_on_fuel(patrol: Patrol) -> None:
+    """It covers the base it is sent to while it is on its way there."""
+    game, flight = patrol.game, patrol.flight  # noqa: F811
+    need = patrol.needs[1]
+    plan = plan_to_base(game, flight, need, patrol.snapshot(), patrol.now)
+    flight.going_home = True  # by a snapshot during the removal
+    patrol.apply(plan)
+    field = flight.arrival.position
+    patrol.units = [
+        replace(unit, name=name, fuel=0.39, x=field.x, y=field.y)
+        for name, unit in zip(game.live.name_map.flight_units(flight), patrol.units)
+    ]
+    update_statuses(game, patrol.snapshot())
+    assert patrol.need(need.key).cover is patrol.package
 
 
 def test_first_order_for_a_flight_counts(patrol: Patrol) -> None:

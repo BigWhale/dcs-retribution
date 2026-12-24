@@ -101,7 +101,7 @@ def test_report(game: Game) -> None:
     general.asked_at = clock(game, 8)
     general.plan = "Open the way: the big site, then CAS."
     general.results = ["DEAD X NORMAL: done", "CAP Y: refused, no aircraft"]
-    general.events = [GeneralEvent(clock(game, 12), "we lost X", urgent=True)]
+    general.events = [GeneralEvent(clock(game, 12), "we lost X")]
     general.stood_in = clock(game, 2), clock(game, 7)
     general.attempts[dead.key] = ["13:10: not destroyed, 3 of 8 lost"]
     built = build_menu(game, Player.BLUE, now, launching=())

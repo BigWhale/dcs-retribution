@@ -215,6 +215,7 @@ class Redirect:
             flight.squadron.return_all_but_held_by([*held, *not_saved])
 
         flight.redirected_at = now
+        flight.going_home = False
         flight.reservation = self._reservation
         flight.live_group_name = request.name
         names = unit_names(request)

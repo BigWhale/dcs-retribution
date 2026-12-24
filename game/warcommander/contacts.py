@@ -144,7 +144,7 @@ class IncursionTracker:
             )
             if not number:
                 number = general.last_incursion = general.last_incursion + 1
-                events.append(GeneralEvent(at, f"X{number} detected", True, number))
+                events.append(GeneralEvent(at, f"X{number} detected", number))
             numbers[name] = number
             new.remove(name)
 

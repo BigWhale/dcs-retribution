@@ -30,9 +30,10 @@ It is astray (`astray`) when all of it that has not landed is in the air and mor
 than `ASTRAY` from the planned routes of its package and the area between them: it
 does not follow its route any more, and would fly on for ever.
 
-A CAP is going home (`Flight.going_home`) when all its living aircraft are low on fuel
-(`LOW_FUEL`) and more than `OFF_STATION` from its racetrack: it covers its base no more,
-whatever its flight plan says.
+A CAP is going home (`Flight.going_home`) once it was due on its station and all its
+living aircraft are low on fuel (`LOW_FUEL`) and nearer to its field than its racetrack
+is, by more than `OFF_STATION`. It covers its base no more, whatever its flight plan says
+and wherever it flies, until a redirect or Continue.
 
 A flight with no status here shows its waiting text (`Waiting For Start At
 ...`) until it launches.
@@ -78,8 +79,8 @@ MAX_GAP = timedelta(seconds=90)
 #: This far from its package's routes a flight is astray. Of 81 recorded flights one flew
 #: off for good; none of the others was more than 69 km away.
 ASTRAY = meters(200_000)
-#: A CAP with less internal fuel, as a fraction, is low on it, and off its station so far
-#: from its racetrack.
+#: A CAP with less internal fuel, as a fraction, is low on it, and off its station when it
+#: is so much nearer to its field than its racetrack.
 LOW_FUEL = 0.4
 OFF_STATION = nautical_miles(10)
 
@@ -149,23 +150,31 @@ def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
                 status, count = counts.most_common(1)[0]
                 if 2 * count > len(found[flight]):
                     flight.live_status = status
-                flight.going_home = _going_home(flight, found[flight])
+                if snapshot.abs_time is not None and not flight.going_home:
+                    flight.going_home = _going_home(
+                        flight, found[flight], snapshot.abs_time
+                    )
 
 
-def _going_home(flight: Flight, units: Sequence[LiveUnit]) -> bool:
+def _going_home(flight: Flight, units: Sequence[LiveUnit], now: datetime) -> bool:
     """Whether the flight is a CAP that has left its station low on fuel, `units`
-    being its living aircraft. DCS sends it home by a fuel of its own reckoning."""
+    being its living aircraft. DCS sends it home by a fuel of its own reckoning. One
+    that is after an enemy on the way to its field is taken for one too."""
     plan = flight.flight_plan
     if flight.flight_type is not FlightType.BARCAP or not isinstance(
         plan, PatrollingFlightPlan
     ):
         return False
+    if now < plan.patrol_start_time:
+        return False
     start, end = plan.layout.patrol_start.position, plan.layout.patrol_end.position
     track = LineString([(start.x, start.y), (end.x, end.y)])
+    field = ShapelyPoint(flight.arrival.position.x, flight.arrival.position.y)
+    near = track.distance(field) - OFF_STATION.meters
     return all(
         u.fuel is not None
         and u.fuel < LOW_FUEL
-        and track.distance(ShapelyPoint(u.x, u.y)) > OFF_STATION.meters
+        and field.distance(ShapelyPoint(u.x, u.y)) < near
         for u in units
     )
 

@@ -5,7 +5,7 @@ For a side in `CommanderMode.GENERAL` it looks what happened (`WarWatch`), carri
 an answer that has come, or asks. A side is asked when
 
 - the commander starts: a mission is followed, or the mode is switched to it;
-- something urgent happened that is not reported yet (`GeneralState.events`; one about
+- something happened that is not reported yet (`GeneralState.events`; one about
   an incursion that is gone is dropped);
 - it was not asked for `QUIET`;
 - the last call failed;
@@ -182,12 +182,12 @@ class General(QObject):
         self._by_user.add(player)
 
     def note(self, player: Player, now: datetime, text: str) -> None:
-        """Something urgent that the watch does not see, for the next report; nothing
+        """Something that the watch does not see, for the next report; nothing
         for a side without a general."""
         game = self._game
         if game is None or mode_of(game, player) is not CommanderMode.GENERAL:
             return
-        game.war.side(player).general.add_events([GeneralEvent(now, text, urgent=True)])
+        game.war.side(player).general.add_events([GeneralEvent(now, text)])
 
     def check(
         self, player: Player, now: datetime, launching: Collection[Flight]
@@ -243,10 +243,9 @@ class General(QObject):
             return "asked for by the user"
         if side.not_before is not None and now < side.not_before:
             return None
-        urgent = [event.text for event in state.events if event.urgent]
-        if urgent:
-            more = len(urgent) - 1
-            return urgent[0] + (f" and {more} more" if more else "")
+        if state.events:
+            more = len(state.events) - 1
+            return state.events[0].text + (f" and {more} more" if more else "")
         if side.wanted is not None:
             return side.wanted
         if state.asked_at is not None and now >= state.asked_at + QUIET:

@@ -9,11 +9,11 @@ needs that are open: not covered, forbidden or blocked. `AWACS` is the staff's a
 in none.
 
 Each `PLAN` line, and each `INTERCEPT` by fighters on the ground, was tried: its package
-was planned within the limit (`room_for`) and taken apart again. A `PLAN` that can be had
-only in size `LIGHT` says so. The new plan of each `REDIRECT` was made too. The
-incursions are tried first, all of them, and the CAPs for other bases. Then the needs in
-this order: the pinned ones; the first 3 of each kind; more of the kinds that have fewer
-than 3 lines yet; the rest. That ends when the menu is full (`MENU_LINES`) or
+was planned within the limit (`room_for`, for fighters `room_now`) and taken apart again.
+A `PLAN` that can be had only in size `LIGHT` says so. The new plan of each `REDIRECT` was
+made too. The incursions are tried first, all of them, and the CAPs for other bases. Then
+the needs in this order: the pinned ones; the first 3 of each kind; more of the kinds that
+have fewer than 3 lines yet; the rest. That ends when the menu is full (`MENU_LINES`) or
 `MENU_BUDGET_S` after the CAPs; neither holds for pinned needs, which are always tried.
 Those not tried by then are only counted (`Menu.left_out`). A target attacked before that
 has no line is told all the same, with the reason (`Menu.missing`).
@@ -40,7 +40,7 @@ from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
 from game.warcommander.contacts import Incursion
 from game.warcommander.decide import in_order
 from game.warcommander.intercept import FIGHTERS, find_cap, plan_scramble
-from game.warcommander.limit import has_begun, room_for
+from game.warcommander.limit import has_begun, room_for, room_now
 from game.warcommander.needs import (
     Need,
     NeedKey,
@@ -307,7 +307,7 @@ def _intercept(
             cap, redirected = found
             label = cap_label(game, player, cap)
             return order + (f"by {label}" if redirected else f"{label} is on it")
-    if room_for(game, player, interception_need(incursion)) < FIGHTERS[Size.NORMAL]:
+    if room_now(game, player, now, launching) < FIGHTERS[Size.NORMAL]:
         return None
     package = plan_scramble(game, player, incursion, Size.NORMAL, now).package
     if package is None:

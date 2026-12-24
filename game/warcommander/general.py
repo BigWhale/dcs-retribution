@@ -23,8 +23,6 @@ class GeneralEvent:
     at: datetime
     #: One line of the report, without the time.
     text: str
-    #: It asks for a call; otherwise it is only listed in the next report.
-    urgent: bool
     #: The number of the incursion it is about, if any.
     incursion: Optional[int] = None
 
@@ -113,14 +111,8 @@ class GeneralState:
     exchange: Optional[Exchange] = None
 
     def add_events(self, events: Iterable[GeneralEvent]) -> None:
-        """Keeps the newest `MAX_EVENTS`; the urgent ones go last."""
-        self.events += events
-        excess = max(0, len(self.events) - MAX_EVENTS)
-        # The sort keeps the order of time.
-        forgotten = sorted(self.events, key=lambda event: event.urgent)[:excess]
-        self.events = [
-            event for event in self.events if not any(event is f for f in forgotten)
-        ]
+        """Keeps the newest `MAX_EVENTS`."""
+        self.events = [*self.events, *events][-MAX_EVENTS:]
 
     def forget_gone(self, known: Collection[int]) -> None:
         """Drops the events about incursions that are gone, `known` being the numbers of
