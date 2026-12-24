@@ -13,8 +13,10 @@ seen flying. Fighters taken out of the mission on purpose are not told of.
 
 Packages are watched from their first launch on, those planned by hand too when they
 cover a need. One whose main flights never flew has no event when it ends: that its
-launch failed is the launcher's to tell. Neither has one whose main flights were all
-taken out of the mission on purpose (`Flight.taken_away`); such an attack is no attempt.
+launch failed is the launcher's to tell. But one of the commander's, waiting or begun,
+that lost them all on the ground as their base fell is told of once. Neither has one
+whose main flights were all taken out of the mission on purpose (`Flight.taken_away`);
+such an attack is no attempt.
 
 An attack is over when none of its main flights has a living aircraft in the ATO any
 more, or when each that has is past its target: seen within `NEAR_TARGET` of it on a
@@ -54,6 +56,7 @@ from game.warcommander.needs import (
     NeedKey,
     NeedKind,
     covers,
+    describe_package,
     find_needs,
     is_main_flight,
     relief_due,
@@ -121,6 +124,8 @@ class WarWatch:
         self._living: set[UUID] = set()
         #: By the package's `id()`.
         self._watched: dict[int, _Watched] = {}
+        #: The commander's packages in the ATO.
+        self._planned: list[Package] = []
         #: The flights in the mission sent against each raid.
         self._sent: dict[Raid, list[Flight]] = {}
 
@@ -128,7 +133,8 @@ class WarWatch:
         self, game: Game, now: datetime, snapshot: LiveSnapshot
     ) -> list[GeneralEvent]:
         """What happened since the last look, `now` being the mission's time."""
-        texts = [*self._look_at_bases(game), *self._look_at_packages(game, now)]
+        texts = [*self._look_at_bases(game), *self._look_at_stranded(game)]
+        texts += self._look_at_packages(game, now)
         texts += self._look_at_attacks(game, now, snapshot)
         if self._first:
             self._first = False
@@ -163,6 +169,28 @@ class WarWatch:
                     fallen.append(f"we {verb} {site.name}")
         self._living = living
         return texts + fallen
+
+    def _look_at_stranded(self, game: Game) -> list[str]:
+        """The packages whose main flights waited at a base that fell."""
+        texts = []
+        packages = game.coalition_for(self.player).ato.packages
+        gone = [p for p in self._planned if not any(p is other for other in packages)]
+        self._planned = [package for package in packages if package.need is not None]
+        for package in [*gone, *self._planned]:
+            need = package.need
+            if package.stranded_at is None or need is None:
+                continue
+            if any(is_main_flight(flight, need.kind) for flight in package.flights):
+                continue  # still in a dialog, or launched all the same
+            if not _has_flown(game, package, need.kind):
+                texts.append(
+                    f"{self._label(game, package)} {describe_package(package, need)} "
+                    f"was lost with its base {package.stranded_at}"
+                )
+                # What is left of it covers the need no more.
+                package.attack_over = package.attackers_gone = True
+            package.stranded_at = None
+        return texts
 
     def _look_at_packages(self, game: Game, now: datetime) -> list[str]:
         """Finds the packages to watch, and looks at those that keep a station."""
@@ -292,6 +320,7 @@ class WarWatch:
             del self._watched[id(package)]
             package.attack_over = True
             if not _has_flown(game, package, key.kind):
+                package.attackers_gone = True
                 continue
             outcome = self._outcome(game, package, key.kind, key in needs)
             aircraft, lost = _losses(game, package)

@@ -30,7 +30,7 @@ from game.commander.missionproposals import (
     ProposedFlight,
     ProposedMission,
 )
-from game.commander.packagefulfiller import PackageFulfiller, Refusal
+from game.commander.packagefulfiller import EscortNeeds, PackageFulfiller, Refusal
 from game.orderedset import OrderedSet
 from game.profiling import MultiEventTracer
 from game.settings import AutoAtoBehavior, Settings
@@ -38,7 +38,7 @@ from game.squadrons import Pilot, Squadron
 from game.theater import Player
 from game.warcommander.limit import ai_aircraft, earliest_tot
 from game.warcommander.needs import Need, NeedKey, NeedKind, propose
-from game.warcommander.warstate import Reason
+from game.warcommander.warstate import Reason, escort_name
 
 if TYPE_CHECKING:
     from game import Game
@@ -64,6 +64,16 @@ REFUSALS = {
 }
 
 
+#: What `PackagePlanner.plan_within` and `plan_interception` may refuse for.
+_REASONS = {
+    Reason.NO_AIRCRAFT: "no aircraft",
+    Reason.NO_ESCORT: "no escort",
+    Reason.TOO_BIG: "no room under the limit",
+    Reason.PLAN_FAILED: "no route",
+    Reason.TOO_LATE: "too late",
+}
+
+
 class Size(Enum):
     """How big a package is to be (`resized`)."""
 
@@ -83,6 +93,13 @@ class Planned:
     #: The escorts that no aircraft were found for; of the proposals tried, the
     #: fewest.
     missing: tuple[FlightType, ...] = ()
+
+    def why_not(self) -> str:
+        """Why there is no package, in a general's report."""
+        if self.reason is Reason.NO_ESCORT and self.missing:
+            return f"no {' and '.join(map(escort_name, self.missing))}"
+        assert self.reason is not None
+        return _REASONS[self.reason]
 
 
 @dataclass(frozen=True)
@@ -104,6 +121,7 @@ class PackagePlanner:
         self.now = now
         self.coalition = game.coalition_for(player)
         self._proposed: dict[NeedKey, Proposals] = {}
+        self._escort_needs: EscortNeeds = {}
 
     def proposals(self, need: Need) -> Proposals:
         """The packages to try for the need, one for each SEAD flight that may be the
@@ -137,10 +155,15 @@ class PackagePlanner:
         return self._proposed[need.key]
 
     def plan(
-        self, need: Need, proposals: Proposals, trim: Callable[[Package], None]
+        self,
+        need: Need,
+        proposals: Proposals,
+        trim: Callable[[Package], None],
+        escort_needs: Optional[EscortNeeds] = None,
     ) -> Planned:
         """Plans the need's package with AI pilots and its time over target. `trim`
-        may take flights off it before that time is set.
+        may take flights off it before that time is set. `escort_needs` is for the
+        `PackageFulfiller`.
 
         Whatever goes wrong, the settings, the purchase requests, and the free
         aircraft and pilots of the squadrons are as before; pilots recruited for
@@ -152,7 +175,11 @@ class PackagePlanner:
         requests = self.coalition.procurement_requests
         books = squadron_books(self.coalition)
         fulfiller = PackageFulfiller(
-            self.coalition, self.game.theater, self.game.db.flights, settings
+            self.coalition,
+            self.game.theater,
+            self.game.db.flights,
+            settings,
+            escort_needs,
         )
         package: Optional[Package] = None
         self.coalition.procurement_requests = OrderedSet()
@@ -186,7 +213,8 @@ class PackagePlanner:
 
     def plan_within(self, need: Need, proposals: Proposals, room: int) -> Planned:
         """As `plan`, with at most `room` aircraft: SEAD flights that the package can
-        do without are dropped for it; `TOO_BIG` when that is not enough."""
+        do without are dropped for it; `TOO_BIG` when that is not enough. One whose
+        escorts are sure to be missing is refused before its routes are planned."""
 
         def fits(package: Package) -> bool:
             return ai_aircraft(package) <= room
@@ -194,7 +222,12 @@ class PackagePlanner:
         # Planning takes long, and at the limit no package would fit.
         if proposals and all(_least_aircraft(flights) > room for flights in proposals):
             return Planned(None, Reason.TOO_BIG)
-        planned = self.plan(need, proposals, lambda package: drop_sead(package, fits))
+        planned = self.plan(
+            need,
+            proposals,
+            lambda package: drop_sead(package, fits),
+            self._escort_needs,
+        )
         if planned.package is not None and not fits(planned.package):
             take_apart(planned.package)
             return Planned(None, Reason.TOO_BIG)

@@ -176,6 +176,7 @@ def test_report(game: Game) -> None:
 
     offered = [f"  {line.id} {line.text}" for line in menu.lines]
     assert part(report, "MENU") == [*offered, "  (12 more targets left out)"]
+    assert "MENU (a CAP has no size: always 2 aircraft)" in lines
     assert any("tried 13:10: not destroyed, 3 of 8 lost" in line for line in offered)
 
 

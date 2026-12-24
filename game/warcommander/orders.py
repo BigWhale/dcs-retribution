@@ -36,7 +36,7 @@ from game.warcommander.planner import (
     side_name,
 )
 from game.warcommander.report import MAX_ASSESSMENT, MAX_ORDERS, MAX_PLAN
-from game.warcommander.warstate import NeedStatus, Reason, escort_name
+from game.warcommander.warstate import NeedStatus, Reason
 
 if TYPE_CHECKING:
     from game import Game
@@ -53,15 +53,6 @@ _TRIES = {
     Size.HEAVY: (Size.HEAVY, Size.NORMAL, Size.LIGHT),
     Size.NORMAL: (Size.NORMAL, Size.LIGHT),
     Size.LIGHT: (Size.LIGHT,),
-}
-
-#: What `PackagePlanner.plan_within` and `plan_interception` may refuse for.
-_REASONS = {
-    Reason.NO_AIRCRAFT: "no aircraft",
-    Reason.NO_ESCORT: "no escort",
-    Reason.TOO_BIG: "no room under the limit",
-    Reason.PLAN_FAILED: "no route",
-    Reason.TOO_LATE: "too late",
 }
 
 #: How much of an id that is not on the menu is repeated; it can be any text.
@@ -195,9 +186,9 @@ def _first_size(
         elif not failed:
             return planned.package, _said(None)
         else:
-            why = f"{_why(failed[0])} for {ordered.value}"
+            why = f"{failed[0].why_not()} for {ordered.value}"
             return planned.package, f"{size.value}, {why}"
-    return None, _said(_why(failed[-1]))
+    return None, _said(failed[-1].why_not())
 
 
 class _Orders:
@@ -296,11 +287,3 @@ def _name(line: MenuLine, size: Size) -> str:
 
 def _said(why_not: Optional[str]) -> str:
     return "done" if why_not is None else f"refused, {why_not}"
-
-
-def _why(planned: Planned) -> str:
-    """Why there is no package."""
-    if planned.reason is Reason.NO_ESCORT and planned.missing:
-        return f"no {' and '.join(map(escort_name, planned.missing))}"
-    assert planned.reason is not None
-    return _REASONS[planned.reason]

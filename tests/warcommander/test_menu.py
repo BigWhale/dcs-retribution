@@ -8,12 +8,14 @@ from typing import Any
 
 import pytest
 
+from game.ato.flight import Flight
 from game.ato.flighttype import FlightType
+from game.companionlink.snapshot import LiveSnapshot
 from game.game import Game
 from game.theater import Player
 from game.warcommander import menu as menu_module
 from game.warcommander.limit import ai_aircraft, aircraft_committed
-from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
+from game.warcommander.menu import Menu, MenuLine, Verb, build_menu, target_names
 from game.warcommander.needs import NeedKind, find_needs
 from game.warcommander.planner import (
     PackagePlanner,
@@ -22,6 +24,7 @@ from game.warcommander.planner import (
     resized,
     take_apart,
 )
+from game.warcommander.report import write_report
 from tests.conftest import plan_by_hand, squadrons
 from tests.warcommander.test_decide import (
     blue_squadron,
@@ -267,3 +270,70 @@ def test_menu_stops_trying(game: Game, monkeypatch: pytest.MonkeyPatch) -> None:
     assert pinned.need and pinned.need.key == pin.key
     assert cancel.package is waiting
     assert menu.left_out == len(open_caps) - 1 > 0
+
+
+def test_menu_says_why_an_attack_cannot_be_repeated(
+    game: Game, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    needs = [s.need for s in only(game, NeedKind.DEAD, NeedKind.STRIKE)]
+    dead = next(n for n in needs if n.key.kind is NeedKind.DEAD and n.opens)
+    under = next(n for n in needs if n.blocked_by)
+    general = side(game).general
+    for need in (dead, under):
+        general.attempts[need.key] = ["13:10: not destroyed, none lost"]
+    names = {need.key: need.target.name for need in needs}
+    blocked = f"STRIKE {under.target.name}: under "
+    blocked += target_names(under.blocked_by, names)
+    failed = f"DEAD {dead.target.name}: "
+
+    monkeypatch.setattr(menu_module, "MENU_BUDGET_S", 0)
+    assert menu_of(game).missing == [failed + "not tried", blocked]
+    monkeypatch.setattr(menu_module, "MENU_BUDGET_S", 60)
+    disband_all(game)
+    menu = menu_of(game)
+    assert menu.missing == [failed + "no aircraft", blocked]
+    now = clock(game, 0)
+    snapshot = LiveSnapshot(0, "b1", 1, 0, (), 0, abs_time=now)
+    report = write_report(game, Player.BLUE, now, menu, snapshot, ())
+    last = report.splitlines()[-1]
+    assert last == f"  Attacked before, no order now: {' | '.join(menu.missing)}"
+
+
+def test_hopeless_attacks_cost_no_route(
+    game: Game, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The bombers are there, but no fighters for the escort that the targets near the
+    enemy's fields need: no route is planned to find that out, and nothing is left out
+    that the whole planner finds."""
+    game.settings.commander_limit_blue = 200
+    disband_all(game)
+    striker = blue_squadron(game, FlightType.STRIKE)
+    equip(game, striker, 12, FlightType.DEAD, FlightType.SEAD_ESCORT)
+    fighters = blue_squadron(game, FlightType.BARCAP)
+    equip(game, fighters, 1, FlightType.ESCORT)
+    needs = [s.need for s in only(game, NeedKind.DEAD)]
+    zone = game.red.threat_zone
+    deep = [n for n in needs if zone.threatened_by_aircraft(n.target)]
+    assert deep
+    planned: list[Any] = []
+    recreate = Flight.recreate_flight_plan
+
+    def count(flight: Flight, *args: Any, **kwargs: Any) -> None:
+        planned.append(flight.package.target)
+        recreate(flight, *args, **kwargs)
+
+    monkeypatch.setattr(Flight, "recreate_flight_plan", count)
+    menu = menu_of(game)
+    assert menu.left_out == 0
+    assert not [n for n in deep if any(n.target is target for target in planned)]
+
+    planner = PackagePlanner(game, Player.BLUE, clock(game, 0))
+    possible = set()
+    for need in needs:
+        for size in (Size.NORMAL, Size.LIGHT):
+            proposals = resized(planner.proposals(need), size)
+            package = planner.plan(need, proposals, lambda _: None).package
+            if package is not None:
+                possible.add(need.key)
+                take_apart(package)
+    assert {line.need.key for line in plans(menu) if line.need} == possible

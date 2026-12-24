@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from game.ato.closestairfields import ClosestAirfields
     from game.dcs.aircrafttype import AircraftType
     from game.lasercodes import LaserCodeRegistry
+    from game.squadrons import Squadron
     from game.squadrons.airwing import AirWing
     from .missionproposals import ProposedFlight
 
@@ -48,26 +49,7 @@ class PackageBuilder:
         caller should return any previously planned flights to the inventory
         using release_planned_aircraft.
         """
-        target = self.package.target
-        heli = False
-        pf = self.package.primary_flight
-        if pf:
-            target = (
-                pf.departure
-                if pf.flight_type
-                in [FlightType.AEWC, FlightType.REFUELING, FlightType.RECOVERY]
-                else target
-            )
-            heli = pf.is_helo
-        squadron = self.air_wing.best_squadron_for(
-            target,
-            plan.task,
-            plan.num_aircraft,
-            heli,
-            this_turn=True,
-            preferred_type=plan.preferred_type,
-            ignore_range=ignore_range,
-        )
+        squadron = self.squadron_for(plan, ignore_range)
         if squadron is None:
             return False
         start_type = squadron.location.required_aircraft_start_type
@@ -100,6 +82,31 @@ class PackageBuilder:
             )
         self.package.add_flight(flight)
         return True
+
+    def squadron_for(
+        self, plan: ProposedFlight, ignore_range: bool = False
+    ) -> Optional[Squadron]:
+        """The squadron that would fly the flight, None without aircraft for it."""
+        target = self.package.target
+        heli = False
+        pf = self.package.primary_flight
+        if pf:
+            target = (
+                pf.departure
+                if pf.flight_type
+                in [FlightType.AEWC, FlightType.REFUELING, FlightType.RECOVERY]
+                else target
+            )
+            heli = pf.is_helo
+        return self.air_wing.best_squadron_for(
+            target,
+            plan.task,
+            plan.num_aircraft,
+            heli,
+            this_turn=True,
+            preferred_type=plan.preferred_type,
+            ignore_range=ignore_range,
+        )
 
     def find_divert_field(
         self, aircraft: AircraftType, arrival: ControlPoint

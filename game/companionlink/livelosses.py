@@ -20,7 +20,8 @@ After a capture the ground war is planned again (`plan_ground_war`): each
 launch generates the whole mission, front lines too, and the capture made new
 ones; the running mission has nothing of it. A launched flight whose every
 unit is dead or landed is finished, and a flight not launched whose base was
-captured is stranded; both are returned for the caller to remove (the GUI
+captured is stranded (its package notes it, `Package.stranded_at`, when no main
+flight is left); both are returned for the caller to remove (the GUI
 through its models, `finish_flight` headless), then `settle` frees the
 squadrons' aircraft and pilots and redraws the threat zones. A finished
 flight's landed aircraft keep no pilot in the map: the pilots went home with
@@ -168,6 +169,14 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
         for f in package.flights
         if not f.launched and any(f.departure is cp for cp in captured)
     ]
+    for flight in stranded:
+        package = flight.package
+        if all(
+            f in stranded
+            for f in package.flights
+            if f.flight_type is package.primary_task
+        ):
+            package.stranded_at = flight.departure.name
     threat_changed = bool(captured) or any(
         loss.theater_unit.ground_object.has_aa
         for loss in debriefing.ground_object_losses

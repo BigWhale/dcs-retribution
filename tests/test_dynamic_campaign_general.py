@@ -434,8 +434,8 @@ def scramble(
     model = Model(commands)
 
     def order(body: dict[str, Any]) -> dict[str, Any]:
-        menu = body["user"].split("MENU\n")[1]
-        line_id, text = menu.split("\n")[0].split(maxsplit=1)
+        menu = body["user"].split("\nMENU")[1]
+        line_id, text = menu.split("\n")[1].split(maxsplit=1)
         assert text.startswith("INTERCEPT X1 | ")
         orders = [{"id": line_id, "size": "HEAVY"}]
         return {"assessment": "A raid.", "plan": "Meet it.", "orders": orders}

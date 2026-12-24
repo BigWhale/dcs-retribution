@@ -11,7 +11,8 @@ so. The interceptions are tried first, all of them. Then the needs in this order
 pinned ones; the first 3 of each kind; more of the kinds that have fewer than 3 lines
 yet; the rest. That ends when the menu is full (`MENU_LINES`) or `MENU_BUDGET_S` after
 the interceptions; neither holds for pinned needs, which are always tried. Those not tried by then are only
-counted (`Menu.left_out`).
+counted (`Menu.left_out`). A target attacked before that has no line is told all the
+same, with the reason (`Menu.missing`).
 
 The lines stand in this order: raids, pinned needs, packages to cancel, the other needs;
 the needs in the fixed order (`in_order`), whatever the order of trying.
@@ -96,6 +97,8 @@ class Menu:
     lines: list[MenuLine]
     #: How many open needs were not tried.
     left_out: int
+    #: The targets attacked before that are no order now, each with the reason.
+    missing: list[str] = field(default_factory=list)
 
 
 def build_menu(
@@ -164,6 +167,7 @@ def build_menu(
             )
         ],
         left_out=len(open_needs) - len(trials.tried),
+        missing=_missing(game, player, needs, trials),
     )
 
 
@@ -199,6 +203,8 @@ class _Trials:
         self.tried: set[NeedKey] = set()
         #: The needs with a package, and its size: `NORMAL`, else `LIGHT`.
         self.sizes: dict[NeedKey, Size] = {}
+        #: Why those tried without success have none.
+        self.why_not: dict[NeedKey, str] = {}
         self._of_kind: Counter[NeedKind] = Counter()
         self._started = time.perf_counter()
 
@@ -242,10 +248,11 @@ class _Trials:
 
     def _can_plan(self, need: Need, proposals: Proposals) -> bool:
         room = room_for(self.game, self.player, need)
-        package = self.planner.plan_within(need, proposals, room).package
-        if package is None:
+        planned = self.planner.plan_within(need, proposals, room)
+        if planned.package is None:
+            self.why_not[need.key] = planned.why_not()
             return False
-        take_apart(package)
+        take_apart(planned.package)
         return True
 
 
@@ -270,6 +277,28 @@ def _intercept(
     take_apart(package)
     text = f"INTERCEPT {raid.label} | {field}, there in {minutes:.0f} min"
     return MenuLine("", Verb.INTERCEPT, text, raid=raid)
+
+
+def _missing(
+    game: Game, player: Player, needs: list[Need], trials: _Trials
+) -> list[str]:
+    """The needs without a package that have attempts and no line, each with the
+    reason."""
+    side = game.war.side(player)
+    names = {need.key: need.target.name for need in needs}
+    missing = []
+    for need in needs:
+        key = need.key
+        if need.cover or key in trials.sizes or not side.general.attempts.get(key):
+            continue
+        if side.forbids(key):
+            why = "your superior forbids it"
+        elif need.blocked_by:
+            why = f"under {target_names(need.blocked_by, names)}"
+        else:
+            why = trials.why_not.get(key, "not tried")
+        missing.append(f"{key.kind.name} {need.target.name}: {why}")
+    return missing
 
 
 def _plan_text(

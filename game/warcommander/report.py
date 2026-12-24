@@ -48,6 +48,7 @@ from game.warcommander.contacts import (
 from game.warcommander.limit import aircraft_committed, has_begun, limit_of
 from game.warcommander.menu import package_label, target_names
 from game.warcommander.needs import (
+    CAP_SIZE,
     STATIONS,
     Need,
     NeedKind,
@@ -201,14 +202,14 @@ class _Report:
             ),
             *self._command(),
             *_part("RAIDS", self._raids()),
-            *_part("BASES", [self._base(cp) for cp in self.bases]),
+            *_part("BASES", [*map(self._base, self.bases), *self._no_front()]),
             *_part("READY AIRCRAFT (back within 30 min)", self._ready()),
             *_part(
                 "OUR FLIGHTS",
                 [self._package(p) for p in self.coalition.ato.packages if p.flights],
             ),
             *_part("ENEMY AIR DEFENCES AND TARGETS", self._targets()),
-            *_part("MENU", self._menu()),
+            *_part(self._menu_heading(), self._menu()),
         ]
         return "\n".join(lines)
 
@@ -282,6 +283,12 @@ class _Report:
             parts.append(f"under {', '.join(under)}")
         return " | ".join(parts)
 
+    def _no_front(self) -> list[str]:
+        """Said in so many words: that no base has a front is easily overlooked."""
+        if any(cp.front_lines for cp in self.bases if cp.captured is self.player):
+            return []
+        return ["We have no front with the enemy: no CAS, and our army cannot advance"]
+
     def _ready(self) -> list[str]:
         """The aircraft that can fly now, and those that landed, by base."""
         roles = ("fighter", "strike", "SEAD")
@@ -342,6 +349,8 @@ class _Report:
 
     def _progress(self, package: Package, kind: Optional[NeedKind]) -> list[str]:
         """Whether the package waits or flies, and when it is where it is to be."""
+        if package.attackers_gone:
+            return ["its attackers are gone, the rest goes home"]
         if package.attack_over:
             return ["attack over, on its way home"]
         begun = has_begun(package, self.launching)
@@ -422,11 +431,22 @@ class _Report:
             lines.append(f"At {base}: {' | '.join(found)}")
         return lines + under_way
 
+    def _menu_heading(self) -> str:
+        if any(
+            line.need is not None and line.need.key.kind is NeedKind.CAP
+            for line in self.menu.lines
+        ):
+            return f"MENU (a CAP has no size: always {CAP_SIZE} aircraft)"
+        return "MENU"
+
     def _menu(self) -> list[str]:
         lines = [f"{line.id} {line.text}" for line in self.menu.lines]
         if left_out := self.menu.left_out:
             targets = "target" if left_out == 1 else "targets"
             lines.append(f"({left_out} more {targets} left out)")
+        if self.menu.missing:
+            missing = " | ".join(self.menu.missing)
+            lines.append(f"Attacked before, no order now: {missing}")
         return lines
 
 

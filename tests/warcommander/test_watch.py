@@ -30,8 +30,9 @@ from game.sim import GameUpdateEvents
 from game.theater import Airfield, ControlPoint, Player
 from game.theater.theatergroundobject import SamGroundObject, TheaterGroundObject
 from game.unitmap import TheaterUnitMapping
-from game.warcommander.menu import package_label
+from game.warcommander.menu import Menu, package_label
 from game.warcommander.needs import Need, NeedKind, find_needs, relief_due, station_of
+from game.warcommander.report import write_report
 from game.warcommander.watch import WarWatch
 from tests.conftest import save_and_load
 from tests.warcommander.test_decide import (
@@ -316,6 +317,47 @@ def test_attack_shot_down(war: Watching) -> None:
         f"F1 DEAD {need.target.name}: not destroyed, 4 of 6 lost"
     ]
     assert package in game.blue.ato.packages and package.attack_over
+
+
+def test_attack_lost_with_its_base(war: Watching) -> None:
+    """Its main flight waits at a base that falls, its escort flies already. Another
+    waits there as a whole."""
+    game = war.game  # noqa: F811
+    front = next(iter(game.theater.conflicts()))
+    base = front.blue_cp
+    need = next(s.need for s in only(game, NeedKind.CAS))
+    fighters = blue_squadron(game, FlightType.BARCAP)
+    equip(game, fighters, 2, FlightType.TARCAP)
+    striker = blue_squadron(game, FlightType.STRIKE)
+    equip(game, striker, 4, FlightType.CAS)
+    striker.location = base
+    package = let_wait(game, need, striker, 2, FlightType.CAS)
+    add_flight(package, fighters, FlightType.TARCAP)
+    waiting = let_wait(game, need, striker, 2, FlightType.CAS)
+    escort = package.flights[1]
+    escort.recreate_flight_plan()
+    launch(game, escort, "E")
+    air = {"E": at(package, 0, 0)}
+    assert war.look(clock(game, 0), **air) == []
+
+    capture = LogEntry(1, "base_captured", "b1", 1, place=base.name, side=1)
+    batch = apply_entries(game, [capture])
+    for flight in batch.stranded:
+        finish_flight(flight)
+    settle(game, batch)
+    now = clock(game, 1)
+    assert waiting not in game.blue.ato.packages and package.flights == [escort]
+    lost = f"CAS {need.target.name} was lost with its base {base.name}"
+    texts = war.look(now, **air)
+    assert texts[0] == f"we lost {base.name}"
+    assert sorted(texts[1:]) == [f"F1 {lost}", f"F2 {lost}"]
+    assert war.look(now, **air) == []
+
+    snapshot = LiveSnapshot(0, "b1", 1, 60, (), 0, abs_time=now)
+    report = write_report(game, BLUE, now, Menu([], 0), snapshot, ())
+    [line] = [n for n in report.splitlines() if f" CAS {need.target.name}, " in n]
+    assert line.endswith(", its attackers are gone, the rest goes home")
+    assert "We have no front with the enemy" in report, "it was the only one"
 
 
 def test_attack_taken_away(war: Watching) -> None:

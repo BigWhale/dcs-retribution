@@ -18,8 +18,9 @@ from game.db import Database
 from game.procurement import AircraftProcurementRequest
 from game.profiling import MultiEventTracer
 from game.settings import Settings
-from game.squadrons import AirWing
-from game.theater import ConflictTheater
+from game.squadrons import AirWing, Squadron
+from game.theater import Airfield, ConflictTheater
+from game.theater.theatergroundobject import TheaterGroundObject
 from game.threatzones import ThreatZones
 
 if TYPE_CHECKING:
@@ -38,6 +39,11 @@ class Refusal(Enum):
     PLAN_FAILED = auto()
 
 
+#: What escorts the main flights need, by their target and squadrons: these decide the
+#: route, whatever the number of aircraft.
+EscortNeeds = dict[tuple[int, ...], dict[EscortType, bool]]
+
+
 class PackageFulfiller:
     """Responsible for package aircraft allocation and flight plan layout."""
 
@@ -47,7 +53,12 @@ class PackageFulfiller:
         theater: ConflictTheater,
         flight_db: Database[Flight],
         settings: Settings,
+        escort_needs: Optional[EscortNeeds] = None,
     ) -> None:
+        """With `escort_needs`, which it reads and adds to, a package is refused before
+        its routes are planned, which takes long, when an escort it is sure to need has
+        no aircraft. Such a package asks for no purchases."""
+        self.escort_needs = escort_needs
         self.coalition = coalition
         self.theater = theater
         self.flight_db = flight_db
@@ -159,6 +170,50 @@ class PackageFulfiller:
                 threats[EscortType.Sead] = True
         return threats
 
+    def escorts_ruled_out(
+        self,
+        mission: ProposedMission,
+        builder: PackageBuilder,
+        escorts: Iterable[ProposedFlight],
+    ) -> tuple[FlightType, ...]:
+        """The tasks of the escorts that the main flights, which have no routes yet,
+        are sure to need and that no aircraft are left for; none without `escort_needs`.
+        """
+        if self.escort_needs is None:
+            return ()
+        needs = self.escort_needs.get(_route_key(builder.package))
+        if needs is None:
+            needs = {}
+            target = mission.location
+            if isinstance(target, (Airfield, TheaterGroundObject)):
+                # The way leads over it, whatever the route.
+                zones = self.threat_zones
+                place = zones.dcs_to_shapely_point(target.position)
+                needs = {
+                    EscortType.AirToAir: zones.threatened_by_aircraft(place),
+                    EscortType.Sead: zones.threatened_by_radar_sam(place),
+                }
+        missing = []
+        claimed: list[tuple[Squadron, int]] = []
+        for escort in escorts:
+            if (
+                escort.optional
+                or escort.escort_type is None
+                or not needs.get(escort.escort_type)
+                or not self.can_plan_escort(escort.escort_type)
+            ):
+                continue
+            squadron = builder.squadron_for(escort)
+            if squadron is None:
+                missing.append(escort.task)
+            else:
+                # Not there for the next one.
+                squadron.untasked_aircraft -= escort.num_aircraft
+                claimed.append((squadron, escort.num_aircraft))
+        for squadron, count in claimed:
+            squadron.untasked_aircraft += count
+        return tuple(missing)
+
     def can_plan_escort(self, type: EscortType) -> bool:
         if type == EscortType.AirToAir:
             return self.air_wing_can_plan(FlightType.ESCORT)
@@ -259,6 +314,13 @@ class PackageFulfiller:
             self.refusal = Refusal.NO_AIRCRAFT
             return None
 
+        missing = self.escorts_ruled_out(mission, builder, escorts)
+        if missing:
+            self.missing_escorts = missing
+            builder.release_planned_aircraft()
+            self.refusal = Refusal.NO_ESCORT
+            return None
+
         # Create flight plans for the main flights of the package so we can
         # determine threats. This is done *after* creating all of the flights
         # rather than as each flight is added because the flight plan for
@@ -270,6 +332,8 @@ class PackageFulfiller:
                 flight.recreate_flight_plan()
 
         needed_escorts = self.check_needed_escorts(builder)
+        if self.escort_needs is not None:
+            self.escort_needs[_route_key(builder.package)] = needed_escorts
         for escort in escorts:
             # Without a type it is an optional flight, wanted whatever the threat.
             if escort.escort_type is None or (
@@ -316,3 +380,7 @@ class PackageFulfiller:
             package.set_tot_asap(now)
 
         return package
+
+
+def _route_key(package: Package) -> tuple[int, ...]:
+    return id(package.target), *(id(f.squadron) for f in package.flights)

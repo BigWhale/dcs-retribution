@@ -76,6 +76,11 @@ class Package(RadioFrequencyContainer):
         # The attack of its main flight is over, in the dynamic campaign's running
         # mission; its aircraft may still be on their way home.
         self.attack_over = False
+        # It is over without an attack: its main flights were gone before.
+        self.attackers_gone = False
+        # The base that fell with all its main flights still waiting there, until its
+        # side's general was told.
+        self.stranded_at: Optional[str] = None
         # Its number in the reports of its side's general; None until one names it.
         self.number: Optional[int] = None
         # Since when a commander's package waits, though due, for room under the
