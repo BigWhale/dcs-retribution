@@ -16,7 +16,8 @@ cover a need. One whose main flights never flew has no event when it ends: that 
 launch failed is the launcher's to tell. But one of the commander's, waiting or begun,
 that lost them all on the ground as their base fell is told of once. Neither has one
 whose main flights were all taken out of the mission on purpose (`Flight.taken_away`);
-such an attack is no attempt.
+such an attack is no attempt. A CAP that is redirected is watched afresh, for what it is
+sent to: its old station is not told of any more.
 
 An attack is over when none of its main flights has a living aircraft in the ATO any
 more, or when each that has is past its target: seen within `NEAR_TARGET` of it on a
@@ -100,6 +101,8 @@ class _Run:
 @dataclass
 class _Watched:
     package: Package
+    #: The package's when the watch began.
+    need: Optional[NeedKey]
     #: None when there is nothing to tell of it: planned by hand it covers no need, or
     #: only its escort is left.
     key: Optional[NeedKey]
@@ -196,6 +199,14 @@ class WarWatch:
         """Finds the packages to watch, and looks at those that keep a station."""
         packages = {id(p): p for p in game.coalition_for(self.player).ato.packages}
         for n, package in packages.items():
+            watched_for = self._watched.get(n)
+            # A CAP that was redirected has another need now.
+            if (
+                watched_for is not None
+                and package.need is not None
+                and package.need != watched_for.need
+            ):
+                del self._watched[n]
             if n not in self._watched and has_begun(package, ()):
                 self._begin(game, now, package)
 
@@ -287,7 +298,7 @@ class WarWatch:
             )
         if key is not None and key.kind is NeedKind.INTERCEPT:
             key = None  # `_look_at_interceptions`
-        watched = _Watched(package, key)
+        watched = _Watched(package, package.need, key)
         self._watched[id(package)] = watched
         if key is not None and key.kind in STATIONS:
             station = station_of(key.kind, package)

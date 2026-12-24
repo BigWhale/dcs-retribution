@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
-from typing import Any, Optional, TYPE_CHECKING
+from typing import Any, Optional, Protocol, TYPE_CHECKING
 
 from game.ato.flighttype import FlightType
 from game.theater import Player
@@ -26,7 +26,7 @@ from game.warcommander.general import Answer
 from game.warcommander.intercept import FIGHTERS, interception_need, plan_interception
 from game.warcommander.limit import has_begun, room_for
 from game.warcommander.menu import Menu, MenuLine, Verb, target_names
-from game.warcommander.needs import NeedKind, find_needs
+from game.warcommander.needs import Need, NeedKey, NeedKind, find_needs
 from game.warcommander.planner import (
     PackagePlanner,
     Planned,
@@ -35,6 +35,7 @@ from game.warcommander.planner import (
     resized,
     side_name,
 )
+from game.warcommander.redirect import may_redirect
 from game.warcommander.report import MAX_ASSESSMENT, MAX_ORDERS, MAX_PLAN
 from game.warcommander.warstate import NeedStatus, Reason
 
@@ -42,11 +43,15 @@ if TYPE_CHECKING:
     from game import Game
     from game.ato.flight import Flight
     from game.ato.package import Package
+    from game.companionlink.snapshot import LiveSnapshot
 
 log = logging.getLogger("game.warcommander")
 
 #: The orders carried out here; `act` does the others.
 _PACKAGE_VERBS = frozenset({Verb.PLAN, Verb.CANCEL})
+
+#: How a result begins that says why nothing became of the order.
+_REFUSED = "refused, "
 
 #: The sizes to try for each size ordered.
 _TRIES = {
@@ -57,6 +62,15 @@ _TRIES = {
 
 #: How much of an id that is not on the menu is repeated; it can be any text.
 _ID_LENGTH = 20
+
+
+class RedirectPort(Protocol):
+    """How a CAP in the mission gets new orders. Both begin it and return why not, if
+    they do not; what comes of it later is told to the general."""
+
+    def to_raid(self, flight: Flight, raid: Raid) -> Optional[str]: ...
+
+    def to_cap(self, flight: Flight, need: Need) -> Optional[str]: ...
 
 
 def read_answer(raw: Any) -> Answer:
@@ -104,8 +118,9 @@ def carry_out(
     """Carries out the answer to the report with this menu; one line for each order
     says what became of it. The pinned needs it left out go first, unless the user
     unpinned them since. `launching` holds the flights on their way into the mission.
-    `act` carries out the lines about raids and says what became of them, such as "done"
-    (`intercept`)."""
+    `act` carries out the lines about raids and those that redirect a CAP, and says what
+    became of them, such as "done" (`intercept`, `redirect`). Of two orders for one
+    flight the first counts that is no refusal."""
     pins = game.war.side(player).pins
     ordered = {line_id for line_id, _ in answer.orders}
     left_out = [
@@ -119,6 +134,10 @@ def carry_out(
     orders = _Orders(game, player, now, ato, launching)
     lines = {line.id: line for line in menu.lines}
     done: set[str] = set()
+    # The CAPs that got new orders here, and the bases they go to. That takes effect
+    # only once they are out of the mission.
+    redirected: list[Package] = []
+    under_way: set[NeedKey] = set()
     results = []
     for line_id, size in [*left_out, *answer.orders]:
         line = lines.get(line_id)
@@ -129,8 +148,16 @@ def carry_out(
             continue
         if line_id in done:
             became = "refused, ordered already"
+        elif any(line.package is package for package in redirected):
+            became = _said("it has new orders already")
+        elif line.need is not None and line.need.key in under_way:
+            became = _said("a CAP is redirected to it already")
         elif line.verb not in _PACKAGE_VERBS:
             became = act(line, size)
+            if line.package is not None and not became.startswith(_REFUSED):
+                redirected.append(line.package)
+                if line.need is not None:
+                    under_way.add(line.need.key)
         elif line.verb is Verb.PLAN:
             became = orders.plan(line, size)
         else:
@@ -171,6 +198,49 @@ def intercept(
     if package is not None:
         add_package(game, player, ato, package, need)
     return became
+
+
+def redirect(
+    game: Game,
+    player: Player,
+    now: datetime,
+    line: MenuLine,
+    snapshot: LiveSnapshot,
+    ato: AtoPort,
+    raids: Collection[Raid],
+    port: RedirectPort,
+) -> str:
+    """Has the CAP of the menu line redirected, and says what became of the order.
+    `snapshot` is the newest, `raids` are those that are not over now."""
+    package = line.package
+    assert package is not None
+    packages = game.coalition_for(player).ato.packages
+    if not any(package is other for other in packages) or not package.flights:
+        return _said("it is gone")
+    if not ato.may_change(package):
+        return _said("the player has it open")
+    if not may_redirect(game, player, package, snapshot, now):
+        return _said("it cannot be redirected now")
+    [flight] = package.flights
+    side = game.war.side(player)
+    if line.raid is not None:
+        if line.raid not in raids:
+            return _said("the raid is over")
+        if side.forbids(interception_need(line.raid).key):
+            return _said("your superior forbids it")
+        return _said(port.to_raid(flight, line.raid))
+
+    assert line.need is not None
+    key = line.need.key
+    needs = find_needs(game, player, now, reattack=True)
+    need = next((need for need in needs if need.key == key), None)
+    if need is None:
+        return _said("the base needs none")
+    if need.cover is not None:
+        return _said("a package is planned for it already")
+    if side.forbids(key):
+        return _said("your superior forbids it")
+    return _said(port.to_cap(flight, need))
 
 
 def _first_size(
@@ -286,4 +356,4 @@ def _name(line: MenuLine, size: Size) -> str:
 
 
 def _said(why_not: Optional[str]) -> str:
-    return "done" if why_not is None else f"refused, {why_not}"
+    return "done" if why_not is None else f"{_REFUSED}{why_not}"

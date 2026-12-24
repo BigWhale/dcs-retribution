@@ -7,6 +7,9 @@ for a Cold or Warm start), and lifts the flight's pydcs group table out
 (`Group.dict()`), with the names of everything the throwaway mission gave an
 id and which of it is the package's.
 
+A flight in the air that gets new orders is generated the same way, its aircraft
+where a snapshot saw them (`resumed`).
+
 The flights of a package name each other (an escort the flight it protects)
 but are launched one by one, so `reserve_package` gives each a group id and a
 name in the running mission when the first is launched. A `Reservation` is
@@ -45,6 +48,7 @@ from game.ato.flighttype import FlightType
 from game.ato.starttype import StartType
 from game.companionlink.commands import SpawnRequest
 from game.companionlink.engage import attack_places, attacks
+from game.companionlink.resume import ResumePlan
 from game.companionlink.snapshot import LiveSnapshot
 from game.companionlink.stopconditions import replace_triggers
 
@@ -168,6 +172,7 @@ def generate_flight_table(
     now: datetime,
     start_type: StartType = StartType.IN_FLIGHT,
     parking: list[ParkingSlot] | None = None,
+    resumed: Optional[ResumePlan] = None,
 ) -> Generated:
     """The flight's group table, and what the ids in it name.
 
@@ -175,9 +180,12 @@ def generate_flight_table(
     holding only the flight's package for the time, with the flight in
     `start_type` due at `now`, and without the parked untasked aircraft. A
     Cold or Warm flight from an airfield stands on `parking` (one slot per
-    aircraft) when given, else on the generator's own choice. The ATOs, those
-    two settings and the package's flights' start types, states and group ids
-    are as they were afterwards, and the flight's `parking_override` is None.
+    aircraft) when given, else on the generator's own choice. With `resumed` the
+    flight is in the air instead: only those of its aircraft, each at the place and
+    with the fuel and weapons it has there, on the way its state says; its runway
+    does not matter then. The ATOs, those two settings, the package's flights'
+    start types, states and group ids and the flight's roster are as they were
+    afterwards, and the flight's `parking_override` is None.
     The table has no late activation and is not uncontrolled: the companion
     spawns it when asked and it starts up at once.
     """
@@ -185,6 +193,8 @@ def generate_flight_table(
 
     package = flight.package
     for f in package.flights:
+        if f is flight and resumed is not None:
+            continue
         if not f.squadron.location.runway_is_operational():
             # The generator would skip the flight and send its pilots home.
             raise RuntimeError(
@@ -195,6 +205,7 @@ def generate_flight_table(
     atos = [game.blue.ato, game.red.ato]
     saved_packages = [ato.packages for ato in atos]
     saved_flights = [(f, f.start_type, f.state, f.group_id) for f in package.flights]
+    saved_members = flight.roster.members
     settings = game.settings
     saved_untasked = (
         settings.perf_disable_untasked_blufor_aircraft,
@@ -216,7 +227,11 @@ def generate_flight_table(
                 f.state.reinitialize(now)
         flight.start_type = start_type
         flight.parking_override = parking
-        flight.set_state(WaitingForStart(flight, flight.squadron.settings, now))
+        if resumed is None:
+            flight.set_state(WaitingForStart(flight, flight.squadron.settings, now))
+        else:
+            flight.roster.members = list(resumed.members)
+            flight.set_state(resumed.state)
         for f in package.flights:
             f.group_id = 0  # not an earlier mission's
 
@@ -242,6 +257,7 @@ def generate_flight_table(
             f.start_type = saved_type
             f.set_state(state)
             f.group_id = group_id
+        flight.roster.members = saved_members
         flight.parking_override = None
 
     table.pop("lateActivation", None)
@@ -626,6 +642,13 @@ def _drop_gone_members(group: dict[str, Any], there: Collection[int]) -> None:
 def unit_names(request: SpawnRequest) -> list[str]:
     """The names of the request's units, in the group table's unit order."""
     return [u["name"] for u in _units(request.group)]
+
+
+def without_units(request: SpawnRequest, gone: Collection[int]) -> SpawnRequest:
+    """The request without the units at these places of its group."""
+    units = request.group["units"]
+    left = [u for n, u in enumerate(_units(request.group)) if n not in gone]
+    return replace(request, group={**request.group, "units": _like(units, left)})
 
 
 def _numberless(name: str) -> str:

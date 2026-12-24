@@ -202,6 +202,40 @@ def add_package(
     )
 
 
+def end_handovers(
+    game: Game,
+    player: Player,
+    now: datetime,
+    ato: AtoPort,
+    needs: Collection[Need],
+    launching: Collection[Flight],
+) -> None:
+    """Packages planned to take over a station no longer do once nobody is there to
+    relieve. When that one was lost early or sent elsewhere, a waiting package of the
+    commander goes at once instead of at the time it would have left. One that may not
+    be changed now is left to a later pass."""
+    packages = game.coalition_for(player).ato.packages
+    for package in packages:
+        if not package.takes_over or not ato.may_change(package):
+            continue
+        package.takes_over = any(
+            relieves(package, need, packages, now)
+            for need in needs
+            if need.key.kind in STATIONS and covers(package, need)
+        )
+        if package.takes_over or package.need is None:
+            continue
+        if not has_begun(package, launching):
+            planned = package.time_over_target
+            package.time_over_target = min(planned, earliest_tot(package, now))
+            if package.time_over_target < planned:
+                log.info(
+                    f"Commander: {side_name(player)}: {package.need.kind.name} "
+                    f"{package.target.name} goes at once, the one before it is "
+                    f"gone: TOT {package.time_over_target:%H:%M:%S}"
+                )
+
+
 def cancel_package(
     game: Game, player: Player, ato: AtoPort, package: Package, why: str
 ) -> bool:
@@ -282,7 +316,9 @@ class _Pass:
         self._start_cooldowns()
         found = find_needs(self.game, self.player, self.now, reattack=self.staff)
         self.needs = in_order(self.game, self.player, found, self.side.pins)
-        self._end_handovers()
+        end_handovers(
+            self.game, self.player, self.now, self.ato, self.needs, self.launching
+        )
         keys = {need.key for need in self.needs}
         for package in self._waiting():
             assert package.need is not None
@@ -308,31 +344,6 @@ class _Pass:
                 continue
             if key.kind not in STATIONS or not package.came_home:
                 side.cooldowns[key] = self.now + COOLDOWN
-
-    def _end_handovers(self) -> None:
-        """Packages planned to take over a station no longer do once nobody is
-        there to relieve. When that one was lost early, a waiting package of the
-        commander goes at once instead of at the time it would have left. One that
-        may not be changed now is left to a later pass."""
-        for package in self.packages:
-            if not package.takes_over or not self.ato.may_change(package):
-                continue
-            package.takes_over = any(
-                relieves(package, need, self.packages, self.now)
-                for need in self.needs
-                if need.key.kind in STATIONS and covers(package, need)
-            )
-            if package.takes_over or package.need is None:
-                continue
-            if not has_begun(package, self.launching):
-                planned = package.time_over_target
-                package.time_over_target = min(planned, earliest_tot(package, self.now))
-                if package.time_over_target < planned:
-                    log.info(
-                        f"Commander: {side_name(self.player)}: {package.need.kind.name} "
-                        f"{package.target.name} goes at once, the one before it is "
-                        f"gone: TOT {package.time_over_target:%H:%M:%S}"
-                    )
 
     def _decide(self, need: Need) -> NeedStatus:
         """The need's status, its package planned and in the ATO if it may have

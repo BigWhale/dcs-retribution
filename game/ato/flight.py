@@ -100,6 +100,8 @@ class Flight(
         # where it meets it and then holds (`FlightType.INTERCEPTION`).
         self.intercepts: tuple[str, ...] = ()
         self.intercept_at: Optional[Point] = None
+        # When a general last gave it new orders in the air.
+        self.redirected_at: Optional[datetime] = None
         # When its landed aircraft are free again, once it has finished.
         self.turned_around_at: Optional[datetime] = None
         # The group id and name it has or will be launched with in one live

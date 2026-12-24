@@ -139,7 +139,7 @@ def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
                     flight.live_status = status
 
 
-def _oldest_read(snapshot: LiveSnapshot) -> Optional[datetime]:
+def oldest_read(snapshot: LiveSnapshot) -> Optional[datetime]:
     """The mission time every record of the snapshot was read at or after."""
     if snapshot.abs_time is None:
         return None
@@ -240,7 +240,7 @@ def stuck(
     spawn or of the snapshot, records too old, or none of its aircraft in the
     snapshot. The last is no doubt for a flight that was stuck `before`: a despawn
     whose answer was lost has removed them."""
-    oldest = _oldest_read(snapshot)
+    oldest = oldest_read(snapshot)
     if not flight.launched or flight.launched_at is None or oldest is None:
         return False
     record = game.live
