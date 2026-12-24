@@ -49,6 +49,7 @@ from game.companionlink.resume import (
 from game.data.weapons import Weapon
 from game.game import Game
 from game.theater import Airfield
+from game.theater.theatergroundobject import SamGroundObject
 from game.utils import meters
 from tests.conftest import plan_by_hand, squadrons
 from tests.test_dynamic_campaign_restore import (  # noqa: F401
@@ -423,6 +424,47 @@ def test_resumed_fighters_attack_again(
         for point in written_group(mission, bomber).points
         for task in point.tasks
     )
+
+
+def test_resumed_attack_counts_from_the_ground_at_the_target(
+    own: Game, start_miz: Path, tmp_path: Path
+) -> None:
+    """As a launched one's: DCS adds the target's ground to the altitude of an attack."""
+    squadron = next(
+        s
+        for s in own.blue.air_wing.iter_squadrons()
+        if s.capable_of(FlightType.DEAD) and s.untasked_aircraft >= 2
+    )
+    target = next(
+        tgo
+        for cp in own.theater.control_points_for(own.red.player)
+        for tgo in cp.ground_objects
+        if isinstance(tgo, SamGroundObject) and not tgo.is_dead
+    )
+    package = Package(target, own.db.flights, auto_asap=True)
+    flight = Flight(package, squadron, 2, FlightType.DEAD, StartType.COLD, None)
+    package.add_flight(flight)
+    flight.recreate_flight_plan()
+    package.set_tot_asap(own.conditions.start_time)
+    own.blue.ato.add_package(package)
+    launch(own, flight, "LIVE 1")
+    route = {w.name: w for w in flight.flight_plan.waypoints}
+    ingress = route["INGRESS"]
+    x, y = along(route["JOIN"].position, ingress.position, 0.5)
+    air = {f"LIVE 1-{n}": flying(x, y + 100 * n, alt=5000.0) for n in (1, 2)}
+    ground = {str(u.unit_name): {"alt": 600.0} for u in target.units}
+    tick_of(own, start_miz, launched=[flight], air={**air, **ground})
+
+    _, mission = restore(own, tmp_path)
+
+    points = written_group(mission, flight).points
+    [point] = [p for p in points if str(p.name) == "INGRESS"]
+    attacks = [t.params for t in point.tasks if t.id == "AttackGroup"]
+    assert attacks
+    planned = ingress.alt.meters
+    assert point.alt == pytest.approx(planned, abs=1)
+    ordered = [a["altitude"] for a in attacks if a["altitudeEnabled"]]
+    assert ordered == pytest.approx([planned - 600] * len(ordered), abs=1)
 
 
 def test_mixed_flight_resumes_the_airborne(

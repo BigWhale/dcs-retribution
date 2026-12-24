@@ -16,6 +16,7 @@ from dcs.unit import Static
 from dcs.unitgroup import Group
 
 from game.atcdata import AtcData
+from game.companionlink.attackheight import above_ground_again
 from game.companionlink.engage import engage_again
 from game.companionlink.resume import Resumed
 from game.dcs.beacons import Beacons
@@ -383,7 +384,8 @@ class MissionGenerator:
         flight, and each of those only its resumed flights, the package's
         primary flight first, so a flight that names it (an escort) names a
         group already generated. The ATOs and the packages' flights are put
-        back afterwards. Fighters sent against an incursion attack it again.
+        back afterwards. Fighters sent against an incursion attack it again, and
+        attacks keep their altitude above the ground.
         """
         atos = [self.game.blue.ato, self.game.red.ato]
         saved_packages = [ato.packages for ato in atos]
@@ -404,10 +406,10 @@ class MissionGenerator:
                 ato.packages = packages
             for ato in atos:
                 aircraft_generator.generate_flights(ato, runways)
-            engage_again(
-                self.mission,
-                [f for ato in atos for p in ato.packages for f in p.flights],
-            )
+            flights = [f for ato in atos for p in ato.packages for f in p.flights]
+            engage_again(self.mission, flights)
+            if self.restore is not None:
+                above_ground_again(self.mission, flights, self.restore.tick)
         finally:
             for ato, packages in zip(atos, saved_packages):
                 ato.packages = packages
