@@ -1,18 +1,20 @@
 """The menu of a general: the orders that can be carried out now.
 
-`build_menu` offers two kinds of order. `CANCEL` is for the commander's packages
-that wait. `PLAN` is for the needs that are open: not covered, forbidden or blocked.
-`AWACS` is the staff's and stands in neither.
+`build_menu` offers three kinds of order. `INTERCEPT` is for the raids the side was told
+of that nothing meets yet (`met_by`) and that fighters reach in time. `CANCEL` is for
+the commander's packages that wait. `PLAN` is for the needs that are open: not covered,
+forbidden or blocked. `AWACS` is the staff's and stands in none.
 
-Each `PLAN` line was tried: its package was planned within the limit (`room_for`) and
-taken apart again. One that can be had only in size `LIGHT` says so. The needs are
-tried in this order: the pinned ones; the first 3 of each kind; more of the kinds
-that have fewer than 3 lines yet; the rest. That ends when the menu is full
-(`MENU_LINES`) or after `MENU_BUDGET_S`; neither holds for pinned needs, which are
-always tried. Those not tried by then are only counted (`Menu.left_out`).
+Each `INTERCEPT` and `PLAN` line was tried: its package was planned within the limit
+(`room_for`) and taken apart again. A `PLAN` that can be had only in size `LIGHT` says
+so. The interceptions are tried first, all of them. Then the needs in this order: the
+pinned ones; the first 3 of each kind; more of the kinds that have fewer than 3 lines
+yet; the rest. That ends when the menu is full (`MENU_LINES`) or after `MENU_BUDGET_S`;
+neither holds for pinned needs, which are always tried. Those not tried by then are only
+counted (`Menu.left_out`).
 
-The lines stand in the fixed order (`in_order`) whatever the order of trying: pinned
-needs, packages to cancel, the other needs.
+The lines stand in this order: raids, pinned needs, packages to cancel, the other needs;
+the needs in the fixed order (`in_order`), whatever the order of trying.
 """
 
 from __future__ import annotations
@@ -20,7 +22,7 @@ from __future__ import annotations
 import dataclasses
 import time
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
@@ -28,9 +30,18 @@ from typing import Optional, TYPE_CHECKING
 
 from game.theater import Player
 from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
+from game.warcommander.contacts import Raid, met_by
 from game.warcommander.decide import in_order
+from game.warcommander.intercept import FIGHTERS, interception_need, plan_interception
 from game.warcommander.limit import has_begun, room_for
-from game.warcommander.needs import Need, NeedKey, NeedKind, find_needs, reaches
+from game.warcommander.needs import (
+    Need,
+    NeedKey,
+    NeedKind,
+    describe_package,
+    find_needs,
+    reaches,
+)
 from game.warcommander.planner import (
     PackagePlanner,
     Proposals,
@@ -57,6 +68,7 @@ MENU_BUDGET_S = 0.7
 class Verb(Enum):
     PLAN = auto()
     CANCEL = auto()
+    INTERCEPT = auto()
 
 
 @dataclass(frozen=True)
@@ -75,6 +87,8 @@ class MenuLine:
     #: What a `CANCEL` cancels.
     package: Optional[Package] = None
     pinned: bool = False
+    #: What an `INTERCEPT` is against.
+    raid: Optional[Raid] = None
 
 
 @dataclass(frozen=True)
@@ -85,11 +99,15 @@ class Menu:
 
 
 def build_menu(
-    game: Game, player: Player, now: datetime, launching: Collection[Flight]
+    game: Game,
+    player: Player,
+    now: datetime,
+    launching: Collection[Flight],
+    raids: Sequence[Raid] = (),
 ) -> Menu:
     """The side's menu at `now`. `launching` holds the flights on their way into the
-    mission. Changes nothing in the game but the numbers of packages named for the
-    first time (`package_label`)."""
+    mission, `raids` those the side sees. Changes nothing in the game but the numbers of
+    packages named for the first time (`package_label`)."""
     side = game.war.side(player)
     needs = in_order(
         game, player, find_needs(game, player, now, reattack=True), side.pins
@@ -102,6 +120,13 @@ def build_menu(
         and not need.blocked_by
         and not side.forbids(need.key)
     ]
+    started = time.perf_counter()
+    with trial_run(game.coalition_for(player)):
+        intercepts = [
+            line
+            for raid in raids
+            if (line := _intercept(game, player, now, raid)) is not None
+        ]
     cancels = [
         MenuLine("", Verb.CANCEL, _cancel_text(game, player, package), package=package)
         for package in game.coalition_for(player).ato.packages
@@ -109,9 +134,10 @@ def build_menu(
         and package.need.kind is not NeedKind.AWACS
         and package.flights
         and not has_begun(package, launching)
-    ][:MENU_LINES]
+    ][: max(0, MENU_LINES - len(intercepts))]
 
-    trials = _Trials(game, player, now, MENU_LINES - len(cancels))
+    lines = MENU_LINES - len(intercepts) - len(cancels)
+    trials = _Trials(game, player, now, lines, started)
     with trial_run(game.coalition_for(player)):
         trials.run(open_needs, side.pins)
 
@@ -134,7 +160,9 @@ def build_menu(
     return Menu(
         [
             dataclasses.replace(line, id=f"N{number}")
-            for number, line in enumerate([*pinned, *cancels, *others], start=1)
+            for number, line in enumerate(
+                [*intercepts, *pinned, *cancels, *others], start=1
+            )
         ],
         left_out=len(open_needs) - len(trials.tried),
     )
@@ -164,7 +192,9 @@ def target_names(keys: Collection[NeedKey], names: dict[NeedKey, str]) -> str:
 class _Trials:
     """Finds out which needs a package can be planned for, one at a time."""
 
-    def __init__(self, game: Game, player: Player, now: datetime, lines: int) -> None:
+    def __init__(
+        self, game: Game, player: Player, now: datetime, lines: int, started: float
+    ) -> None:
         self.game = game
         self.player = player
         self.planner = PackagePlanner(game, player, now)
@@ -173,7 +203,7 @@ class _Trials:
         #: The needs with a package, and its size: `NORMAL`, else `LIGHT`.
         self.sizes: dict[NeedKey, Size] = {}
         self._of_kind: Counter[NeedKind] = Counter()
-        self._started = time.perf_counter()
+        self._started = started
 
     def run(self, needs: list[Need], pins: Collection[NeedKey]) -> None:
         """Tries the needs, which come in the fixed order."""
@@ -222,6 +252,29 @@ class _Trials:
         return True
 
 
+def _intercept(
+    game: Game, player: Player, now: datetime, raid: Raid
+) -> Optional[MenuLine]:
+    """The line to scramble fighters against the raid, None when that cannot be done or
+    need not. Planned as a trial."""
+    need = interception_need(raid)
+    if (
+        not raid.announced
+        or game.war.side(player).forbids(need.key)
+        or room_for(game, player, need) < FIGHTERS[Size.NORMAL]
+        or met_by(game, player, raid)
+    ):
+        return None
+    package = plan_interception(game, player, raid, Size.NORMAL, now).package
+    if package is None:
+        return None
+    minutes = (package.time_over_target - now).total_seconds() / 60
+    field = package.flights[0].departure.name
+    take_apart(package)
+    text = f"INTERCEPT {raid.label} | {field}, there in {minutes:.0f} min"
+    return MenuLine("", Verb.INTERCEPT, text, raid=raid)
+
+
 def _plan_text(
     game: Game,
     player: Player,
@@ -257,4 +310,4 @@ def _plan_text(
 def _cancel_text(game: Game, player: Player, package: Package) -> str:
     assert package.need is not None
     label = package_label(game, player, package)
-    return f"CANCEL {label} ({package.need.kind.name} {package.target.name})"
+    return f"CANCEL {label} ({describe_package(package, package.need)})"

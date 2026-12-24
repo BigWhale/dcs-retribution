@@ -14,14 +14,16 @@ is right at once.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Sequence
 from datetime import datetime
 from typing import Any, Optional, TYPE_CHECKING
 
 from game.ato.flighttype import FlightType
 from game.theater import Player
+from game.warcommander.contacts import Raid
 from game.warcommander.decide import AtoPort, add_package, cancel_package, in_order
 from game.warcommander.general import Answer
+from game.warcommander.intercept import FIGHTERS, interception_need, plan_interception
 from game.warcommander.limit import has_begun, room_for
 from game.warcommander.menu import Menu, MenuLine, Verb, target_names
 from game.warcommander.needs import NeedKind, find_needs
@@ -39,6 +41,7 @@ from game.warcommander.warstate import NeedStatus, Reason, escort_name
 if TYPE_CHECKING:
     from game import Game
     from game.ato.flight import Flight
+    from game.ato.package import Package
 
 log = logging.getLogger("game.warcommander")
 
@@ -52,12 +55,13 @@ _TRIES = {
     Size.LIGHT: (Size.LIGHT,),
 }
 
-#: What `PackagePlanner.plan_within` may refuse for.
+#: What `PackagePlanner.plan_within` and `plan_interception` may refuse for.
 _REASONS = {
     Reason.NO_AIRCRAFT: "no aircraft",
     Reason.NO_ESCORT: "no escort",
     Reason.TOO_BIG: "no room under the limit",
     Reason.PLAN_FAILED: "no route",
+    Reason.TOO_LATE: "too late",
 }
 
 #: How much of an id that is not on the menu is repeated; it can be any text.
@@ -104,12 +108,13 @@ def carry_out(
     answer: Answer,
     ato: AtoPort,
     launching: Collection[Flight],
-    act: Callable[[MenuLine, Size], Optional[str]],
+    act: Callable[[MenuLine, Size], str],
 ) -> list[str]:
     """Carries out the answer to the report with this menu; one line for each order
     says what became of it. The pinned needs it left out go first, unless the user
     unpinned them since. `launching` holds the flights on their way into the mission.
-    `act` carries out the lines about raids: None when it did, else why not."""
+    `act` carries out the lines about raids and says what became of them, such as "done"
+    (`intercept`)."""
     pins = game.war.side(player).pins
     ordered = {line_id for line_id, _ in answer.orders}
     left_out = [
@@ -134,7 +139,7 @@ def carry_out(
         if line_id in done:
             became = "refused, ordered already"
         elif line.verb not in _PACKAGE_VERBS:
-            became = _said(act(line, size))
+            became = act(line, size)
         elif line.verb is Verb.PLAN:
             became = orders.plan(line, size)
         else:
@@ -143,6 +148,56 @@ def carry_out(
         results.append(f"{_name(line, size)}: {became}")
     orders.update_statuses()
     return results
+
+
+def intercept(
+    game: Game,
+    player: Player,
+    now: datetime,
+    raid: Raid,
+    size: Size,
+    ato: AtoPort,
+    raids: Collection[Raid],
+) -> str:
+    """Scrambles fighters against the raid, one of a menu line, and says what became of
+    the order. `raids` are those that are not over now. That the raid is met already
+    since the menu is no reason against it."""
+    if raid not in raids:
+        return _said("the raid is over")
+    need = interception_need(raid)
+    if game.war.side(player).forbids(need.key):
+        return _said("your superior forbids it")
+    room = room_for(game, player, need)
+
+    def plan(smaller: Size) -> Planned:
+        if FIGHTERS[smaller] > room:
+            return Planned(None, Reason.TOO_BIG)
+        return plan_interception(game, player, raid, smaller, now)
+
+    # LIGHT has as many fighters as NORMAL.
+    sizes = (Size.HEAVY, Size.NORMAL) if size is Size.HEAVY else (Size.NORMAL,)
+    package, became = _first_size(size, sizes, plan)
+    if package is not None:
+        add_package(game, player, ato, package, need)
+    return became
+
+
+def _first_size(
+    ordered: Size, sizes: Sequence[Size], plan: Callable[[Size], Planned]
+) -> tuple[Optional[Package], str]:
+    """The package in the first of the sizes it can be planned in, if any, and what
+    became of the order."""
+    failed: list[Planned] = []
+    for size in sizes:
+        planned = plan(size)
+        if planned.package is None:
+            failed.append(planned)
+        elif not failed:
+            return planned.package, _said(None)
+        else:
+            why = f"{_why(failed[0])} for {ordered.value}"
+            return planned.package, f"{size.value}, {why}"
+    return None, _said(_why(failed[-1]))
 
 
 class _Orders:
@@ -178,18 +233,16 @@ class _Orders:
 
         sizes = _TRIES[size] if has_sizes(key.kind) else (Size.NORMAL,)
         room = room_for(self.game, self.player, need)
-        failed: list[Planned] = []
-        for smaller in sizes:
-            proposals = resized(line.proposals, smaller)
-            planned = self.planner.plan_within(need, proposals, room)
-            if planned.package is None:
-                failed.append(planned)
-                continue
-            add_package(self.game, self.player, self.ato, planned.package, need)
-            if not failed:
-                return _said(None)
-            return f"{smaller.value}, {_why(failed[0])} for {size.value}"
-        return _said(_why(failed[-1]))
+        package, became = _first_size(
+            size,
+            sizes,
+            lambda smaller: self.planner.plan_within(
+                need, resized(line.proposals, smaller), room
+            ),
+        )
+        if package is not None:
+            add_package(self.game, self.player, self.ato, package, need)
+        return became
 
     def cancel(self, line: MenuLine) -> str:
         package = line.package
@@ -235,11 +288,10 @@ class _Orders:
 def _name(line: MenuLine, size: Size) -> str:
     """The order without what the menu says about it, and its size if it has one."""
     name = line.text.split(" | ")[0]
-    if line.verb is Verb.CANCEL or (
-        line.need is not None and not has_sizes(line.need.key.kind)
-    ):
-        return name
-    return f"{name} {size.value}"
+    sized = line.verb is Verb.INTERCEPT or (
+        line.need is not None and has_sizes(line.need.key.kind)
+    )
+    return f"{name} {size.value}" if sized else name
 
 
 def _said(why_not: Optional[str]) -> str:

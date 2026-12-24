@@ -24,6 +24,7 @@ from dcs.terrain import PersianGulf
 from dcs.unit import Skill
 
 from game.ato.flight import Flight
+from game.ato.flighttype import FlightType
 from game.companionlink.flightspawn import (
     Generated,
     GeneratedGroup,
@@ -40,8 +41,11 @@ FISH = "0005 | FISH (SHORAD)"
 SAILFISH = "0002 | SAILFISH (SAM)"
 
 
-def make_table(targets: tuple[int, ...] = (311,)) -> Generated:
-    """The flight attacking `targets`, ids of the generated mission."""
+def make_table(
+    targets: tuple[int, ...] = (311,), intercepts: tuple[str, ...] = ()
+) -> Generated:
+    """The flight attacking `targets`, ids of the generated mission, or sent against a
+    raid of the groups `intercepts`."""
     mission = Mission(terrain=PersianGulf())
     group = mission.flight_group(
         country=mission.country(USA.name),
@@ -62,6 +66,8 @@ def make_table(targets: tuple[int, ...] = (311,)) -> Generated:
     for target in targets:
         strike.tasks.append(task.AttackGroup(target))
     flight = Mock(spec=Flight, launched=False, reservation=None)
+    flight.flight_type = FlightType.INTERCEPTION if intercepts else FlightType.STRIKE
+    flight.intercepts = intercepts
     flight.package = SimpleNamespace(flights=[flight], primary_flight=flight, flag="f1")
     names = tuple(str(u.name) for u in group.units)
     return Generated(
@@ -200,6 +206,30 @@ def test_one_of_two_targets_gone() -> None:
     left = points(request.group)[2]["task"]["params"]["tasks"]
     assert list(left) == list(range(1, len(left) + 1))
     assert [t["number"] for t in left.values()] == list(left)
+
+
+def test_spawn_names_the_raid() -> None:
+    """Its groups that are there, by the running mission's ids: at the first waypoint,
+    where the orbit is, ahead of that. One of the ids is the attacked site's in the
+    generated mission."""
+    raid = ("Raid 1", "Raid 2", "Raid 3")
+    snap = snapshot(group_ids={"Raid 1": 311, "Raid 3": 77})
+    request = spawn(make_table((), raid), snap, IdAllocator(), set())
+
+    route = points(request.group)
+    assert [[t["id"] for t in tasks(p)].count("EngageGroup") for p in route] == [
+        0,
+        2,
+        0,
+    ]
+    first, second, *rest = tasks(route[1])
+    assert [t["params"]["groupId"] for t in (first, second)] == [311, 77]
+    assert first["params"]["visible"] is True
+    assert "ControlledTask" in [t["id"] for t in rest]
+    assert [t["number"] for t in tasks(route[1])] == list(range(1, len(rest) + 3))
+
+    with pytest.raises(TargetGone):
+        spawn(make_table((), raid), snapshot(), IdAllocator(), set())
 
 
 def test_name_taken_picks_next_number() -> None:

@@ -20,6 +20,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtWidgets import QPlainTextEdit  # noqa: E402
 
 from game import persistency  # noqa: E402
+from game.ato.flighttype import FlightType  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.settings import CommanderMode  # noqa: E402
 from game.theater import Player  # noqa: E402
@@ -417,6 +418,78 @@ def test_told_what_became_of_its_flights(
     assert len(commands.despawns) >= 2
     told = "\n".join(r.split("BASES")[0] for r in model.reports(BLUE))
     assert told.count("cannot be removed from the mission") == 1
+
+
+def test_scramble_is_launched(
+    airborne: Airborne,  # noqa: F811
+    game: Game,  # noqa: F811
+    commands: FakeCommands,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two bombers come for the field of blue's fighters, seen by an AWACS. The general
+    orders the interception, which goes at once and names them."""
+    monkeypatch.setattr(menu_module, "MENU_BUDGET_S", 60)
+    model = Model(commands)
+
+    def scramble(body: dict[str, Any]) -> dict[str, Any]:
+        menu = body["user"].split("MENU\n")[1]
+        line_id, text = menu.split("\n")[0].split(maxsplit=1)
+        assert text.startswith("INTERCEPT X1 | ")
+        order = {"id": line_id, "size": "HEAVY"}
+        return {"assessment": "A raid.", "plan": "Meet it.", "orders": [order]}
+
+    model.replies[BLUE] = [orders(0), scramble]
+    game.settings.commander_mode_blue = CommanderMode.GENERAL
+    field = next(
+        s.location
+        for s in game.blue.air_wing.iter_squadrons()
+        if s.can_auto_assign(FlightType.BARCAP)
+        and s.untasked_aircraft >= 4
+        and isinstance(s.location, Airfield)
+    )
+
+    def groups(seconds: float) -> list[dict[str, Any]]:
+        def plane(name: str, type_: str, side: int, north: float) -> dict[str, Any]:
+            return {
+                "name": name,
+                "type": type_,
+                "x": field.position.x + north,
+                "y": field.position.y,
+                "hdg": 180,
+                "spd": 200,
+                "inAir": True,
+            }
+
+        north = 180_000 - 200 * (seconds - 200)
+        raid = [plane(f"Raid 7-{n}", "Su-24M", 1, north + 100 * n) for n in (1, 2)]
+        awacs = [plane("Eye-1", "E-3A", 2, 0)]
+        return [
+            {"name": "Raid 7", "id": 4711, "cat": 0, "side": 1, "units": raid},
+            {"name": "Eye", "id": 4712, "cat": 0, "side": 2, "units": awacs},
+        ]
+
+    for seconds in range(200, 360, 20):
+        airborne.send(seconds, *groups(seconds))
+        checks(airborne)
+    assert len(model.reports(BLUE)) == 2
+    [result] = of(game).results
+    assert result.startswith("INTERCEPT X1 HEAVY: ") and "refused" not in result
+    [package] = rows(airborne.model(BLUE))
+    [flight] = package.flights
+
+    airborne.launcher.check()
+    airborne.w.wait_for(lambda: not airborne.launcher.launching)
+    assert flight.launched
+    [(request, _)] = commands.requests
+    route = request["group"]["route"]["points"]
+    named = [
+        task["params"]["groupId"]
+        for point in route.values()
+        for task in point["task"]["params"]["tasks"].values()
+        if task["id"] == "EngageGroup"
+    ]
+    assert named and set(named) == {4711}
+    assert route["1"]["type"] == "TakeOff" and route["1"]["action"] == "From Runway"
 
 
 def test_window_shows_the_general(

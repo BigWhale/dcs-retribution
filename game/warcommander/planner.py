@@ -33,7 +33,7 @@ from game.commander.missionproposals import (
 from game.commander.packagefulfiller import PackageFulfiller, Refusal
 from game.orderedset import OrderedSet
 from game.profiling import MultiEventTracer
-from game.settings import AutoAtoBehavior
+from game.settings import AutoAtoBehavior, Settings
 from game.squadrons import Pilot, Squadron
 from game.theater import Player
 from game.warcommander.limit import ai_aircraft, earliest_tot
@@ -149,17 +149,16 @@ class PackagePlanner:
         if not proposals:
             return Planned(None, Reason.PLAN_FAILED)
         settings = self.game.settings
-        behavior = settings.auto_ato_behavior
         requests = self.coalition.procurement_requests
         books = squadron_books(self.coalition)
         fulfiller = PackageFulfiller(
             self.coalition, self.game.theater, self.game.db.flights, settings
         )
         package: Optional[Package] = None
-        settings.auto_ato_behavior = AutoAtoBehavior.Never
         self.coalition.procurement_requests = OrderedSet()
         try:
-            package, missing = self._plan_first(need, proposals, fulfiller)
+            with ai_pilots_only(settings):
+                package, missing = self._plan_first(need, proposals, fulfiller)
             if package is None:
                 assert fulfiller.refusal is not None
                 return Planned(None, REFUSALS[fulfiller.refusal], missing)
@@ -183,7 +182,6 @@ class PackagePlanner:
                 log.exception(self._no_plan(need))
             return Planned(None, Reason.PLAN_FAILED)
         finally:
-            settings.auto_ato_behavior = behavior
             self.coalition.procurement_requests = requests
 
     def plan_within(self, need: Need, proposals: Proposals, room: int) -> Planned:
@@ -230,6 +228,17 @@ class PackagePlanner:
 
     def _no_plan(self, need: Need) -> str:
         return f"Commander: {side_name(self.player)}: no plan for {describe(need)}"
+
+
+@contextmanager
+def ai_pilots_only(settings: Settings) -> Iterator[None]:
+    """Flights created meanwhile get no player for a pilot."""
+    behavior = settings.auto_ato_behavior
+    settings.auto_ato_behavior = AutoAtoBehavior.Never
+    try:
+        yield
+    finally:
+        settings.auto_ato_behavior = behavior
 
 
 def has_sizes(kind: NeedKind) -> bool:

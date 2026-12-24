@@ -366,12 +366,21 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
             temporary.unlink(missing_ok=True)
         raise
 
+    renamed: dict[str, str] = {}
     for (flight, members), plan in zip(rosters, plans):
+        old_name = flight.live_group_name
         flight.live_group_name = group_names[id(flight)]
+        if old_name is not None:
+            renamed[old_name] = flight.live_group_name
         kept = {id(m) for m in plan.members}
         for member in members:
             if id(member) not in kept and member.tgp_laser_code is not None:
                 member.release_tgp_laser_code()
+    for flight in flights:
+        # The groups of a raid that fly on have other names now.
+        flight.intercepts = tuple(
+            renamed[name] for name in flight.intercepts if name in renamed
+        )
     for flight in launched.finished:
         begin_turnaround(game, flight, tick.abs_time)
         finish_flight(flight)

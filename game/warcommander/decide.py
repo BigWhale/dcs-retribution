@@ -42,7 +42,8 @@ need no more (`Package.attack_over`).
 
 Packages planned by hand (`Package.need` is None) are counted and cover needs,
 but are never changed; neither is a package with a flight launched or on its
-way.
+way. A pass leaves a general's packages against raids alone too, for which it finds
+no need.
 """
 
 from __future__ import annotations
@@ -77,6 +78,7 @@ from game.warcommander.needs import (
     NeedKey,
     NeedKind,
     covers,
+    describe_package,
     find_needs,
     relieves,
 )
@@ -194,7 +196,8 @@ def add_package(
         f"{f.flight_type} {f.count} x {f.unit_type}" for f in package.flights
     )
     log.info(
-        f"Commander: {side_name(player)}: added {describe(need)}: {flights}, "
+        f"Commander: {side_name(player)}: added "
+        f"{describe_package(package, need.key)}: {flights}, "
         f"TOT {package.time_over_target:%H:%M:%S}"
     )
 
@@ -212,8 +215,8 @@ def cancel_package(
     if packages.get(key) is package:
         del packages[key]
     log.info(
-        f"Commander: {side_name(player)}: cancelled {key.kind.name} "
-        f"{package.target.name}: {why}"
+        f"Commander: {side_name(player)}: cancelled "
+        f"{describe_package(package, key)}: {why}"
     )
     return True
 
@@ -236,7 +239,7 @@ def hand_over(player: Player, package: Package, now: datetime) -> None:
         package.standby_since = None
     package.need = None
     log.info(
-        f"Commander: {side_name(player)}: {key.kind.name} {package.target.name} is the "
+        f"Commander: {side_name(player)}: {describe_package(package, key)} is the "
         "user's now: they edited it"
     )
 
@@ -282,7 +285,9 @@ class _Pass:
         self._end_handovers()
         keys = {need.key for need in self.needs}
         for package in self._waiting():
-            if package.need not in keys:
+            assert package.need is not None
+            # That of a raid is none a pass finds.
+            if package.need not in keys and package.need.kind is not NeedKind.INTERCEPT:
                 self._cancel(package, "its need is gone")
         self.side.statuses = [self._decide(need) for need in self.needs]
 

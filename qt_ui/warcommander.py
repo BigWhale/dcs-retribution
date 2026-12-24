@@ -100,7 +100,7 @@ from game.theater import Player
 from game.warcommander.decide import COOLDOWN, run_pass
 from game.warcommander.limit import STANDBY, expired, has_begun, mode_of, release
 from game.warcommander.menu import package_label
-from game.warcommander.needs import NeedKey, NeedKind
+from game.warcommander.needs import NeedKey, describe_package
 from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
@@ -352,8 +352,8 @@ class WarCommander(QObject):
             if player in self._times:
                 self._times[player].wanted = True
             log.info(
-                f"Commander: {player.name.lower()}: cancelled {need.kind.name} "
-                f"{package.target.name}: the user forbids it"
+                f"Commander: {player.name.lower()}: cancelled "
+                f"{describe_package(package, need)}: the user forbids it"
             )
 
     def _why_no_planning(self, game: Game) -> Optional[str]:
@@ -430,8 +430,8 @@ class WarCommander(QObject):
         if removal is None or need is None or self._remover.by_user(flight):
             return
         log.info(
-            f"Commander: {flight.blue.name.lower()}: removed {need.kind.name} "
-            f"{flight.package.target.name}: {flight}: {removal.why}"
+            f"Commander: {flight.blue.name.lower()}: removed "
+            f"{describe_package(flight.package, need)}: {flight}: {removal.why}"
         )
         self._tell(flight, need, f"removed from the mission: {removal.why}")
 
@@ -457,7 +457,7 @@ class WarCommander(QObject):
         self.general.note(
             flight.blue,
             now,
-            f"{label} {need.kind.name} {flight.package.target.name}: {flight} {what}",
+            f"{label} {describe_package(flight.package, need)}: {flight} {what}",
         )
 
     def _see_to_launches(self, game: Game, player: Player, now: datetime) -> None:
@@ -589,7 +589,7 @@ class WarCommander(QObject):
         if not port.may_change(package):
             return
         side = game.war.side(player)
-        what = f"{need.kind.name} {package.target.name}"
+        what = describe_package(package, need)
         part = ""
         if len(flights) == len(package.flights):
             port.cancel(package)

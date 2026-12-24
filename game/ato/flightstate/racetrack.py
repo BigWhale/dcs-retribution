@@ -47,7 +47,11 @@ class RaceTrack(InFlight):
         return self.patrol_duration
 
     def a2a_commit_region(self) -> Optional[ThreatPoly]:
-        if self.flight.flight_type in {FlightType.BARCAP, FlightType.TARCAP}:
+        if self.flight.flight_type in {
+            FlightType.BARCAP,
+            FlightType.TARCAP,
+            FlightType.INTERCEPTION,
+        }:
             return self.commit_region
         return None
 

@@ -52,6 +52,7 @@ from game.warcommander.needs import (
     Need,
     NeedKind,
     covers,
+    describe_package,
     find_needs,
     reaches,
     station_of,
@@ -88,7 +89,7 @@ _SEAD_TASKS = frozenset(
 )
 
 #: The kinds whose packages stay for a time.
-_STAYING = STATIONS | {NeedKind.CAS}
+_STAYING = STATIONS | {NeedKind.CAS, NeedKind.INTERCEPT}
 
 
 def system_text() -> str:
@@ -307,13 +308,15 @@ class _Report:
 
     def _package(self, package: Package) -> str:
         kind = self._kind(package)
-        what = kind.name if kind else package.package_description
+        what = f"{kind.name if kind else package.package_description} "
+        what += package.target.name
+        if package.need is not None:
+            what = describe_package(package, package.need)
         aircraft: Counter[str] = Counter()
         for flight in package.flights:
             aircraft[flight.unit_type.display_name] += self._aircraft(flight)
         parts = [
-            f"{package_label(self.game, self.player, package)} {what} "
-            f"{package.target.name}",
+            f"{package_label(self.game, self.player, package)} {what}",
             *(f"{count} {name}" for name, count in aircraft.items() if count),
             *self._progress(package, kind),
         ]

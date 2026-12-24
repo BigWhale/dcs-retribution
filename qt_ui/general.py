@@ -52,8 +52,8 @@ from game.theater import Player
 from game.warcommander.decide import AtoPort
 from game.warcommander.general import Exchange, GeneralEvent, GeneralState
 from game.warcommander.limit import mode_of
-from game.warcommander.menu import Menu, MenuLine, build_menu
-from game.warcommander.orders import carry_out, read_answer
+from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
+from game.warcommander.orders import carry_out, intercept, read_answer
 from game.warcommander.planner import Size, side_name
 from game.warcommander.report import answer_schema, system_text, write_report
 from game.warcommander.watch import WarWatch
@@ -257,7 +257,8 @@ class General(QObject):
         state = game.war.side(player).general
         started = time.perf_counter()
         try:
-            menu = build_menu(game, player, now, launching)
+            tracker = side.watch.tracker
+            menu = build_menu(game, player, now, launching, tracker.raids)
             if not menu.lines:
                 side.not_before = now + ASK_INTERVAL
                 log.info(
@@ -265,7 +266,6 @@ class General(QObject):
                     "nothing can be ordered"
                 )
                 return
-            tracker = side.watch.tracker
             report = write_report(game, player, now, menu, snapshot, launching, tracker)
             system, schema = system_text(), answer_schema(menu)
         except Exception as e:
@@ -367,6 +367,14 @@ class General(QObject):
             _write_log(call)
             self._fail(player, side, state, now, exchange.error)
             return False
+        ato = self._ato_port(player)
+
+        def act(line: MenuLine, size: Size) -> str:
+            if line.verb is not Verb.INTERCEPT or line.raid is None:
+                raise ValueError(f"no order for {line.verb.name}")
+            raids = side.watch.tracker.raids
+            return intercept(call.game, player, now, line.raid, size, ato, raids)
+
         started = time.perf_counter()
         try:
             answer = read_answer(call.raw)
@@ -382,9 +390,9 @@ class General(QObject):
                 now,
                 call.menu,
                 answer,
-                self._ato_port(player),
+                ato,
                 launching,
-                _act,
+                act,
             )
         except Exception as e:
             log.exception(f"Commander: {_name(player)}: carrying out failed")
@@ -447,11 +455,6 @@ def _not_before(state: GeneralState, now: datetime) -> Optional[datetime]:
         return None
     wait = ASK_INTERVAL if state.failed_at is None else RETRY_AFTER
     return state.asked_at + wait
-
-
-def _act(line: MenuLine, _size: Size) -> Optional[str]:
-    """The menu has no lines about raids yet."""
-    raise ValueError(f"no order for {line.verb.name}")
 
 
 def _write_log(call: _Call) -> None:

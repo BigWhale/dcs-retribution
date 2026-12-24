@@ -11,10 +11,10 @@ planned by hand, and those with a flight launched or on its way, are never
 refused.
 
 The shares are on what it has planned: waiting, on standby and flying, packages
-planned by hand included (`aircraft_planned`). Defence is CAP and CAS, AWACS has
-no share, all else is offence; escorts count with their package. A package that
-is to take over a station counts once the one before it has left. The same
-packages without the split are what the side is committed to
+planned by hand included (`aircraft_planned`). Defence is CAP, CAS and
+interceptions, AWACS has no share, all else is offence; escorts count with their
+package. A package that is to take over a station counts once the one before it
+has left. The same packages without the split are what the side is committed to
 (`aircraft_committed`).
 
 `earliest_tot` is the time over target of a package that is to go at once.
@@ -33,7 +33,7 @@ from game.ato.packageschedule import package_start_time
 from game.companionlink.launching import OVERDUE_S
 from game.settings import CommanderMode
 from game.theater.player import Player
-from game.warcommander.needs import NeedKind
+from game.warcommander.needs import NeedKind, describe_package
 
 if TYPE_CHECKING:
     from game import Game
@@ -54,7 +54,14 @@ class Share(Enum):
     OFFENCE = 60
 
 
-_DEFENCE_TASKS = frozenset({FlightType.BARCAP, FlightType.TARCAP, FlightType.CAS})
+_DEFENCE_TASKS = frozenset(
+    {
+        FlightType.BARCAP,
+        FlightType.TARCAP,
+        FlightType.INTERCEPTION,
+        FlightType.CAS,
+    }
+)
 
 
 def limit_of(game: Game, player: Player) -> int:
@@ -111,7 +118,8 @@ def release(
     retrying: Collection[Flight] = (),
 ) -> list[Package]:
     """Ends the standby of the side's packages that fit under the limit now, in
-    the fixed order (that of the newest pass), but for those `left_alone`.
+    the fixed order (that of the newest pass), interceptions first, but for those
+    `left_alone`.
 
     A package released is due at once, but launched only at the launcher's next
     checks: until then its aircraft are counted here as those of every package
@@ -127,7 +135,13 @@ def release(
     if not standby:
         return []
     ranks = {s.need.key: n for n, s in enumerate(game.war.side(player).statuses)}
-    standby.sort(key=lambda p: ranks[p.need] if p.need in ranks else len(ranks))
+
+    def rank(package: Package) -> int:
+        if package.need is not None and package.need.kind is NeedKind.INTERCEPT:
+            return -1  # no pass ranks it, and its raid does not wait
+        return ranks[package.need] if package.need in ranks else len(ranks)
+
+    standby.sort(key=rank)
     limit = limit_of(game, player)
     up = aircraft_up(game, player, launching) + sum(
         ai_aircraft(p)
@@ -228,7 +242,7 @@ def share_of(kind: NeedKind) -> Optional[Share]:
     """The share the kind's packages count towards; None for `AWACS`."""
     if kind is NeedKind.AWACS:
         return None
-    if kind in (NeedKind.CAP, NeedKind.CAS):
+    if kind in (NeedKind.CAP, NeedKind.INTERCEPT, NeedKind.CAS):
         return Share.DEFENCE
     return Share.OFFENCE
 
@@ -248,8 +262,9 @@ def _is_due(package: Package, now: datetime) -> bool:
 
 def _describe(package: Package) -> str:
     side = "blue" if package.flights[0].blue.is_blue else "red"
-    kind = package.need.kind.name if package.need else package.package_description
-    return f"{side}: {kind} {package.target.name}"
+    if package.need is not None:
+        return f"{side}: {describe_package(package, package.need)}"
+    return f"{side}: {package.package_description} {package.target.name}"
 
 
 def _package_share(package: Package) -> Optional[Share]:

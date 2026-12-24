@@ -16,6 +16,7 @@ from .dead import DeadFlightPlan
 from .escort import EscortFlightPlan
 from .ferry import FerryFlightPlan
 from .ibuilder import IBuilder
+from .interception import InterceptionFlightPlan
 from .ocaaircraft import OcaAircraftFlightPlan
 from .ocarunway import OcaRunwayFlightPlan
 from .packagerefueling import PackageRefuelingFlightPlan
@@ -52,6 +53,7 @@ class FlightPlanBuilderTypes:
             FlightType.CAS: CasFlightPlan.builder_type(),
             FlightType.DEAD: DeadFlightPlan.builder_type(),
             FlightType.ESCORT: EscortFlightPlan.builder_type(),
+            FlightType.INTERCEPTION: InterceptionFlightPlan.builder_type(),
             FlightType.OCA_AIRCRAFT: OcaAircraftFlightPlan.builder_type(),
             FlightType.OCA_RUNWAY: OcaRunwayFlightPlan.builder_type(),
             FlightType.SEAD: SeadFlightPlan.builder_type(),

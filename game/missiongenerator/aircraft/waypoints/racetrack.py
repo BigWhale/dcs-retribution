@@ -57,7 +57,11 @@ class RaceTrackBuilder(PydcsWaypointBuilder):
         # CAP is the only current user of this so it's not a big deal, but might
         # be good to make this usable for things like BAI when we add that
         # later.
-        cap_types = {FlightType.BARCAP, FlightType.TARCAP}
+        cap_types = {
+            FlightType.BARCAP,
+            FlightType.TARCAP,
+            FlightType.INTERCEPTION,
+        }
         if self.flight.flight_type in cap_types:
             engagement_distance = int(flight_plan.engagement_distance.meters)
             waypoint.tasks.append(

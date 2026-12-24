@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 from game.utils import Distance, SPEED_OF_SOUND_AT_SEA_LEVEL, Speed, mach
 
 if TYPE_CHECKING:
+    from game.dcs.aircrafttype import AircraftType
     from .flight import Flight
     from .package import Package
 
@@ -13,13 +14,17 @@ if TYPE_CHECKING:
 class GroundSpeed:
     @classmethod
     def for_flight(cls, flight: Flight, altitude: Distance) -> Speed:
+        return cls.for_aircraft(flight.unit_type, altitude)
+
+    @classmethod
+    def for_aircraft(cls, aircraft: AircraftType, altitude: Distance) -> Speed:
         # TODO: Expose both a cruise speed and target speed.
         # The cruise speed can be used for ascent, hold, join, and RTB to save
         # on fuel, but mission speed will be fast enough to keep the flight
         # safer.
 
         # DCS's max speed is in kph at 0 MSL.
-        max_speed = flight.unit_type.max_speed
+        max_speed = aircraft.max_speed
         if max_speed > SPEED_OF_SOUND_AT_SEA_LEVEL:
             # Aircraft is supersonic. Limit to mach 0.85 to conserve fuel and
             # account for heavily loaded jets.
@@ -30,7 +35,7 @@ class GroundSpeed:
         # as it can at sea level. This probably isn't great assumption, but
         # might. be sufficient given the wiggle room. We can come up with
         # another heuristic if needed.
-        cruise_mach = max_speed.mach() * (0.7 if flight.is_helo else 0.85)
+        cruise_mach = max_speed.mach() * (0.7 if aircraft.helicopter else 0.85)
         return mach(cruise_mach, altitude)
 
 

@@ -86,6 +86,9 @@ HANDOVER = timedelta(minutes=40)
 class NeedKind(Enum):
     AWACS = auto()
     CAP = auto()
+    #: Only a general orders it, and `find_needs` finds none: its target is a raid
+    #: (`contacts.Raid`), and its packages are no pass's to cancel.
+    INTERCEPT = auto()
     CAS = auto()
     CONVOY = auto()
     SHIPPING = auto()
@@ -100,6 +103,7 @@ class NeedKind(Enum):
 _TASKS: dict[NeedKind, frozenset[FlightType]] = {
     NeedKind.AWACS: frozenset({FlightType.AEWC}),
     NeedKind.CAP: frozenset({FlightType.BARCAP}),
+    NeedKind.INTERCEPT: frozenset({FlightType.INTERCEPTION}),
     NeedKind.CAS: frozenset({FlightType.CAS}),
     NeedKind.CONVOY: frozenset({FlightType.BAI}),
     NeedKind.SHIPPING: frozenset({FlightType.ANTISHIP}),
@@ -139,7 +143,7 @@ class NeedKey:
 
     kind: NeedKind
     #: The id of the base, ground object or front line, the name of the convoy
-    #: or cargo ship, "" for AWACS.
+    #: or cargo ship, "" for AWACS, the raid's label ("X4") for INTERCEPT.
     target: str
 
 
@@ -390,6 +394,14 @@ def relief_due(end: datetime, duration: timedelta) -> datetime:
     return end - min(HANDOVER, duration / 2)
 
 
+def describe_package(package: Package, key: NeedKey) -> str:
+    """What the package for the need is there for, such as "DEAD Hawk Gori" or
+    "INTERCEPT X4"."""
+    if key.kind is NeedKind.INTERCEPT:
+        return f"{key.kind.name} {key.target}"
+    return f"{key.kind.name} {package.target.name}"
+
+
 def is_main_flight(flight: Flight, kind: NeedKind) -> bool:
     """Whether the flight does what a package for a need of the kind is there for;
     the others are its escorts."""
@@ -433,6 +445,8 @@ def _planner_task(need: Need) -> PackagePlanningTask[Any]:
             return PlanAewc(target)
         case NeedKind.CAP:
             return PlanBarcap(target, max_orders=1)
+        case NeedKind.INTERCEPT:
+            raise ValueError("Retribution's planner has no task against a raid")
         case NeedKind.CAS:
             return PlanCas(target)
         case NeedKind.CONVOY:

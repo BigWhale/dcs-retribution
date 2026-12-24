@@ -44,7 +44,7 @@ from game.theater.theatergroundobject import (
     TheaterGroundObject,
 )
 from game.utils import Distance, meters, nautical_miles
-from game.warcommander.general import GeneralEvent
+from game.warcommander.general import GeneralEvent, GeneralState
 
 if TYPE_CHECKING:
     from game import Game
@@ -112,6 +112,20 @@ class Raid:
     def label(self) -> str:
         return f"X{self.number}"
 
+    @property
+    def target(self) -> MissionTarget:
+        """Its goal, or the base that stands in for it."""
+        return self.goal or self.base
+
+    @property
+    def groups(self) -> tuple[str, ...]:
+        """The names of its groups in the mission."""
+        return tuple(sorted({contact.unit.group for contact in self.units}))
+
+    @property
+    def last_seen(self) -> datetime:
+        return max(contact.seen_at for contact in self.units)
+
     def course(self, now: datetime) -> str:
         """Where it goes, for a report."""
         miles = f"{self.distance.nautical_miles:.0f} NM"
@@ -138,11 +152,11 @@ class _Group:
 
 
 class RaidTracker:
-    """One side's, not saved."""
+    """One side's, not saved. The raids' numbers go on where the last one ended
+    (`GeneralState.last_raid`), so each means one raid only."""
 
     def __init__(self) -> None:
         self._groups: list[_Group] = []
-        self._last_number = 0
         self._model_time = -math.inf
         #: The time of the snapshot last followed.
         self.looked_at: Optional[datetime] = None
@@ -185,7 +199,8 @@ class RaidTracker:
             else:
                 if goals is None:
                     goals = _goals(game, player)
-                over = self._advance(group, goals, at)
+                general = game.war.side(player).general
+                over = self._advance(group, goals, at, general)
             if over is not None and over.announced:
                 text = f"raid {over.label} is over"
                 events.append(GeneralEvent(at, text, urgent=False))
@@ -270,7 +285,11 @@ class RaidTracker:
         return ended
 
     def _advance(
-        self, group: _Group, goals: Sequence[MissionTarget], at: datetime
+        self,
+        group: _Group,
+        goals: Sequence[MissionTarget],
+        at: datetime,
+        general: GeneralState,
     ) -> Optional[Raid]:
         """Follows the course of a group that is seen and can attack. Its raid, if that
         is over now."""
@@ -314,9 +333,9 @@ class RaidTracker:
 
         if at - group.since >= STEADY_FOR and not away:
             if raid is None:
-                self._last_number += 1
+                general.last_raid += 1
                 raid = Raid(
-                    self._last_number, group.contacts, aim, base, meters(0), None
+                    general.last_raid, group.contacts, aim, base, meters(0), None
                 )
                 group.raid = raid
             raid.goal = aim
@@ -384,23 +403,34 @@ def known_aircraft(
 
 
 def met_by(game: Game, player: Player, raid: Raid) -> list[Flight]:
-    """The side's flights that go for the raid already: the CAPs in the mission whose
-    reach covers it or its goal, until they leave their station."""
+    """The side's flights that go for the raid already: those sent against it, waiting
+    ones too, and the CAPs in the mission whose reach covers it or its goal; each until
+    it leaves its station."""
     places = [ShapelyPoint(place_of([c.unit for c in raid.units]))]
-    goal = raid.goal or raid.base
+    goal = raid.target
     places.append(ShapelyPoint(goal.position.x, goal.position.y))
-    at = max(c.seen_at for c in raid.units)
+    at = raid.last_seen
+    groups = set(raid.groups)
     flights = []
     for package in game.coalition_for(player).ato.packages:
         for flight in package.flights:
+            sent = not groups.isdisjoint(flight.intercepts)
+            if not flight.launched:
+                if sent:
+                    flights.append(flight)
+                continue
+            if not (sent or flight.flight_type in _CAPS) or not _flies(game, flight):
+                continue
             plan = flight.flight_plan
-            if (
-                flight.flight_type not in _CAPS
-                or not flight.launched
-                or not isinstance(plan, PatrollingFlightPlan)
-                or plan.patrol_end_time <= at
-                or not _lives(game, flight)
-            ):
+            if not isinstance(plan, PatrollingFlightPlan):
+                # Its route was edited: when it goes home is not known.
+                if sent:
+                    flights.append(flight)
+                continue
+            if plan.patrol_end_time <= at:
+                continue
+            if sent:
+                flights.append(flight)
                 continue
             start, end = plan.layout.patrol_start, plan.layout.patrol_end
             track = LineString([(p.position.x, p.position.y) for p in (start, end)])
@@ -525,9 +555,13 @@ def _side_number(player: Player) -> int:
     return 2 if player.is_blue else 1
 
 
-def _lives(game: Game, flight: Flight) -> bool:
+def _flies(game: Game, flight: Flight) -> bool:
+    """Whether an aircraft of the launched flight has neither died nor landed."""
     record = game.live
-    return any(name not in record.dead for name in record.name_map.flight_units(flight))
+    return any(
+        name not in record.dead and name not in record.landed
+        for name in record.name_map.flight_units(flight)
+    )
 
 
 @cache

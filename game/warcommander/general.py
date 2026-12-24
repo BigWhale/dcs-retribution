@@ -92,6 +92,8 @@ class GeneralState:
     attempts: dict[NeedKey, list[str]] = field(default_factory=dict)
     #: The highest number a package of the side was given (`Package.number`).
     last_number: int = 0
+    #: The highest number a raid on the side was given (`Raid.number`).
+    last_raid: int = 0
     asked_at: Optional[datetime] = None
     #: Since when the fixed order stands in; None while the general commands.
     failed_at: Optional[datetime] = None

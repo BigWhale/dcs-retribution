@@ -96,6 +96,10 @@ class Flight(
         # It was removed from the live mission on purpose, by the user or a commander:
         # that it is gone tells nothing of how it fared.
         self.taken_away = False
+        # The groups of the raid it is sent against, by their names in the mission, and
+        # where it meets it and then holds (`FlightType.INTERCEPTION`).
+        self.intercepts: tuple[str, ...] = ()
+        self.intercept_at: Optional[Point] = None
         # When its landed aircraft are free again, once it has finished.
         self.turned_around_at: Optional[datetime] = None
         # The group id and name it has or will be launched with in one live
@@ -395,7 +399,7 @@ class Flight(
 
     @staticmethod
     def clone_flight(flight: Flight) -> Flight:
-        return Flight(
+        clone = Flight(
             flight.package,
             flight.squadron,
             flight.count,
@@ -403,3 +407,6 @@ class Flight(
             flight.start_type,
             flight.divert,
         )
+        clone.intercepts = flight.intercepts
+        clone.intercept_at = flight.intercept_at
+        return clone

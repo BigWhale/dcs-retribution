@@ -29,18 +29,19 @@ from __future__ import annotations
 import logging
 import re
 import tempfile
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from dcs.task import TargetType
+from dcs.task import EngageGroup, TargetType
 from dcs.terrain import ParkingSlot
 from dcs.unitgroup import FlyingGroup, Group
 
 from game.ato.flightstate import Uninitialized, WaitingForStart
+from game.ato.flighttype import FlightType
 from game.ato.starttype import StartType
 from game.companionlink.commands import SpawnRequest
 from game.companionlink.snapshot import LiveSnapshot
@@ -379,14 +380,18 @@ def prepare_spawn(
       from the generated mission's times to the live mission's;
     - orbits and escorts end by conditions of their own instead of mission
       triggers, an escort then going on to its split point
-      (`replace_triggers`).
+      (`replace_triggers`);
+    - an interception attacks the groups of its raid (`Flight.intercepts`) that
+      are in the snapshot, from its first waypoint on and again before it holds.
     Raises `TargetGone` when the flight had `AttackGroup` tasks and none is
-    left, and `EscortedGone` when it has an `Escort` task and the flight to
-    protect is gone; nothing is taken from `ids` then.
+    left, or when none of the raid it is to intercept is there, and
+    `EscortedGone` when it has an `Escort` task and the flight to protect is
+    gone; nothing is taken from `ids` then.
     """
     reservation = _reservation(flight, (snapshot.boot, snapshot.session))
     if reservation is None:
         raise RuntimeError(f"{flight} has no group id reserved")
+    raid = _raid_ids(flight, snapshot)
     group = _plain(generated.table)
     escorts = _escort_params(group)
     escorted = _escorted(flight, snapshot, ids) if escorts else None
@@ -423,6 +428,8 @@ def prepare_spawn(
     if escorted is not None:
         for params in escorts:
             params["groupId"] = escorted[0]
+    if raid:
+        _engage(group, raid)
 
     old_name = group["name"]
     name = reservation.name
@@ -476,6 +483,59 @@ def _in_mission(flight: Flight, snapshot: LiveSnapshot) -> Optional[tuple[int, s
     if reservation is None:
         return None
     return reservation.group_id, reservation.name
+
+
+def _raid_ids(flight: Flight, snapshot: LiveSnapshot) -> list[int]:
+    """The ids of the groups an interception is sent against, none for another flight;
+    raises `TargetGone` when none of them is in the running mission."""
+    if flight.flight_type is not FlightType.INTERCEPTION:
+        return []
+    ids = [
+        snapshot.group_ids[name]
+        for name in flight.intercepts
+        if name in snapshot.group_ids
+    ]
+    if not ids:
+        raise TargetGone
+    return ids
+
+
+def _engage(group: dict[str, Any], raid: Sequence[int]) -> None:
+    """Has the group attack the raid's groups from the first waypoint after its start
+    on, and once more on its racetrack, before the CAP's own tasks there. It is told
+    where they are (`visible`)."""
+
+    def attack() -> list[dict[str, Any]]:
+        tasks = []
+        for group_id in raid:
+            task = EngageGroup(group_id, visible=True)
+            task.params["priority"] = 0  # the highest, as the CAP's
+            tasks.append(task.dict())
+        return tasks
+
+    points = _values(group["route"]["points"])
+    for place, point in enumerate(points[1:]):
+        combo = point["task"]["params"]
+        tasks = _values(combo["tasks"])
+        hold = next(
+            (
+                n
+                for n, t in enumerate(tasks)
+                if t["id"] == "EngageTargets"
+                or (
+                    t["id"] == "ControlledTask" and t["params"]["task"]["id"] == "Orbit"
+                )
+            ),
+            None,
+        )
+        if hold is None:
+            if place > 0:
+                continue
+            hold = len(tasks)
+        tasks[hold:hold] = attack()
+        for number, t in enumerate(tasks, 1):
+            t["number"] = number
+        combo["tasks"] = _like(combo["tasks"], tasks)
 
 
 def _escort_params(group: dict[str, Any]) -> list[dict[str, Any]]:

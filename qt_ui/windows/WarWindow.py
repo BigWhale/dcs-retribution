@@ -65,6 +65,7 @@ COLUMNS = {"Need": 130, "Target": 250, "State": 230, "Opens": 230, "Package": 25
 _KINDS = {
     NeedKind.AWACS: "AWACS",
     NeedKind.CAP: "CAP",
+    NeedKind.INTERCEPT: "Intercept",
     NeedKind.CAS: "CAS",
     NeedKind.CONVOY: "Convoy",
     NeedKind.SHIPPING: "Shipping",

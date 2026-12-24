@@ -221,6 +221,7 @@ class Package(RadioFrequencyContainer):
             FlightType.SEAD_SWEEP,
             FlightType.TARCAP,
             FlightType.BARCAP,
+            FlightType.INTERCEPTION,
             FlightType.AEWC,
             FlightType.FERRY,
             FlightType.RECOVERY,

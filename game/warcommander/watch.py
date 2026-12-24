@@ -7,6 +7,10 @@ attacks that are over. All of them ask for a call. The first look finds nothing,
 notes how everything stands. What it tells of the enemy's aircraft comes from its
 `RaidTracker`.
 
+It also tells once when the fighters sent against a raid (`Flight.intercepts`) are dead,
+landed or leave their station, nothing else meets the raid (`met_by`) and it is still
+seen flying. Fighters taken out of the mission on purpose are not told of.
+
 Packages are watched from their first launch on, those planned by hand too when they
 cover a need. One whose main flights never flew has no event when it ends: that its
 launch failed is the launcher's to tell. Neither has one whose main flights were all
@@ -41,7 +45,7 @@ from game.theater import ControlPoint, FrontLine, Player
 from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
 from game.transfers import MultiGroupTransport
 from game.utils import meters, nautical_miles
-from game.warcommander.contacts import RaidTracker
+from game.warcommander.contacts import Raid, RaidTracker, met_by
 from game.warcommander.general import GeneralEvent
 from game.warcommander.limit import has_begun
 from game.warcommander.menu import package_label
@@ -117,6 +121,8 @@ class WarWatch:
         self._living: set[UUID] = set()
         #: By the package's `id()`.
         self._watched: dict[int, _Watched] = {}
+        #: The flights in the mission sent against each raid.
+        self._sent: dict[Raid, list[Flight]] = {}
 
     def look(
         self, game: Game, now: datetime, snapshot: LiveSnapshot
@@ -128,6 +134,7 @@ class WarWatch:
             self._first = False
             texts = []
         raids = self.tracker.follow(game, self.player, snapshot, now)
+        texts += self._look_at_interceptions(game, now)
         return [*(GeneralEvent(now, text, urgent=True) for text in texts), *raids]
 
     def _look_at_bases(self, game: Game) -> list[str]:
@@ -200,6 +207,42 @@ class WarWatch:
             texts.append(f"{self._label(game, package)} {what} {how}")
         return texts
 
+    def _look_at_interceptions(self, game: Game, now: datetime) -> list[str]:
+        """The raids that fly on after the last of the fighters sent against them."""
+        texts = []
+        raids = self.tracker.raids
+        self._sent = {raid: self._sent.get(raid, []) for raid in raids}
+        for raid in raids:
+            sent = self._sent[raid]
+            meeting = met_by(game, self.player, raid)
+            groups = set(raid.groups)
+            for flight in meeting:
+                if (
+                    flight.launched
+                    and not groups.isdisjoint(flight.intercepts)
+                    and flight not in sent
+                ):
+                    sent.append(flight)
+            if meeting or raid.last_seen != self.tracker.looked_at:
+                continue  # met, or perhaps shot down
+            self._sent[raid] = []
+            ended = [flight for flight in sent if not flight.taken_away]
+            if not ended:
+                continue
+            aircraft = [
+                name
+                for name, unit in game.live.name_map.aircraft.items()
+                if unit.flight in ended
+            ]
+            lost = _not_back(game, aircraft)
+            labels = dict.fromkeys(self._label(game, f.package) for f in ended)
+            texts.append(
+                f"{', '.join(labels)} INTERCEPT {raid.label} is over, "
+                f"{_count_lost(len(lost), len(aircraft))}; the raid flies on: "
+                f"{raid.course(now)}"
+            )
+        return texts
+
     def _begin(self, game: Game, now: datetime, package: Package) -> None:
         """Watches the package from now on."""
         if package.attack_over:
@@ -214,6 +257,8 @@ class WarWatch:
                 ),
                 None,
             )
+        if key is not None and key.kind is NeedKind.INTERCEPT:
+            key = None  # `_look_at_interceptions`
         watched = _Watched(package, key)
         self._watched[id(package)] = watched
         if key is not None and key.kind in STATIONS:
@@ -377,9 +422,13 @@ def _losses(
         if unit.flight.package is package
         and (kind is None or is_main_flight(unit.flight, kind))
     ]
-    return aircraft, [
-        n for n in aircraft if n in record.dead and n not in record.landed
-    ]
+    return aircraft, _not_back(game, aircraft)
+
+
+def _not_back(game: Game, aircraft: Iterable[str]) -> list[str]:
+    """Those of the aircraft that died without having landed."""
+    record = game.live
+    return [n for n in aircraft if n in record.dead and n not in record.landed]
 
 
 def _count_lost(lost: int, aircraft: int) -> str:

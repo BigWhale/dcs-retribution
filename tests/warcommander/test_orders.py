@@ -61,7 +61,7 @@ def carry(
     """Blue's results a minute after the menu. No aircraft or pilot is lost, and the
     limit holds."""
 
-    def act(line: MenuLine, _size: Size) -> Optional[str]:
+    def act(line: MenuLine, _size: Size) -> str:
         raise AssertionError(f"{line} is no raid's")
 
     ato = PlainAto(game, Player.BLUE)
