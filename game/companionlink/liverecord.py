@@ -12,6 +12,9 @@ The record keeps the newest snapshot of the campaign's own mission under the
 name map's uuid as its tick (compressed), so the tick and the name map always
 belong to the same mission; a restored mission is written from it.
 
+The names of the units a capture deleted (`deleted_units`) are saved too, until
+another mission's name map replaces theirs.
+
 The campaign's mission loaded again from its start (a new `boot`/`session`
 pair with a marker already followed: DCS restarted with the file) is not
 followed; the dead would live again in DCS.
@@ -249,6 +252,9 @@ class LiveRecord:
         #: Airfields whose runway this mission destroyed (an airfield's
         #: death): the launcher starts no flight on the ground there.
         self.cratered: set[str] = set()
+        #: Units of `name_map` a capture deleted from the campaign: their groups
+        #: are to leave the mission too (`game.companionlink.captures`).
+        self.deleted_units: set[str] = set()
         #: The newest snapshot of the mission `name_map` belongs to.
         self.tick: Optional[LiveTick] = None
         #: Where the newest save stood.
@@ -432,6 +438,7 @@ class LiveRecord:
                 self.landed.clear()
                 self.flown.clear()
                 self.cratered.clear()
+                self.deleted_units.clear()
                 # The old map's tick goes with it: the new mission's first
                 # snapshot that can be kept is the tick again.
                 self.tick = None

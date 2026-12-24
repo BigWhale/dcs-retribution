@@ -17,7 +17,8 @@ type that is not a crash model leaves one, once per name. An airfield's death
 `game.live.cratered` for this mission, so no flight starts on the ground there.
 After a capture the ground war is planned again (`plan_ground_war`): each
 launch generates the whole mission, front lines too, and the capture made new
-ones; the running mission has nothing of it. A launched flight whose every
+ones; the running mission has nothing of it. The units it deleted are noted for removal
+from the mission (`game.companionlink.captures`). A launched flight whose every
 unit is dead or landed is finished, and a flight not launched whose base was
 captured is stranded; both are returned for the caller to remove (the GUI
 through its models, `finish_flight` headless), then `settle` frees the
@@ -34,6 +35,7 @@ from datetime import datetime, timedelta
 from typing import Iterable, Optional, Sequence, TYPE_CHECKING, Union
 
 from game.ato.flight import Flight
+from game.companionlink.captures import is_deleted, units_at
 from game.companionlink.eventlog import LogEntry, LogPos, LogRef
 from game.companionlink.liverecord import LiveRecord
 from game.companionlink.livestate import LiveStateContext
@@ -170,7 +172,9 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
     )
     squadrons = {loss.flight.squadron for loss in debriefing.air_losses.losses}
 
+    at_captured = units_at(name_map, captured) if captured else {}
     MissionResultsProcessor(game).commit_live(debriefing, events)
+    record.deleted_units.update(n for n, u in at_captured.items() if is_deleted(u))
     if captured:
         game.ground_planners = plan_ground_war(game)
         for coalition in (game.blue, game.red):
