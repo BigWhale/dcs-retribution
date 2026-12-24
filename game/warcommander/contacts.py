@@ -4,7 +4,8 @@
 living sensor of its own. Terrain, altitude and jamming play no part.
 
 An incursion is enemy aircraft that the side sees nearer to one of its bases than to any
-base of the enemy, whatever their type and wherever they fly. `IncursionTracker` finds
+base of the enemy, or within `CLOSE` of one of its bases, air defences, warships or
+fronts, whatever their type and wherever they fly. `IncursionTracker` finds
 them at each snapshot. Groups of the mission within `GROUP_WITHIN` of each other are one
 incursion, also one that comes near later. From then on a group belongs to it by its
 name (`GeneralState.incursions`), so one that flies apart, out or back is nothing new: an
@@ -23,14 +24,14 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cache
-from typing import Optional, TYPE_CHECKING
+from typing import Optional, TYPE_CHECKING, TypeVar
 
 from dcs.helicopters import helicopter_map
 from dcs.planes import plane_map
 
 from game.ato.flighttype import FlightType
 from game.dcs.aircrafttype import AircraftType
-from game.theater import ControlPoint, NavalControlPoint, OffMapSpawn
+from game.theater import ControlPoint, MissionTarget, NavalControlPoint, OffMapSpawn
 from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
 from game.utils import Distance, meters, nautical_miles
 from game.warcommander.general import GeneralEvent
@@ -45,10 +46,15 @@ AWACS_SEES = nautical_miles(200)
 FIGHTER_SEES = nautical_miles(40)
 BASE_SEES = nautical_miles(15)
 
+#: Enemy aircraft so near to anything of ours are on our side.
+CLOSE = nautical_miles(40)
 #: Groups so close together are one incursion.
 GROUP_WITHIN = nautical_miles(10)
 #: How long an aircraft lost from sight is remembered.
 REMEMBERED = timedelta(minutes=3)
+
+
+Place = TypeVar("Place", bound=MissionTarget)
 
 
 @dataclass(frozen=True)
@@ -113,11 +119,14 @@ class IncursionTracker:
             self.incursions = []
             return []
 
+        places: list[MissionTarget] = [*ours, *game.theater.conflicts()]
+        places += [s for s in _sites(ours) if not s.is_dead]
         contacts = [Contact(u, at) for u in known_aircraft(game, player, snapshot)]
         here = {
             c.unit.group
             for c in contacts
             if _nearest(ours, c.unit)[0] < _nearest(theirs, c.unit)[0]
+            or _nearest(places, c.unit)[0] <= CLOSE.meters
         }
         groups: dict[str, list[Contact]] = {}
         for contact in [*contacts, *self._lost(game, snapshot, contacts, at)]:
@@ -201,11 +210,11 @@ def known_aircraft(
     for unit in flying:
         if unit.side == ours:
             add(unit.x, unit.y, _sees(unit.type))
-    for cp in _bases(game, player):
+    bases = _bases(game, player)
+    for cp in bases:
         add(cp.position.x, cp.position.y, BASE_SEES)
-        for site in cp.ground_objects:
-            if isinstance(site, (IadsGroundObject, NavalGroundObject)):
-                add(site.position.x, site.position.y, site.max_detection_range())
+    for site in _sites(bases):
+        add(site.position.x, site.position.y, site.max_detection_range())
     return [
         enemy
         for enemy in enemies
@@ -239,15 +248,10 @@ def _incursion(
     return Incursion(number, contacts, base, any(u.group in here for u in newest))
 
 
-def _nearest(
-    bases: Iterable[ControlPoint], unit: LiveUnit
-) -> tuple[float, Optional[ControlPoint]]:
-    """The base nearest to the aircraft and how far it is, in metres."""
+def _nearest(places: Iterable[Place], unit: LiveUnit) -> tuple[float, Optional[Place]]:
+    """The place nearest to the aircraft and how far it is, in metres."""
     return min(
-        (
-            (math.hypot(cp.position.x - unit.x, cp.position.y - unit.y), cp)
-            for cp in bases
-        ),
+        ((math.hypot(p.position.x - unit.x, p.position.y - unit.y), p) for p in places),
         key=lambda found: found[0],
         default=(math.inf, None),
     )
@@ -268,6 +272,17 @@ def _bases(game: Game, player: Player) -> list[ControlPoint]:
         if cp.captured is player
         and not isinstance(cp, OffMapSpawn)
         and not (isinstance(cp, NavalControlPoint) and not cp.runway_is_operational())
+    ]
+
+
+def _sites(
+    bases: Iterable[ControlPoint],
+) -> list[IadsGroundObject | NavalGroundObject]:
+    return [
+        site
+        for cp in bases
+        for site in cp.ground_objects
+        if isinstance(site, (IadsGroundObject, NavalGroundObject))
     ]
 
 

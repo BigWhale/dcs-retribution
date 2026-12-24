@@ -194,6 +194,27 @@ def test_incursion_is_told_once(game: Game, lone: ControlPoint) -> None:  # noqa
     assert sky.fly(1) == ["X2 detected"]
 
 
+def test_incursion_near_a_site(game: Game, lone: ControlPoint) -> None:  # noqa: F811
+    """Within 40 NM of a living site of ours, though nearer to the enemy's base."""
+    site = next(
+        s
+        for cp in bases(game)
+        for s in cp.ground_objects
+        if isinstance(s, SamGroundObject)
+    )
+    lone.connected_objectives.append(site)
+    site.position = lone.position.point_from_heading(90, 130 * NM)
+    sky = Sky(game, aircraft("H-1", HORNET, lone, 90, 174, 270))
+    assert sky.fly(0.4) == []
+    assert sky.fly(0.4) == ["X1 detected"]
+
+    for unit in site.units:
+        unit.alive = False
+    sky.units["E-1"] = aircraft("E-1", EAGLE, lone, 90, 150, 0)
+    del sky.units["H-1"]
+    assert sky.fly(1 / 6) == [], "the site is dead"
+
+
 def test_incursion_is_gone(game: Game, lone: ControlPoint) -> None:  # noqa: F811
     sky = Sky(game, aircraft("H-1", HORNET, lone, 270, 80, 0))
     sky.units["E-1"] = aircraft("E-1", EAGLE, lone, 0, 80, 0)

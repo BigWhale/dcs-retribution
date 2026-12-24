@@ -10,9 +10,10 @@ HOW THE WAR WORKS
 - Air defences protect everything in their range. What they cover is not on the
   menu until DEAD has destroyed them. A DEAD line says what it opens.
 - A CAP protects one base and attacks what comes near, until it goes home. An
-  incursion is enemy aircraft on our side. INTERCEPT sends the nearest CAP
-  against it, or fighters from the ground when no CAP can go; your staff picks.
-  REDIRECT sends a CAP to another base. The base a CAP leaves is uncovered.
+  incursion is enemy aircraft near us or on our side. INTERCEPT sends the
+  nearest CAP against it, or fighters from the ground when no CAP can go; your
+  staff picks. REDIRECT sends a CAP to another base. The base a CAP leaves is
+  uncovered.
 - An attack takes about half an hour from your order to the target. Aircraft
   that landed need 30 minutes before they fly again. Lost ones do not come back.
 - RUNWAY closes an airfield. STRIKE hits supply: it helps later, not now.
