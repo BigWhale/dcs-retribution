@@ -4,7 +4,7 @@ out."""
 from __future__ import annotations
 
 from collections.abc import Callable, Collection
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import pytest
 
@@ -18,8 +18,9 @@ from game.warcommander import menu as menu_module
 from game.warcommander.limit import ai_aircraft, aircraft_committed
 from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
 from game.warcommander.needs import NeedKind
-from game.warcommander.orders import carry_out, read_answer
+from game.warcommander.orders import RedirectPort, carry_out, read_answer
 from game.warcommander.planner import Size
+from tests.warcommander.test_contacts import snapshot
 from tests.warcommander.test_decide import (
     PlainAto,
     assert_books_hold,
@@ -61,9 +62,6 @@ def carry(
     """Blue's results a minute after the menu. No aircraft or pilot is lost, and the
     limit holds."""
 
-    def act(line: MenuLine, _size: Size) -> str:
-        raise AssertionError(f"{line} is no raid's")
-
     ato = PlainAto(game, Player.BLUE)
     ato.in_dialog = in_dialog
     results = carry_out(
@@ -74,7 +72,9 @@ def carry(
         read_answer(answer(*orders)),
         ato,
         launching,
-        act,
+        snapshot(game, 1),
+        (),
+        cast(RedirectPort, None),  # none is ordered
     )
     assert_books_hold(game)
     assert aircraft_committed(game, Player.BLUE) <= game.settings.commander_limit_blue

@@ -2,12 +2,13 @@
 
 DCS takes no new orders for a group through the companion, so the flight is removed
 from the mission and spawned again where a snapshot saw it, with the fuel and weapons it
-had there and another route: against a raid, as an interception from the air, or to the
-CAP of another base. `may_redirect` says which CAPs may be.
+had there and another route: against an incursion, as an interception from the air, or to
+the CAP of another base. `may_redirect` says which CAPs may be. It leaves its new station
+when it was to leave the old one: new orders bring no new fuel.
 
 It stays the same flight in the same package, so its aircraft and pilots are never given
-back. `plan_against_raid` and `plan_to_base` make the new plan and leave the flight as it
-was. The `Redirect` they return is used in this order:
+back. `plan_against_incursion` and `plan_to_base` make the new plan and leave the flight
+as it was. The `Redirect` they return is used in this order:
 
 1. within `in_place` the flight has its new plan, for its group to be generated
    (`generate_flight_table` with `resumed`), named (`reserve_package`) and made fit for
@@ -28,32 +29,29 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Optional, TYPE_CHECKING
 
-from dcs.mapping import Point
-
 from game.ato.flightplans.ibuilder import IBuilder
 from game.ato.flightplans.patrolling import PatrollingFlightPlan
 from game.ato.flightplans.planningerror import PlanningError
 from game.ato.flightplans.waypointbuilder import WaypointBuilder
 from game.ato.flighttype import FlightType
 from game.ato.packagewaypoints import PackageWaypoints
-from game.ato.traveltime import GroundSpeed
 from game.companionlink.commands import SpawnRequest
 from game.companionlink.flightspawn import Reservation, unit_names, without_units
-from game.companionlink.flightstatus import oldest_read
+from game.companionlink.flightstatus import LOW_FUEL, oldest_read
 from game.companionlink.resume import Resumed, ResumedUnit, ResumePlan, plan_resume
 from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 from game.navmesh import NavMeshError
 from game.theater import MissionTarget, Player
 from game.utils import Distance, meters, nautical_miles
-from game.warcommander.contacts import Raid, known_aircraft
+from game.warcommander.contacts import Incursion, known_aircraft
 from game.warcommander.decide import AtoPort, end_handovers
-from game.warcommander.intercept import interception_need, meeting_point
 from game.warcommander.needs import (
     Need,
     NeedKey,
     NeedKind,
     describe_package,
     find_needs,
+    interception_need,
 )
 from game.warcommander.planner import side_name
 
@@ -70,8 +68,8 @@ ENEMY_WITHIN = nautical_miles(40)
 PLAYER_WITHIN = nautical_miles(10)
 #: Mission time between two redirects of a flight.
 AGAIN_AFTER = timedelta(minutes=10)
-#: The internal fuel each aircraft must have, as a fraction.
-LEAST_FUEL = 0.4
+#: How long a CAP must be able to stay at another base to be sent there.
+LEAST_ON_STATION = timedelta(minutes=10)
 #: The oldest snapshot that says where the flight is.
 FRESH = timedelta(seconds=15)
 
@@ -96,7 +94,7 @@ class _Orders:
     task: FlightType
     plan: IBuilder[Any, Any]
     intercepts: tuple[str, ...]
-    intercept_at: Optional[Point]
+    station_end: Optional[datetime]
 
     @classmethod
     def of(cls, flight: Flight) -> _Orders:
@@ -110,7 +108,7 @@ class _Orders:
             flight.flight_type,
             flight._flight_plan_builder,
             flight.intercepts,
-            flight.intercept_at,
+            flight.station_end,
         )
 
     def give(self, flight: Flight) -> None:
@@ -123,7 +121,7 @@ class _Orders:
         flight.flight_type = self.task
         flight._flight_plan_builder = self.plan
         flight.intercepts = self.intercepts
-        flight.intercept_at = self.intercept_at
+        flight.station_end = self.station_end
 
 
 class Redirect:
@@ -143,9 +141,10 @@ class Redirect:
         self._reservation: Optional[Reservation] = None
 
     @property
-    def arrives(self) -> datetime:
-        """When it is where it is sent."""
-        return self._orders.time_over_target
+    def on_station(self) -> timedelta:
+        """How long it can stay where it is sent."""
+        assert self._orders.station_end is not None
+        return self._orders.station_end - self._orders.time_over_target
 
     @contextmanager
     def in_place(self) -> Iterator[None]:
@@ -227,7 +226,7 @@ class Redirect:
         log.info(
             f"Commander: {side_name(player)}: redirected {was} to "
             f"{describe_package(package, self.need.key)}: {flight.count} x "
-            f"{flight.unit_type}, there at {self.arrives:%H:%M:%S}"
+            f"{flight.unit_type}, there at {package.time_over_target:%H:%M:%S}"
         )
         return request
 
@@ -238,9 +237,11 @@ def may_redirect(
     package: Package,
     snapshot: LiveSnapshot,
     now: datetime,
+    launching: Collection[Flight] = (),
 ) -> bool:
     """Whether the package, one of the player's side, is a CAP that may get new orders
-    where the snapshot, one of the followed mission, saw it."""
+    where the snapshot, one of the followed mission, saw it. `launching` holds the flights
+    on their way into the mission, those being redirected too."""
     if (
         package.need is None
         or package.need.kind is not NeedKind.CAP
@@ -253,6 +254,7 @@ def may_redirect(
         or flight.live_group_name is None
         or flight.flight_type is not FlightType.BARCAP
         or flight.client_count
+        or flight in launching
     ):
         return False
     if flight.redirected_at is not None and now < flight.redirected_at + AGAIN_AFTER:
@@ -266,7 +268,7 @@ def may_redirect(
     if not units or len(units) < len(living):
         return False
     if not all(
-        u.in_air and u.player is None and u.fuel is not None and u.fuel >= LEAST_FUEL
+        u.in_air and u.player is None and u.fuel is not None and u.fuel >= LOW_FUEL
         for u in units
     ):
         return False
@@ -276,30 +278,29 @@ def may_redirect(
     )
 
 
-def plan_against_raid(
-    game: Game, flight: Flight, raid: Raid, snapshot: LiveSnapshot, now: datetime
+def plan_against_incursion(
+    game: Game,
+    flight: Flight,
+    incursion: Incursion,
+    snapshot: LiveSnapshot,
+    now: datetime,
 ) -> Redirect:
-    """The flight, one that may be redirected, meets the raid. `RedirectRefused` when
-    it cannot."""
-    seen = _seen(game, flight, snapshot, now)
-    aircraft = flight.unit_type
-    speed = GroundSpeed.for_aircraft(aircraft, aircraft.preferred_patrol_altitude)
-    place = meeting_point(raid, _place(flight, seen.state.lead), speed, timedelta())
-    if place is None:
-        raise RedirectRefused("too late")
-    need = interception_need(raid)
-    return _plan(
-        game, flight, need, FlightType.INTERCEPTION, seen, now, raid.groups, place
-    )
+    """The flight, one that may be redirected, intercepts the incursion.
+    `RedirectRefused` when it cannot."""
+    need = interception_need(incursion)
+    task = FlightType.INTERCEPTION
+    return _plan(game, flight, need, task, snapshot, now, incursion.groups)
 
 
 def plan_to_base(
     game: Game, flight: Flight, need: Need, snapshot: LiveSnapshot, now: datetime
 ) -> Redirect:
     """The flight, one that may be redirected, flies the CAP of another base.
-    `RedirectRefused` when it cannot."""
-    seen = _seen(game, flight, snapshot, now)
-    return _plan(game, flight, need, FlightType.BARCAP, seen, now)
+    `RedirectRefused` when it cannot, or would soon have to leave."""
+    redirect = _plan(game, flight, need, FlightType.BARCAP, snapshot, now)
+    if redirect.on_station < LEAST_ON_STATION:
+        raise RedirectRefused("it could not stay long enough")
+    return redirect
 
 
 def _plan(
@@ -307,12 +308,16 @@ def _plan(
     flight: Flight,
     need: Need,
     task: FlightType,
-    seen: ResumePlan,
+    snapshot: LiveSnapshot,
     now: datetime,
     intercepts: tuple[str, ...] = (),
-    intercept_at: Optional[Point] = None,
 ) -> Redirect:
+    seen = plan_resume(game, flight, snapshot, now)
+    if seen is None:
+        raise RedirectRefused("it is not in the air")
     package = flight.package
+    old_plan = flight.flight_plan
+    assert isinstance(old_plan, PatrollingFlightPlan)
     before = _Orders.of(flight)
     try:
         package.need = need.key
@@ -320,7 +325,7 @@ def _plan(
         package.takes_over = False
         package.waypoints = None
         flight.intercepts = intercepts
-        flight.intercept_at = intercept_at
+        flight.station_end = old_plan.patrol_end_time
         flight.set_flight_type(task)
         _fly_from_here(flight, seen.state.lead, now)
         state = Resumed(flight, game.settings, _HERE, seen.state.units)
@@ -339,7 +344,7 @@ def _fly_from_here(flight: Flight, lead: ResumedUnit, now: datetime) -> None:
     plan = flight.flight_plan
     assert isinstance(plan, PatrollingFlightPlan)
     station = plan.layout.patrol_start
-    here = _place(flight, lead)
+    here = flight.departure.position.new_in_same_map(lead.x, lead.y)
     builder = WaypointBuilder(flight)
     plan.layout.nav_to = [
         builder.nav(here, meters(lead.alt)),
@@ -351,20 +356,6 @@ def _fly_from_here(flight: Flight, lead: ResumedUnit, now: datetime) -> None:
         timedelta(),
     )
     flight.package.time_over_target = now + travel - plan.tot_offset
-
-
-def _seen(
-    game: Game, flight: Flight, snapshot: LiveSnapshot, now: datetime
-) -> ResumePlan:
-    """The flight's aircraft as the snapshot has them."""
-    seen = plan_resume(game, flight, snapshot, now)
-    if seen is None:
-        raise RedirectRefused("it is not in the air")
-    return seen
-
-
-def _place(flight: Flight, unit: ResumedUnit) -> Point:
-    return flight.departure.position.new_in_same_map(unit.x, unit.y)
 
 
 def _near(

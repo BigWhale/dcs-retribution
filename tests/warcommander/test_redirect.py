@@ -31,9 +31,8 @@ from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 from game.game import Game
 from game.squadrons import Squadron
 from game.theater import ControlPoint, Player
-from game.utils import nautical_miles
 from game.warcommander import menu as menu_module
-from game.warcommander.contacts import Contact, Raid, met_by
+from game.warcommander.contacts import Contact, Incursion
 from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
 from game.warcommander.needs import (
     Need,
@@ -43,12 +42,11 @@ from game.warcommander.needs import (
     relief_due,
     station_of,
 )
-from game.warcommander.orders import carry_out, read_answer, redirect
-from game.warcommander.planner import Size
+from game.warcommander.orders import carry_out, read_answer
 from game.warcommander.redirect import (
     Redirect,
     may_redirect,
-    plan_against_raid,
+    plan_against_incursion,
     plan_to_base,
 )
 from game.warcommander.watch import WarWatch
@@ -120,54 +118,54 @@ class Patrol:
     def may(self) -> bool:
         return may_redirect(self.game, BLUE, self.package, self.snapshot(), self.now)
 
-    def raid(self) -> Raid:
-        """Two bombers 80 NM behind the farthest base that needs a CAP, on their way
-        there; told of."""
-        lead = self.units[0]
-        base = max(
-            (need.target for need in self.needs),
-            key=lambda cp: math.hypot(cp.position.x - lead.x, cp.position.y - lead.y),
-        )
+    def incursion(self, miles: float = 60, number: int = 4) -> Incursion:
+        """Two bombers so far from the lead, towards the fighters' field."""
+        lead, field = self.units[0], self.fighters.location.position
+        there = field.new_in_same_map(lead.x, lead.y)
+        place = there.point_from_heading(there.heading_between_point(field), miles * NM)
+        base = self.needs[1].target
         assert isinstance(base, ControlPoint)
-        bearing = math.degrees(
-            math.atan2(base.position.y - lead.y, base.position.x - lead.x)
-        )
-        raiders = [
-            aircraft(f"R-{n}", "Su-24M", base, bearing, 80 + n / 10, bearing + 180, 1)
+        bombers = [
+            replace(
+                aircraft(f"R{number}-{n}", "Su-24M", base, 0, 0, 0, side=1),
+                x=place.x,
+                y=place.y,
+            )
             for n in (1, 2)
         ]
-        self.units += raiders
-        contacts = [Contact(u, clock(self.game, self.seen_at)) for u in raiders]
-        return Raid(4, contacts, base, base, nautical_miles(80), None, announced=True)
+        self.units += bombers
+        contacts = [Contact(u, clock(self.game, self.seen_at)) for u in bombers]
+        return Incursion(number, contacts, base, here=True)
 
-    def menu(self, *raids: Raid) -> list[MenuLine]:
+    def menu(self, *incursions: Incursion) -> list[MenuLine]:
         shot = self.snapshot()
-        lines = build_menu(self.game, BLUE, self.now, (), raids, shot).lines
-        return [
-            ln for ln in lines if ln.verb in (Verb.REDIRECT_RAID, Verb.REDIRECT_CAP)
-        ]
+        lines = build_menu(self.game, BLUE, self.now, (), incursions, shot).lines
+        return [ln for ln in lines if ln.verb in (Verb.INTERCEPT, Verb.REDIRECT)]
 
-    def to_raid(self, flight: Flight, raid: Raid) -> Optional[str]:
-        self.ports.append(("raid", flight, raid))
+    def to_incursion(self, flight: Flight, incursion: Incursion) -> Optional[str]:
+        self.ports.append(("incursion", flight, incursion))
         return None
 
     def to_cap(self, flight: Flight, need: Need) -> Optional[str]:
         self.ports.append(("cap", flight, need))
         return None
 
-    def order(self, raids: list[Raid], *lines: MenuLine) -> list[str]:
+    def order(self, incursions: list[Incursion], *lines: MenuLine) -> list[str]:
         """What becomes of the orders, given in the order of the lines."""
-        ato = PlainAto(self.game, BLUE)
-
-        def act(line: MenuLine, _size: Size) -> str:
-            shot = self.snapshot()
-            return redirect(self.game, BLUE, self.now, line, shot, ato, raids, self)
-
         named = [replace(line, id=f"N{n}") for n, line in enumerate(lines)]
         orders = [{"id": line.id, "size": "HEAVY"} for line in named]
-        answer = read_answer({"assessment": "", "plan": "", "orders": orders})
-        menu = Menu(named, 0)
-        return carry_out(self.game, BLUE, self.now, menu, answer, ato, (), act)
+        return carry_out(
+            self.game,
+            BLUE,
+            self.now,
+            Menu(named, 0),
+            read_answer({"assessment": "", "plan": "", "orders": orders}),
+            PlainAto(self.game, BLUE),
+            (),
+            self.snapshot(),
+            incursions,
+            self,
+        )
 
     def request(self, plan: Redirect) -> SpawnRequest:
         shot = self.snapshot()
@@ -307,87 +305,131 @@ def test_may_redirect(
     change(patrol)
     assert patrol.may() is may
     if not may:
-        assert patrol.menu(patrol.raid()) == []
+        lines = patrol.menu(patrol.incursion())
+        assert Verb.REDIRECT not in [line.verb for line in lines]
 
 
 def test_redirect_lines(patrol: Patrol) -> None:
-    raid = patrol.raid()
     own, *others = [need.target.name for need in patrol.needs]
-    lines = patrol.menu(raid)
-    texts = [line.text.split(" | there in ")[0] for line in lines]
-    assert texts[0] == f"REDIRECT F1 (CAP {own}) against X4"
-    assert sorted(texts[1:]) == sorted(
+    lines = patrol.menu()
+    assert sorted(line.text for line in lines) == sorted(
         f"REDIRECT F1 (CAP {own}) to CAP {name}" for name in others
     )
-    assert all(line.text.endswith(" min") and line.id for line in lines)
-    assert lines[0].raid is raid and lines[1].need is not None
     assert {id(line.package) for line in lines} == {id(patrol.package)}
     assert patrol.flight.flight_type is FlightType.BARCAP
     assert patrol.package.need == patrol.needs[0].key
 
-    # Only for a general that can carry them out.
-    menu = build_menu(patrol.game, BLUE, patrol.now, (), [raid])
-    assert {line.verb for line in menu.lines} <= {Verb.PLAN, Verb.INTERCEPT}
-
-    # Its own station is no goal, though its relief is due.
-    patrol.package.time_over_target -= timedelta(hours=3)
-    assert patrol.need(patrol.needs[0].key).cover is None
-    assert {line.need.target.name for line in patrol.menu() if line.need} == set(others)
-    patrol.package.time_over_target += timedelta(hours=3)
-
     side(patrol.game).forbidden_targets.add(patrol.needs[1].key.target)
     assert len(patrol.menu()) == len(others) - 1
 
-    # A raid whose goal is in the CAP's reach is met already.
-    base = patrol.needs[0].target
-    assert isinstance(base, ControlPoint)
-    raid.goal = raid.base = base
-    assert met_by(patrol.game, BLUE, raid) == [patrol.flight]
-    assert Verb.REDIRECT_RAID not in [line.verb for line in patrol.menu(raid)]
+    # Its own station is no goal, though its relief is due.
+    patrol.package.time_over_target -= timedelta(minutes=35)
+    assert patrol.need(patrol.needs[0].key).cover is None
+    assert own not in {line.need.target.name for line in patrol.menu() if line.need}
+    # It would have to leave at once there.
+    patrol.package.time_over_target -= timedelta(minutes=17)
+    assert patrol.menu() == []
+
+
+def not_there_yet(patrol: Patrol) -> None:
+    patrol.package.time_over_target = clock(patrol.game, patrol.minutes + 1)
+
+
+def long_over(patrol: Patrol) -> None:
+    patrol.package.time_over_target -= timedelta(hours=3)
+
+
+def no_other_fighters(patrol: Patrol) -> None:
+    fuel(0.3)(patrol)
+    patrol.fighters.untasked_aircraft = 1
+
+
+CAP, ON_IT, SCRAMBLE = "by F1 (CAP {cap})", "F1 (CAP {cap}) is on it", "by fighters"
+
+
+@pytest.mark.parametrize(
+    "change, miles, who",
+    [
+        pytest.param(as_it_is, 60, CAP, id="in reach"),
+        pytest.param(as_it_is, 39, ON_IT, id="fights it"),
+        pytest.param(by_hand, 39, ON_IT, id="the user's fights it"),
+        pytest.param(by_hand, 60, SCRAMBLE, id="the user's"),
+        pytest.param(fuel(0.3), 60, SCRAMBLE, id="low on fuel"),
+        pytest.param(not_there_yet, 60, SCRAMBLE, id="not on station yet"),
+        pytest.param(long_over, 60, SCRAMBLE, id="on its way home"),
+        pytest.param(no_other_fighters, 60, None, id="nobody"),
+    ],
+)
+def test_who_intercepts(
+    patrol: Patrol, change: Callable[[Patrol], None], miles: float, who: Optional[str]
+) -> None:
+    game = patrol.game  # noqa: F811
+    change(patrol)
+    incursion = patrol.incursion(miles)
+    lines = [ln for ln in patrol.menu(incursion) if ln.verb is Verb.INTERCEPT]
+    if who is None:
+        assert lines == []
+        return
+    [line] = lines
+    assert line.text.startswith(
+        "INTERCEPT X4 | " + who.format(cap=patrol.package.target.name)
+    )
+
+    [became] = patrol.order([incursion], line)
+    ended = {CAP: "done, by F1", ON_IT: "done, F1 is on it"}
+    assert became.split(": ")[1].startswith(ended.get(who, "NORMAL, no aircraft"))
+    sent = ("incursion", patrol.flight, incursion)
+    assert patrol.ports == ([sent] if who == CAP else [])
+    assert len(game.blue.ato.packages) == (2 if who == SCRAMBLE else 1)
+    assert list(side(game).general.intercepted) == [4]
+    assert Verb.INTERCEPT not in [ln.verb for ln in patrol.menu(incursion)]
 
 
 def test_first_order_for_a_flight_counts(patrol: Patrol) -> None:
-    raid = patrol.raid()
-    against, first, second, *_ = patrol.menu(raid)
+    near, far = patrol.incursion(60), patrol.incursion(70, number=5)
+    against, other, first, second, *_ = patrol.menu(near, far)
     assert first.need is not None
 
     results = patrol.order([], against, first, second)
     ends = [result.split(": ", 1)[1] for result in results]
     # One that is refused does not count.
-    assert ends == [
-        "refused, the raid is over",
-        "done",
-        "refused, it has new orders already",
-    ]
-    assert results[1] == first.text.split(" | ")[0] + ": done"
+    assert ends == ["refused, it is gone", "done", "refused, it has new orders already"]
+    assert results[1] == first.text + ": done"
     [(verb, flight, need)] = patrol.ports
     assert verb == "cap" and flight is patrol.flight
     assert isinstance(need, Need) and need.key == first.need.key
 
     # The redirect takes effect only later: the base gets no other CAP meanwhile.
     cap = MenuLine("", Verb.PLAN, "CAP", need=first.need)
-    assert patrol.order([raid], first, cap)[1] == (
+    assert patrol.order([], first, cap)[1] == (
         "CAP: refused, a CAP is redirected to it already"
     )
-    assert patrol.order([raid], against)[0].endswith(" against X4: done")
-    assert patrol.ports[-1] == ("raid", patrol.flight, raid)
+
+    # Who goes is picked again: the CAP is taken, so fighters scramble.
+    results = patrol.order([near, far], against, other, first)
+    assert [result.split(": ", 1)[1] for result in results] == [
+        "done, by F1",
+        "NORMAL, no aircraft for HEAVY",
+        "refused, it has new orders already",
+    ]
+    assert patrol.ports[-1] == ("incursion", patrol.flight, near)
 
     patrol.change("A-1", fuel=0.3)
-    assert patrol.order([raid], against)[0].endswith(
-        "refused, it cannot be redirected now"
-    )
+    assert patrol.order([], first)[0].endswith("refused, it cannot be redirected now")
 
 
-@pytest.mark.parametrize("against_raid", [True, False])
+@pytest.mark.parametrize("against_incursion", [True, False])
 def test_redirect_keeps_fuel_and_weapons(
-    patrol: Patrol, against_raid: bool, tmp_path: Path
+    patrol: Patrol, against_incursion: bool, tmp_path: Path
 ) -> None:
     game, flight, package = patrol.game, patrol.flight, patrol.package  # noqa: F811
     shot = ("weapons.missiles.AIM_120C", 2), ("weapons.missiles.AIM_9", 2)
     patrol.change("A-1", ammo=shot)
     patrol.change("A-2", ammo=shot[1:], fuel=1.1)
-    raid = patrol.raid()
+    incursion = patrol.incursion()
     key = patrol.needs[1].key
+    station = station_of(NeedKind.CAP, package)
+    assert station is not None
     pilots = list(flight.roster.iter_pilots())
     old_plan, old_need = flight.flight_plan, package.need
     assert old_need is not None
@@ -400,12 +442,14 @@ def test_redirect_keeps_fuel_and_weapons(
             and package.time_over_target == clock(game, 5)
             and (flight.launched, flight.live_group_name) == (True, "A")
             and flight.reservation is None
-            and flight.intercepts == ()
+            and (flight.intercepts, flight.station_end) == ((), None)
             and list(flight.roster.iter_pilots()) == pilots
         )
 
-    if against_raid:
-        plan = plan_against_raid(game, flight, raid, patrol.snapshot(), patrol.now)
+    if against_incursion:
+        plan = plan_against_incursion(
+            game, flight, incursion, patrol.snapshot(), patrol.now
+        )
     else:
         need = patrol.need(key)
         plan = plan_to_base(game, flight, need, patrol.snapshot(), patrol.now)
@@ -450,11 +494,12 @@ def test_redirect_keeps_fuel_and_weapons(
     assert flown_to_index(flight, x, y, patrol.now + timedelta(minutes=1)) == 2
     arrives = (new_plan.patrol_start_time - patrol.now).total_seconds()
     assert 0 < arrives < 30 * 60
+    assert new_plan.patrol_end_time == station[0], "no new time for new orders"
     assert route[hold]["ETA"] == pytest.approx(600 + arrives, abs=1)
-    if against_raid:
+    if against_incursion:
         assert flight.flight_type is FlightType.INTERCEPTION
         assert package.need == NeedKey(NeedKind.INTERCEPT, "X4")
-        assert flight in met_by(game, BLUE, raid)
+        assert flight.intercepts == ("R4",) and package.target is incursion.base
         assert "EngageGroup" in ids(route[0]) and "EngageGroup" in ids(route[hold])
         assert not may_redirect(
             game, BLUE, package, patrol.snapshot(), clock(game, patrol.minutes + 20)
@@ -499,8 +544,8 @@ def test_aircraft_lost_before_the_removal(patrol: Patrol, dead: int) -> None:
     assert_books_hold(game)
 
 
-@pytest.mark.parametrize("against_raid", [True, False])
-def test_watch_follows_the_redirect(patrol: Patrol, against_raid: bool) -> None:
+@pytest.mark.parametrize("against_incursion", [True, False])
+def test_watch_follows_the_redirect(patrol: Patrol, against_incursion: bool) -> None:
     """Nothing is told of the station it left, all of what it is sent to."""
     game, flight = patrol.game, patrol.flight  # noqa: F811
     watch = WarWatch(BLUE)
@@ -517,9 +562,11 @@ def test_watch_follows_the_redirect(patrol: Patrol, against_raid: bool) -> None:
     [told] = look(9.8)
     assert " leaves at " in told
 
-    raid = patrol.raid()
-    if against_raid:
-        plan = plan_against_raid(game, flight, raid, patrol.snapshot(), patrol.now)
+    incursion = patrol.incursion()
+    if against_incursion:
+        plan = plan_against_incursion(
+            game, flight, incursion, patrol.snapshot(), patrol.now
+        )
     else:
         need = patrol.needs[1]
         plan = plan_to_base(game, flight, need, patrol.snapshot(), patrol.now)
@@ -529,14 +576,16 @@ def test_watch_follows_the_redirect(patrol: Patrol, against_raid: bool) -> None:
 
     names = game.live.name_map.flight_units(flight)
     game.live.flown.update(names)
-    if not against_raid:
+    if not against_incursion:
         station = station_of(NeedKind.CAP, patrol.package)
         assert station is not None
         due = (station[0] - clock(game, 0)).total_seconds() / 60 - 1
         assert look(due) == [f"F1 CAP {need.target.name} leaves at {station[0]:%H:%M}"]
     game.live.dead.update(names)
-    events = look(due + 0.1 if not against_raid else 11)
-    assert events == ([] if against_raid else [f"F1 CAP {need.target.name} was lost"])
+    events = look(due + 0.1 if not against_incursion else 11)
+    assert events == (
+        [] if against_incursion else [f"F1 CAP {need.target.name} was lost"]
+    )
 
 
 def test_relief_of_a_redirected_cap(patrol: Patrol) -> None:

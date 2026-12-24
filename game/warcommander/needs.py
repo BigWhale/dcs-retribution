@@ -74,6 +74,7 @@ if TYPE_CHECKING:
     from game import Game
     from game.ato.flight import Flight
     from game.ato.package import Package
+    from game.warcommander.contacts import Incursion
 
 #: The aircraft of a commander's CAP.
 CAP_SIZE = 2
@@ -86,8 +87,8 @@ HANDOVER = timedelta(minutes=40)
 class NeedKind(Enum):
     AWACS = auto()
     CAP = auto()
-    #: Only a general orders it, and `find_needs` finds none: its target is a raid
-    #: (`contacts.Raid`), and its packages are no pass's to cancel.
+    #: Only a general orders it, and `find_needs` finds none (`interception_need`): its
+    #: packages are no pass's to cancel.
     INTERCEPT = auto()
     CAS = auto()
     CONVOY = auto()
@@ -143,7 +144,7 @@ class NeedKey:
 
     kind: NeedKind
     #: The id of the base, ground object or front line, the name of the convoy
-    #: or cargo ship, "" for AWACS, the raid's label ("X4") for INTERCEPT.
+    #: or cargo ship, "" for AWACS, the incursion's label ("X4") for INTERCEPT.
     target: str
 
 
@@ -224,6 +225,12 @@ def reaches(
 ) -> bool:
     """Whether the site, the enemy's, blocks the place for the player."""
     return weighted_distance_to_threat(site, place, player, game.settings) < meters(0)
+
+
+def interception_need(incursion: Incursion) -> Need:
+    """What a package against the incursion is for; no pass finds it."""
+    key = NeedKey(NeedKind.INTERCEPT, incursion.label)
+    return Need(key, incursion.base, (), (), cover=None, on_station_until=None)
 
 
 def propose(need: Need) -> list[ProposedFlight]:
@@ -373,7 +380,7 @@ def _station_cover(
     last of those on station leaves, None when there is none.
 
     A package without a flight of the station's task left (an AWACS shot down,
-    its escort going home) keeps no station. A flight plan edited by hand has
+    its escort going home), or whose CAP goes home low on fuel, keeps no station. A flight plan edited by hand has
     no station time, so it covers for as long as it is in the ATO.
     """
     stations = [
@@ -412,10 +419,10 @@ def station_of(
     kind: NeedKind, package: Package
 ) -> Optional[tuple[datetime, timedelta]]:
     """When the last of the package's flights leaves the station, and how long
-    it stays there; None without such a flight."""
+    it stays there; None without such a flight. One that goes home early keeps none."""
     last: Optional[tuple[datetime, timedelta]] = None
     for flight in package.flights:
-        if not is_main_flight(flight, kind):
+        if not is_main_flight(flight, kind) or flight.going_home:
             continue
         plan = flight.flight_plan
         if not isinstance(plan, PatrollingFlightPlan):
@@ -446,7 +453,7 @@ def _planner_task(need: Need) -> PackagePlanningTask[Any]:
         case NeedKind.CAP:
             return PlanBarcap(target, max_orders=1)
         case NeedKind.INTERCEPT:
-            raise ValueError("Retribution's planner has no task against a raid")
+            raise ValueError("Retribution's planner has no interceptions")
         case NeedKind.CAS:
             return PlanCas(target)
         case NeedKind.CONVOY:

@@ -394,33 +394,33 @@ def test_resumed_orbit_task_on_point_zero(
     assert "Orbit" in set(task_ids(group.points[0].tasks))
 
 
-def test_resumed_fighters_attack_their_raid(
+def test_resumed_fighters_attack_again(
     own: Game, start_miz: Path, tmp_path: Path
 ) -> None:
     """By its new id: from the start on, and before they hold."""
-    raider, fighters = plan_by_hand(own, 2), plan_by_hand(own, 2, red_squadron(own))
+    bomber, fighters = plan_by_hand(own, 2), plan_by_hand(own, 2, red_squadron(own))
     launch(own, fighters, "LIVE 1")
-    launch(own, raider, "LIVE 2")
+    launch(own, bomber, "LIVE 2")
     fighters.intercepts = ("LIVE 2", "LIVE 3")
     air = to_racetrack(fighters)
-    start, end = raider.flight_plan.waypoints[:2]
+    start, end = bomber.flight_plan.waypoints[:2]
     x, y = along(start.position, end.position, 0.5)
     air.update({f"LIVE 2-{n}": flying(x, y + 100 * n) for n in (1, 2)})
-    tick_of(own, start_miz, launched=[raider, fighters], air=air)
+    tick_of(own, start_miz, launched=[bomber, fighters], air=air)
 
     _, mission = restore(own, tmp_path)
 
-    raid = written_group(mission, raider)
-    assert fighters.intercepts == (raid.name,)
+    group = written_group(mission, bomber)
+    assert fighters.intercepts == (group.name,)
     points = written_group(mission, fighters).points
     for point in points[:2]:
         [attack] = [t for t in point.tasks if t.id == "EngageGroup"]
-        assert attack.params["groupId"] == raid.id
+        assert attack.params["groupId"] == group.id
     ids = [task.id for task in points[1].tasks]
     assert ids.index("EngageGroup") < ids.index("EngageTargets")
     assert not any(
         task.id == "EngageGroup"
-        for point in written_group(mission, raider).points
+        for point in written_group(mission, bomber).points
         for task in point.tasks
     )
 

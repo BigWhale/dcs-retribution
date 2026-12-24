@@ -42,8 +42,6 @@ class Reason(Enum):
     NO_AIRCRAFT = auto()
     NO_ESCORT = auto()
     PLAN_FAILED = auto()
-    #: No fighters reach the raid before it is at its goal.
-    TOO_LATE = auto()
     #: Only the general orders it, and has not.
     NOT_ORDERED = auto()
 

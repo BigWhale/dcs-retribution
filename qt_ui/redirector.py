@@ -2,7 +2,8 @@
 
 DCS takes no new orders for a group through the companion, so the flight's group is
 removed from the mission and spawned again where the newest snapshot saw it, on its new
-route (`game.warcommander.redirect`). `to_raid` and `to_cap` begin that, or say why not:
+route (`game.warcommander.redirect`). `to_incursion` and `to_cap` begin that, or say why
+not:
 
 1. the new plan and the whole spawn request are made, on the GUI thread; the flight is
    as before afterwards;
@@ -60,12 +61,12 @@ from game.companionlink.livestate import LiveStateContext
 from game.companionlink.snapshot import LiveSnapshot
 from game.server import EventStream
 from game.sim import GameUpdateEvents
-from game.warcommander.contacts import Raid
+from game.warcommander.contacts import Incursion
 from game.warcommander.needs import Need
 from game.warcommander.redirect import (
     Redirect,
     RedirectRefused,
-    plan_against_raid,
+    plan_against_incursion,
     plan_to_base,
 )
 from qt_ui import liberation_install
@@ -194,18 +195,18 @@ class Redirector(QObject):
         """Ends all redirects: the window closes."""
         self._forget_all()
 
-    def to_raid(self, flight: Flight, raid: Raid) -> Optional[str]:
-        """Sends the flight, one that may be redirected, against the raid. Why not,
+    def to_incursion(self, flight: Flight, incursion: Incursion) -> Optional[str]:
+        """Sends the flight, one that may be redirected, against the incursion. Why not,
         None when it has begun; what comes of it is told by `done`."""
         return self._begin(
             flight,
-            lambda game, snapshot, now: plan_against_raid(
-                game, flight, raid, snapshot, now
+            lambda game, snapshot, now: plan_against_incursion(
+                game, flight, incursion, snapshot, now
             ),
         )
 
     def to_cap(self, flight: Flight, need: Need) -> Optional[str]:
-        """As `to_raid`, to the CAP of another base."""
+        """As `to_incursion`, to the CAP of another base."""
         return self._begin(
             flight,
             lambda game, snapshot, now: plan_to_base(game, flight, need, snapshot, now),

@@ -5,7 +5,8 @@ For a side in `CommanderMode.GENERAL` it looks what happened (`WarWatch`), carri
 an answer that has come, or asks. A side is asked when
 
 - the commander starts: a mission is followed, or the mode is switched to it;
-- something urgent happened that is not reported yet (`GeneralState.events`);
+- something urgent happened that is not reported yet (`GeneralState.events`; one about
+  an incursion that is gone is dropped);
 - it was not asked for `QUIET`;
 - the last call failed;
 - the user wants it (`ask_now`), whatever the times below say;
@@ -53,15 +54,9 @@ from game.theater import Player
 from game.warcommander.decide import AtoPort
 from game.warcommander.general import Exchange, GeneralEvent, GeneralState
 from game.warcommander.limit import mode_of
-from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
-from game.warcommander.orders import (
-    RedirectPort,
-    carry_out,
-    intercept,
-    read_answer,
-    redirect,
-)
-from game.warcommander.planner import Size, side_name
+from game.warcommander.menu import Menu, build_menu
+from game.warcommander.orders import RedirectPort, carry_out, read_answer
+from game.warcommander.planner import side_name
 from game.warcommander.report import answer_schema, system_text, write_report
 from game.warcommander.watch import WarWatch
 from qt_ui import liberation_install
@@ -229,6 +224,8 @@ class General(QObject):
             side.looked = snapshot
             try:
                 state.add_events(side.watch.look(game, now, snapshot))
+                incursions = side.watch.tracker.incursions
+                state.forget_gone([incursion.number for incursion in incursions])
             except Exception:
                 log.exception(f"Commander: {_name(player)}: the look failed")
         if call is not None:
@@ -271,8 +268,8 @@ class General(QObject):
         state = game.war.side(player).general
         started = time.perf_counter()
         try:
-            tracker = side.watch.tracker
-            menu = build_menu(game, player, now, launching, tracker.raids, snapshot)
+            incursions = side.watch.tracker.incursions
+            menu = build_menu(game, player, now, launching, incursions, snapshot)
             if not menu.lines:
                 side.not_before = now + ASK_INTERVAL
                 log.info(
@@ -280,7 +277,9 @@ class General(QObject):
                     "nothing can be ordered"
                 )
                 return
-            report = write_report(game, player, now, menu, snapshot, launching, tracker)
+            report = write_report(
+                game, player, now, menu, snapshot, launching, incursions
+            )
             system, schema = system_text(), answer_schema(menu)
         except Exception as e:
             log.exception(f"Commander: {_name(player)}: the report failed")
@@ -385,18 +384,6 @@ class General(QObject):
             _write_log(call)
             self._fail(player, side, state, now, exchange.error)
             return False
-        ato = self._ato_port(player)
-
-        def act(line: MenuLine, size: Size) -> str:
-            raids = side.watch.tracker.raids
-            if line.verb in (Verb.REDIRECT_RAID, Verb.REDIRECT_CAP):
-                port = self._redirector
-                return redirect(
-                    call.game, player, now, line, snapshot, ato, raids, port
-                )
-            if line.verb is not Verb.INTERCEPT or line.raid is None:
-                raise ValueError(f"no order for {line.verb.name}")
-            return intercept(call.game, player, now, line.raid, size, ato, raids)
 
         started = time.perf_counter()
         try:
@@ -413,9 +400,11 @@ class General(QObject):
                 now,
                 call.menu,
                 answer,
-                ato,
+                self._ato_port(player),
                 launching,
-                act,
+                snapshot,
+                side.watch.tracker.incursions,
+                self._redirector,
             )
         except Exception as e:
             log.exception(f"Commander: {_name(player)}: carrying out failed")

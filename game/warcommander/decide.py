@@ -42,7 +42,7 @@ need no more (`Package.attack_over`).
 
 Packages planned by hand (`Package.need` is None) are counted and cover needs,
 but are never changed; neither is a package with a flight launched or on its
-way. A pass leaves a general's packages against raids alone too, for which it finds
+way. A pass leaves a general's interceptions alone too, for which it finds
 no need.
 """
 
@@ -322,7 +322,7 @@ class _Pass:
         keys = {need.key for need in self.needs}
         for package in self._waiting():
             assert package.need is not None
-            # That of a raid is none a pass finds.
+            # An incursion is none a pass finds.
             if package.need not in keys and package.need.kind is not NeedKind.INTERCEPT:
                 self._cancel(package, "its need is gone")
         self.side.statuses = [self._decide(need) for need in self.needs]

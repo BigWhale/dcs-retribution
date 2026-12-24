@@ -45,7 +45,7 @@ def make_table(
     targets: tuple[int, ...] = (311,), intercepts: tuple[str, ...] = ()
 ) -> Generated:
     """The flight attacking `targets`, ids of the generated mission, or sent against a
-    raid of the groups `intercepts`."""
+    sent against the groups `intercepts`."""
     mission = Mission(terrain=PersianGulf())
     group = mission.flight_group(
         country=mission.country(USA.name),
@@ -208,13 +208,13 @@ def test_one_of_two_targets_gone() -> None:
     assert [t["number"] for t in left.values()] == list(left)
 
 
-def test_spawn_names_the_raid() -> None:
-    """Its groups that are there, by the running mission's ids: at the start, and at the
+def test_spawn_names_the_groups_to_intercept() -> None:
+    """Those that are there, by the running mission's ids: at the start, and at the
     first waypoint, where the orbit is, ahead of that. One of the ids is the attacked
     site's in the generated mission."""
-    raid = ("Raid 1", "Raid 2", "Raid 3")
-    snap = snapshot(group_ids={"Raid 1": 311, "Raid 3": 77})
-    request = spawn(make_table((), raid), snap, IdAllocator(), set())
+    them = ("Strike 1", "Strike 2", "Strike 3")
+    snap = snapshot(group_ids={"Strike 1": 311, "Strike 3": 77})
+    request = spawn(make_table((), them), snap, IdAllocator(), set())
 
     route = points(request.group)
     assert [[t["id"] for t in tasks(p)].count("EngageGroup") for p in route] == [
@@ -229,7 +229,7 @@ def test_spawn_names_the_raid() -> None:
     assert [t["number"] for t in tasks(route[1])] == list(range(1, len(rest) + 3))
 
     with pytest.raises(TargetGone):
-        spawn(make_table((), raid), snapshot(), IdAllocator(), set())
+        spawn(make_table((), them), snapshot(), IdAllocator(), set())
 
 
 def test_name_taken_picks_next_number() -> None:

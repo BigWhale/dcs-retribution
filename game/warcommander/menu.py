@@ -1,24 +1,24 @@
 """The menu of a general: the orders that can be carried out now.
 
-`INTERCEPT` is for the raids the side was told of that nothing meets yet (`met_by`) and
-that fighters reach in time. `REDIRECT` sends a CAP that is in the air and
-`may_redirect` against such a raid, or to a base whose `CAP` is open: to each raid the
-nearest `KIND_LINES` of them at most, to all bases together `REDIRECT_LINES`, each
-base's nearest first. `CANCEL` is for the commander's packages that wait. `PLAN` is for
-the needs that are open: not covered, forbidden or blocked. `AWACS` is the staff's and
-stands in none.
+`INTERCEPT` is for the incursions seen on the side's side now that were not intercepted
+before (`GeneralState.intercepted`), when a CAP or fighters on the ground can go
+(`game.warcommander.intercept`). `REDIRECT` sends a CAP that is in the air and
+`may_redirect` to a base whose `CAP` is open, `REDIRECT_LINES` at most, each base's
+nearest first. `CANCEL` is for the commander's packages that wait. `PLAN` is for the
+needs that are open: not covered, forbidden or blocked. `AWACS` is the staff's and stands
+in none.
 
-Each `INTERCEPT` and `PLAN` line was tried: its package was planned within the limit
-(`room_for`) and taken apart again. A `PLAN` that can be had only in size `LIGHT` says
-so. The new plan of each `REDIRECT` was made too. The raids are tried first, all of
-them, and the CAPs for other bases. Then the needs in this order: the pinned ones; the
-first 3 of each kind; more of the kinds that have fewer than 3 lines yet; the rest. That
-ends when the menu is full (`MENU_LINES`) or `MENU_BUDGET_S` after the CAPs; neither
-holds for pinned needs, which are always tried. Those not tried by then are only counted
-(`Menu.left_out`). A target attacked before that has no line is told all the same, with
-the reason (`Menu.missing`).
+Each `PLAN` line, and each `INTERCEPT` by fighters on the ground, was tried: its package
+was planned within the limit (`room_for`) and taken apart again. A `PLAN` that can be had
+only in size `LIGHT` says so. The new plan of each `REDIRECT` was made too. The
+incursions are tried first, all of them, and the CAPs for other bases. Then the needs in
+this order: the pinned ones; the first 3 of each kind; more of the kinds that have fewer
+than 3 lines yet; the rest. That ends when the menu is full (`MENU_LINES`) or
+`MENU_BUDGET_S` after the CAPs; neither holds for pinned needs, which are always tried.
+Those not tried by then are only counted (`Menu.left_out`). A target attacked before that
+has no line is told all the same, with the reason (`Menu.missing`).
 
-The lines stand in this order: raids, pinned needs, packages to cancel, CAPs to other
+The lines stand in this order: incursions, pinned needs, packages to cancel, CAPs to other
 bases, the other needs; the needs in the fixed order (`in_order`), whatever the order of
 trying.
 """
@@ -37,9 +37,9 @@ from typing import Optional, TYPE_CHECKING
 
 from game.theater import Player
 from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
-from game.warcommander.contacts import Raid, met_by, place_of
+from game.warcommander.contacts import Incursion
 from game.warcommander.decide import in_order
-from game.warcommander.intercept import FIGHTERS, interception_need, plan_interception
+from game.warcommander.intercept import FIGHTERS, find_cap, plan_scramble
 from game.warcommander.limit import has_begun, room_for
 from game.warcommander.needs import (
     Need,
@@ -47,6 +47,7 @@ from game.warcommander.needs import (
     NeedKind,
     describe_package,
     find_needs,
+    interception_need,
     reaches,
 )
 from game.warcommander.planner import (
@@ -59,12 +60,7 @@ from game.warcommander.planner import (
     trial_run,
 )
 
-from game.warcommander.redirect import (
-    RedirectRefused,
-    may_redirect,
-    plan_against_raid,
-    plan_to_base,
-)
+from game.warcommander.redirect import RedirectRefused, may_redirect, plan_to_base
 
 if TYPE_CHECKING:
     from game import Game
@@ -86,8 +82,7 @@ class Verb(Enum):
     PLAN = auto()
     CANCEL = auto()
     INTERCEPT = auto()
-    REDIRECT_RAID = auto()
-    REDIRECT_CAP = auto()
+    REDIRECT = auto()
 
 
 @dataclass(frozen=True)
@@ -99,15 +94,15 @@ class MenuLine:
     verb: Verb
     #: What stands after the id.
     text: str
-    #: What a `PLAN` is for, and the CAP a `REDIRECT_CAP` is to fly.
+    #: What a `PLAN` is for, and the CAP a `REDIRECT` is to fly.
     need: Optional[Need] = None
     #: Those a `PLAN` was tried with, in size `NORMAL`: some sizes are random.
     proposals: Proposals = field(default_factory=list)
     #: What a `CANCEL` cancels, and the CAP that is redirected.
     package: Optional[Package] = None
     pinned: bool = False
-    #: What an `INTERCEPT` or a `REDIRECT_RAID` is against.
-    raid: Optional[Raid] = None
+    #: What an `INTERCEPT` is against, as the report had it.
+    incursion: Optional[Incursion] = None
 
 
 @dataclass(frozen=True)
@@ -124,13 +119,14 @@ def build_menu(
     player: Player,
     now: datetime,
     launching: Collection[Flight],
-    raids: Sequence[Raid] = (),
+    incursions: Sequence[Incursion] = (),
     snapshot: Optional[LiveSnapshot] = None,
 ) -> Menu:
     """The side's menu at `now`. `launching` holds the flights on their way into the
-    mission, `raids` those the side sees, `snapshot` is the newest of the followed
-    mission; without it no flight is redirected. Changes nothing in the game but the numbers of
-    packages named for the first time (`package_label`)."""
+    mission, those being redirected too, `incursions` those that are not gone, `snapshot`
+    is the newest of the followed mission; without it no CAP gets new orders. Changes
+    nothing in the game but the numbers of packages named for the first time
+    (`package_label`)."""
     side = game.war.side(player)
     needs = in_order(
         game, player, find_needs(game, player, now, reattack=True), side.pins
@@ -143,20 +139,15 @@ def build_menu(
         and not need.blocked_by
         and not side.forbids(need.key)
     ]
-    redirects = _Redirects(game, player, now, snapshot)
-    against_raids: list[MenuLine] = []
     with trial_run(game.coalition_for(player)):
-        for raid in raids:
-            if (
-                not raid.announced
-                or side.forbids(interception_need(raid).key)
-                or met_by(game, player, raid)
-            ):
-                continue
-            scramble = _intercept(game, player, now, raid)
-            if scramble is not None:
-                against_raids.append(scramble)
-            against_raids += redirects.against(raid)
+        interceptions = [
+            MenuLine("", Verb.INTERCEPT, text, incursion=incursion)
+            for incursion in incursions
+            if incursion.here
+            and incursion.number not in side.general.intercepted
+            and not side.forbids(interception_need(incursion).key)
+            and (text := _intercept(game, player, now, incursion, snapshot, launching))
+        ]
     cancels = [
         MenuLine("", Verb.CANCEL, _cancel_text(game, player, package), package=package)
         for package in game.coalition_for(player).ato.packages
@@ -164,9 +155,14 @@ def build_menu(
         and package.need.kind is not NeedKind.AWACS
         and package.flights
         and not has_begun(package, launching)
-    ][: max(0, MENU_LINES - len(against_raids))]
-    lines = MENU_LINES - len(against_raids) - len(cancels)
-    to_bases = redirects.to_bases(
+    ][: max(0, MENU_LINES - len(interceptions))]
+    lines = MENU_LINES - len(interceptions) - len(cancels)
+    to_bases = _redirects(
+        game,
+        player,
+        now,
+        snapshot,
+        launching,
         [need for need in open_needs if need.key.kind is NeedKind.CAP],
         min(REDIRECT_LINES, lines),
     )
@@ -196,7 +192,7 @@ def build_menu(
         [
             dataclasses.replace(line, id=f"N{number}")
             for number, line in enumerate(
-                [*against_raids, *pinned, *cancels, *to_bases, *others], start=1
+                [*interceptions, *pinned, *cancels, *to_bases, *others], start=1
             )
         ],
         left_out=len(open_needs) - len(trials.tried),
@@ -289,111 +285,80 @@ class _Trials:
         return True
 
 
+def cap_label(game: Game, player: Player, package: Package) -> str:
+    """The package with a CAP, as in "F5 (CAP Gori)"."""
+    return f"{package_label(game, player, package)} (CAP {package.target.name})"
+
+
 def _intercept(
-    game: Game, player: Player, now: datetime, raid: Raid
-) -> Optional[MenuLine]:
-    """The line to scramble fighters against the raid, None when that cannot be done.
-    Planned as a trial."""
-    need = interception_need(raid)
-    if (
-        # It could not be launched just now.
-        game.war.side(player).cooldowns.get(need.key, now) > now
-        or room_for(game, player, need) < FIGHTERS[Size.NORMAL]
-    ):
+    game: Game,
+    player: Player,
+    now: datetime,
+    incursion: Incursion,
+    snapshot: Optional[LiveSnapshot],
+    launching: Collection[Flight],
+) -> Optional[str]:
+    """The line to intercept the incursion, None when nobody can. A scramble is planned
+    as a trial."""
+    order = f"INTERCEPT {incursion.label} | "
+    if snapshot is not None:
+        found = find_cap(game, player, incursion, snapshot, now, launching)
+        if found is not None:
+            cap, redirected = found
+            label = cap_label(game, player, cap)
+            return order + (f"by {label}" if redirected else f"{label} is on it")
+    if room_for(game, player, interception_need(incursion)) < FIGHTERS[Size.NORMAL]:
         return None
-    package = plan_interception(game, player, raid, Size.NORMAL, now).package
+    package = plan_scramble(game, player, incursion, Size.NORMAL, now).package
     if package is None:
         return None
-    minutes = (package.time_over_target - now).total_seconds() / 60
     field = package.flights[0].departure.name
     take_apart(package)
-    text = f"INTERCEPT {raid.label} | {field}, there in {minutes:.0f} min"
-    return MenuLine("", Verb.INTERCEPT, text, raid=raid)
+    return f"{order}by fighters from {field}"
 
 
-class _Redirects:
-    """The lines that give new orders to the side's CAPs in the air."""
+def _redirects(
+    game: Game,
+    player: Player,
+    now: datetime,
+    snapshot: Optional[LiveSnapshot],
+    launching: Collection[Flight],
+    needs: Sequence[Need],
+    most: int,
+) -> list[MenuLine]:
+    """The lines that send the side's CAPs in the air to other bases, whose open needs
+    for one `needs` are."""
+    if snapshot is None:
+        return []
+    units = {u.name: u for u in snapshot.units}
+    caps: list[tuple[Package, tuple[float, float]]] = []
+    for package in game.coalition_for(player).ato.packages:
+        if may_redirect(game, player, package, snapshot, now, launching):
+            names = game.live.name_map.flight_units(package.flights[0])
+            lead = next(units[name] for name in names if name in units)
+            caps.append((package, (lead.x, lead.y)))
 
-    def __init__(
-        self,
-        game: Game,
-        player: Player,
-        now: datetime,
-        snapshot: Optional[LiveSnapshot],
-    ) -> None:
-        self.game = game
-        self.player = player
-        self.now = now
-        self.snapshot = snapshot
-        #: Those that may get them, each with where it is.
-        self.caps: list[tuple[Package, tuple[float, float]]] = []
-        if snapshot is None:
-            return
-        name_map = game.live.name_map
-        for package in game.coalition_for(player).ato.packages:
-            if may_redirect(game, player, package, snapshot, now):
-                names = set(name_map.flight_units(package.flights[0]))
-                units = [u for u in snapshot.units if u.name in names]
-                self.caps.append((package, place_of(units)))
+    def by_distance(need: Need) -> list[Package]:
+        place = need.target.position.x, need.target.position.y
+        return [p for p, _ in sorted(caps, key=lambda cap: math.dist(cap[1], place))]
 
-    def against(self, raid: Raid) -> list[MenuLine]:
-        lines: list[MenuLine] = []
-        for package in self._nearest(place_of([c.unit for c in raid.units])):
-            if len(lines) == KIND_LINES:
-                break
-            line = self._line(package, raid)
-            if line is not None:
-                lines.append(line)
-        return lines
-
-    def to_bases(self, needs: Sequence[Need], most: int) -> list[MenuLine]:
-        """`needs` are the open ones for a CAP."""
-        nearest = [
-            self._nearest((need.target.position.x, need.target.position.y))
-            for need in needs
-        ]
-        lines: list[MenuLine] = []
-        for rank in range(len(self.caps)):
-            for need, packages in zip(needs, nearest):
-                if len(lines) >= most:
-                    return lines
-                if packages[rank].need == need.key:
-                    continue  # its own station
-                line = self._line(packages[rank], need)
-                if line is not None:
-                    lines.append(line)
-        return lines
-
-    def _nearest(self, place: tuple[float, float]) -> list[Package]:
-        """The CAPs, the nearest first."""
-        return [
-            package
-            for package, _ in sorted(
-                self.caps, key=lambda cap: math.dist(cap[1], place)
-            )
-        ]
-
-    def _line(self, package: Package, goal: Raid | Need) -> Optional[MenuLine]:
-        """The line, None when the CAP has no way there or comes too late."""
-        assert self.snapshot is not None and package.need is not None
-        game, snapshot, now = self.game, self.snapshot, self.now
-        [flight] = package.flights
-        try:
-            if isinstance(goal, Raid):
-                redirect = plan_against_raid(game, flight, goal, snapshot, now)
-            else:
-                redirect = plan_to_base(game, flight, goal, snapshot, now)
-        except RedirectRefused:
-            return None
-        label = package_label(game, self.player, package)
-        text = f"REDIRECT {label} ({describe_package(package, package.need)}) "
-        minutes = (redirect.arrives - now).total_seconds() / 60
-        there = f"there in {minutes:.0f} min"
-        if isinstance(goal, Raid):
-            text += f"against {goal.label} | {there}"
-            return MenuLine("", Verb.REDIRECT_RAID, text, package=package, raid=goal)
-        text += f"to CAP {goal.target.name} | {there}"
-        return MenuLine("", Verb.REDIRECT_CAP, text, need=goal, package=package)
+    nearest = [by_distance(need) for need in needs]
+    lines: list[MenuLine] = []
+    for rank in range(len(caps)):
+        for need, packages in zip(needs, nearest):
+            if len(lines) >= most:
+                return lines
+            package = packages[rank]
+            if package.need == need.key:
+                continue  # its own station
+            try:
+                plan_to_base(game, package.flights[0], need, snapshot, now)
+            except RedirectRefused:
+                continue
+            text = f"REDIRECT {cap_label(game, player, package)} to CAP "
+            text += need.target.name
+            lines.append(MenuLine("", Verb.REDIRECT, text, need=need, package=package))
+    return lines
 
 
 def _missing(

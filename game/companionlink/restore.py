@@ -377,11 +377,17 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
             if id(member) not in kept and member.tgp_laser_code is not None:
                 member.release_tgp_laser_code()
     for flight in flights:
-        # The groups of a raid that fly on have other names now, by which the
-        # fighters sent against it still count as meeting it.
+        # The groups that fly on have other names now.
         flight.intercepts = tuple(
             renamed[name] for name in flight.intercepts if name in renamed
         )
+    for coalition in (game.blue, game.red):
+        general = game.war.side(coalition.player).general
+        general.incursions = {
+            renamed[name]: number
+            for name, number in general.incursions.items()
+            if name in renamed
+        }
     for flight in launched.finished:
         begin_turnaround(game, flight, tick.abs_time)
         finish_flight(flight)

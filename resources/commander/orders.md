@@ -9,9 +9,10 @@ HOW THE WAR WORKS
   is clearly stronger advances and takes the base.
 - Air defences protect everything in their range. What they cover is not on the
   menu until DEAD has destroyed them. A DEAD line says what it opens.
-- A CAP protects one base and attacks what comes near. INTERCEPT sends fighters
-  from the ground against a raid. REDIRECT sends a CAP that is already up; the
-  base it leaves is then uncovered.
+- A CAP protects one base and attacks what comes near, until it goes home. An
+  incursion is enemy aircraft on our side. INTERCEPT sends the nearest CAP
+  against it, or fighters from the ground when no CAP can go; your staff picks.
+  REDIRECT sends a CAP to another base. The base a CAP leaves is uncovered.
 - An attack takes about half an hour from your order to the target. Aircraft
   that landed need 30 minutes before they fly again. Lost ones do not come back.
 - RUNWAY closes an airfield. STRIKE hits supply: it helps later, not now.
@@ -19,9 +20,10 @@ HOW THE WAR WORKS
 HOW TO COMMAND
 - Have a plan: one enemy base to take next, and what must happen first. Keep it
   until it is done or the war changed. Write it in "plan"; you get it back.
-- React to what happened. A raid that nothing meets: meet it, once. An attack
-  that failed: repeat it stronger, prepare it better, or leave it. A base taken:
-  protect it and use it. A base lost: decide how to get it back.
+- React to what happened. An incursion that is not intercepted: decide whether
+  to intercept it. That can be ordered once. An attack that failed: repeat it
+  stronger, prepare it better, or leave it. A base taken: protect it and use it.
+  A base lost: decide how to get it back.
 - Do not attack everything at once. Keep fighters for what you cannot foresee.
 - PINNED orders are your superior's. They are flown first, whatever you say.
 - Giving no orders is fine.

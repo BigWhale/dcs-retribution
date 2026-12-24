@@ -398,17 +398,17 @@ def prepare_spawn(
     - orbits and escorts end by conditions of their own instead of mission
       triggers, an escort then going on to its split point
       (`replace_triggers`);
-    - an interception attacks the groups of its raid (`Flight.intercepts`) that
+    - an interception attacks the groups it is sent against (`Flight.intercepts`) that
       are in the snapshot, from its start on and again before it holds.
     Raises `TargetGone` when the flight had `AttackGroup` tasks and none is
-    left, or when none of the raid it is to intercept is there, and
+    left, or when none of those it is to intercept is there, and
     `EscortedGone` when it has an `Escort` task and the flight to protect is
     gone; nothing is taken from `ids` then.
     """
     reservation = _reservation(flight, (snapshot.boot, snapshot.session))
     if reservation is None:
         raise RuntimeError(f"{flight} has no group id reserved")
-    raid = _raid_ids(flight, snapshot)
+    intercepted = _intercepted(flight, snapshot)
     group = _plain(generated.table)
     escorts = _escort_params(group)
     escorted = _escorted(flight, snapshot, ids) if escorts else None
@@ -445,8 +445,8 @@ def prepare_spawn(
     if escorted is not None:
         for params in escorts:
             params["groupId"] = escorted[0]
-    if raid:
-        _engage(group, raid)
+    if intercepted:
+        _engage(group, intercepted)
 
     old_name = group["name"]
     name = reservation.name
@@ -502,7 +502,7 @@ def _in_mission(flight: Flight, snapshot: LiveSnapshot) -> Optional[tuple[int, s
     return reservation.group_id, reservation.name
 
 
-def _raid_ids(flight: Flight, snapshot: LiveSnapshot) -> list[int]:
+def _intercepted(flight: Flight, snapshot: LiveSnapshot) -> list[int]:
     """The ids of the groups an interception is sent against, none for another flight;
     raises `TargetGone` when none of them is in the running mission."""
     if flight.flight_type is not FlightType.INTERCEPTION:
@@ -517,14 +517,14 @@ def _raid_ids(flight: Flight, snapshot: LiveSnapshot) -> list[int]:
     return ids
 
 
-def _engage(group: dict[str, Any], raid: Sequence[int]) -> None:
-    """Has the group attack the raid's groups from its start on, and once more before it
+def _engage(group: dict[str, Any], group_ids: Sequence[int]) -> None:
+    """Has the group attack these groups from its start on, and once more before it
     holds (`attack_places`)."""
     combos = [p["task"]["params"] for p in _values(group["route"]["points"])]
     route = [_values(combo["tasks"]) for combo in combos]
     for index, place in list(attack_places(route)):
         tasks = route[index]
-        tasks[place:place] = [task.dict() for task in attacks(raid)]
+        tasks[place:place] = [task.dict() for task in attacks(group_ids)]
         for number, t in enumerate(tasks, 1):
             t["number"] = number
         combos[index]["tasks"] = _like(combos[index]["tasks"], tasks)

@@ -16,7 +16,7 @@ from dcs.unit import Static
 from dcs.unitgroup import Group
 
 from game.atcdata import AtcData
-from game.companionlink.engage import engage_raids
+from game.companionlink.engage import engage_again
 from game.companionlink.resume import Resumed
 from game.dcs.beacons import Beacons
 from game.dcs.helpers import unit_type_from_name
@@ -383,7 +383,7 @@ class MissionGenerator:
         flight, and each of those only its resumed flights, the package's
         primary flight first, so a flight that names it (an escort) names a
         group already generated. The ATOs and the packages' flights are put
-        back afterwards. Fighters sent against a raid attack it again.
+        back afterwards. Fighters sent against an incursion attack it again.
         """
         atos = [self.game.blue.ato, self.game.red.ato]
         saved_packages = [ato.packages for ato in atos]
@@ -404,7 +404,7 @@ class MissionGenerator:
                 ato.packages = packages
             for ato in atos:
                 aircraft_generator.generate_flights(ato, runways)
-            engage_raids(
+            engage_again(
                 self.mission,
                 [f for ato in atos for p in ato.packages for f in p.flights],
             )

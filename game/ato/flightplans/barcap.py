@@ -18,6 +18,8 @@ class BarCapFlightPlan(PatrollingFlightPlan[PatrollingLayout]):
 
     @property
     def patrol_duration(self) -> timedelta:
+        if self.flight.station_end is not None:
+            return max(timedelta(), self.flight.station_end - self.patrol_start_time)
         return self.flight.coalition.game.settings.desired_barcap_mission_duration
 
     @property

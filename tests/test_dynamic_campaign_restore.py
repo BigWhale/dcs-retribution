@@ -584,8 +584,10 @@ def test_restore_writes_only_airborne_flights(
     assert tick.abs_time is not None
     landed_pilots = [p for p in landed.roster.iter_pilots() if p is not None]
     path = tmp_path / "retribution_dynamic.miz"
-    # Sent against a raid of which one group flies on.
+    # Sent against two groups of which one flies on.
     planned.intercepts = ("LIVE 1", "LIVE 2")
+    incursions = {"LIVE 1": 4, "LIVE 2": 5}
+    own.war.side(planned.blue).general.incursions = incursions
 
     result = write_restore(own, path)
 
@@ -622,6 +624,8 @@ def test_restore_writes_only_airborne_flights(
     assert landed.package not in own.red.ato.packages
     assert airborne.launched and airborne.live_group_name == str(group.name)
     assert planned.intercepts == (str(group.name),)
+    general = own.war.side(planned.blue).general
+    assert general.incursions == {str(group.name): 4}
     assert airborne.count == 1
     assert any(f is planned for f in ato_flights(own)) and not planned.launched
     for s in squadrons(own):

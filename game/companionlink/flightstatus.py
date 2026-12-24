@@ -30,6 +30,10 @@ It is astray (`astray`) when all of it that has not landed is in the air and mor
 than `ASTRAY` from the planned routes of its package and the area between them: it
 does not follow its route any more, and would fly on for ever.
 
+A CAP is going home (`Flight.going_home`) when all its living aircraft are low on fuel
+(`LOW_FUEL`) and more than `OFF_STATION` from its racetrack: it covers its base no more,
+whatever its flight plan says.
+
 A flight with no status here shows its waiting text (`Waiting For Start At
 ...`) until it launches.
 """
@@ -38,16 +42,19 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from enum import Enum
 from typing import TYPE_CHECKING, Optional
 
-from shapely.geometry import MultiPoint, Point as ShapelyPoint
+from shapely.geometry import LineString, MultiPoint, Point as ShapelyPoint
 
+from game.ato.flightplans.patrolling import PatrollingFlightPlan
+from game.ato.flighttype import FlightType
 from game.ato.flightwaypointtype import FlightWaypointType
 from game.ato.starttype import StartType
 from game.theater.controlpoint import Airfield, ControlPoint
-from game.utils import meters
+from game.utils import meters, nautical_miles
 
 if TYPE_CHECKING:
     from game import Game
@@ -71,6 +78,10 @@ MAX_GAP = timedelta(seconds=90)
 #: This far from its package's routes a flight is astray. Of 81 recorded flights one flew
 #: off for good; none of the others was more than 69 km away.
 ASTRAY = meters(200_000)
+#: A CAP with less internal fuel, as a fraction, is low on it, and off its station so far
+#: from its racetrack.
+LOW_FUEL = 0.4
+OFF_STATION = nautical_miles(10)
 
 
 class FlightStatus(Enum):
@@ -117,7 +128,8 @@ def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
     """Sets each launched flight's status of both ATOs from `snapshot`: the
     status more than half of its living units found in it have, or the one it
     had. Notes the units in the air (`game.live.flown`) and their packages
-    (`Package.flown`)."""
+    (`Package.flown`), and the CAPs that have left their station low on fuel
+    (`Flight.going_home`)."""
     record = game.live
     units = {u.name: u for u in snapshot.units}
     found: dict[Flight, list[LiveUnit]] = {}
@@ -137,6 +149,25 @@ def update_statuses(game: Game, snapshot: LiveSnapshot) -> None:
                 status, count = counts.most_common(1)[0]
                 if 2 * count > len(found[flight]):
                     flight.live_status = status
+                flight.going_home = _going_home(flight, found[flight])
+
+
+def _going_home(flight: Flight, units: Sequence[LiveUnit]) -> bool:
+    """Whether the flight is a CAP that has left its station low on fuel, `units`
+    being its living aircraft. DCS sends it home by a fuel of its own reckoning."""
+    plan = flight.flight_plan
+    if flight.flight_type is not FlightType.BARCAP or not isinstance(
+        plan, PatrollingFlightPlan
+    ):
+        return False
+    start, end = plan.layout.patrol_start.position, plan.layout.patrol_end.position
+    track = LineString([(start.x, start.y), (end.x, end.y)])
+    return all(
+        u.fuel is not None
+        and u.fuel < LOW_FUEL
+        and track.distance(ShapelyPoint(u.x, u.y)) > OFF_STATION.meters
+        for u in units
+    )
 
 
 def oldest_read(snapshot: LiveSnapshot) -> Optional[datetime]:

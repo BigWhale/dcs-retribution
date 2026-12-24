@@ -1,4 +1,4 @@
-"""What a side knows of the enemy's aircraft, and which groups of them are raids.
+"""What a side knows of the enemy's aircraft, and which of them are incursions.
 
 Played on a generated game of Wargames, for red unless said otherwise: the enemy's
 aircraft are placed by bearing and distance from a base of red's, and fly between
@@ -9,37 +9,20 @@ from __future__ import annotations
 
 import math
 from dataclasses import replace
+from pathlib import Path
+
 import pytest
 
-from game.ato.flightplans.patrolling import PatrollingFlightPlan
-from game.ato.flighttype import FlightType
 from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 from game.game import Game
 from game.theater import Airfield, ControlPoint, MissionTarget, Player
 from game.theater.theatergroundobject import SamGroundObject
 from game.utils import nautical_miles
-from game.warcommander.contacts import (
-    BASE_SEES,
-    RaidTracker,
-    known_aircraft,
-    met_by,
-)
-from game.warcommander.menu import Menu, MenuLine, Verb
-from game.warcommander.needs import NeedKind
-from game.warcommander.report import write_report
-from game.warcommander.watch import WarWatch
-from tests.warcommander.test_decide import (
-    blue_squadron,
-    clock,
-    equip,
-    game,  # noqa: F401
-    let_wait,
-    only,
-)
-from tests.warcommander.test_report import part
-from tests.warcommander.test_watch import launch
+from game.warcommander.contacts import BASE_SEES, IncursionTracker, known_aircraft
+from tests.conftest import save_and_load
+from tests.warcommander.test_decide import clock, game  # noqa: F401
 
-BLUE, RED = Player.BLUE, Player.RED
+RED = Player.RED
 HORNET, EAGLE = "FA-18C_hornet", "F-15C"
 NM = nautical_miles(1).meters
 #: 480 knots, 8 NM a minute.
@@ -66,8 +49,9 @@ def aircraft(
 def snapshot(
     game: Game, minutes: float, *units: LiveUnit  # noqa: F811
 ) -> LiveSnapshot:
+    names = frozenset(name for unit in units for name in (unit.name, unit.group))
     return LiveSnapshot(
-        0, "b1", 1, minutes * 60, units, 0, abs_time=clock(game, minutes)
+        0, "b1", 1, minutes * 60, units, 0, abs_time=clock(game, minutes), names=names
     )
 
 
@@ -80,7 +64,7 @@ class Sky:
         self.game = game
         self.player = player
         self.units = {u.name: u for u in units}
-        self.tracker = RaidTracker()
+        self.tracker = IncursionTracker()
         self.minutes = 0.0
         #: Everything flies in range of this one.
         self.awacs = aircraft("AWACS-1", "A-50", red_base(game), 0, 0, 0, side=1)
@@ -89,8 +73,8 @@ class Sky:
         for name in names or list(self.units):
             self.units[name] = replace(self.units[name], heading=heading)
 
-    def fly(self, minutes: float, sees: bool = True) -> list[tuple[str, bool]]:
-        """The events of a snapshot every 10 s, each with whether it is urgent."""
+    def fly(self, minutes: float, sees: bool = True) -> list[str]:
+        """The events of a snapshot every 10 s, all of them urgent."""
         events = []
         for _ in range(round(minutes * 6)):
             self.minutes += 1 / 6
@@ -104,13 +88,18 @@ class Sky:
             events += self.look(sees)
         return events
 
-    def look(self, sees: bool = True) -> list[tuple[str, bool]]:
+    def look(self, sees: bool = True) -> list[str]:
         units = [*self.units.values(), *([self.awacs] if sees else [])]
         now = clock(self.game, self.minutes)
         found = self.tracker.follow(
             self.game, self.player, snapshot(self.game, self.minutes, *units), now
         )
-        return [(event.text, event.urgent) for event in found]
+        assert all(event.urgent for event in found)
+        return [event.text for event in found]
+
+    def known(self) -> dict[int, tuple[tuple[str, ...], bool]]:
+        """The groups of each incursion, and whether it is here now."""
+        return {i.number: (i.groups, i.here) for i in self.tracker.incursions}
 
 
 def bases(game: Game) -> list[ControlPoint]:  # noqa: F811
@@ -123,9 +112,13 @@ def red_base(game: Game) -> ControlPoint:  # noqa: F811
 
 @pytest.fixture
 def lone(game: Game) -> ControlPoint:  # noqa: F811
-    """Red's only base, without sites, and no front anywhere."""
+    """Red's only base, without sites. Blue's only one is 200 NM east of it."""
     base = red_base(game)
     keep_only(game, base)
+    blue = [cp for cp in game.theater.controlpoints if cp.captured is Player.BLUE]
+    for cp in blue[1:]:
+        cp._coalition = game.neutral
+    blue[0].position = base.position.point_from_heading(90, 200 * NM)
     return base
 
 
@@ -137,15 +130,6 @@ def keep_only(game: Game, *kept: ControlPoint) -> None:  # noqa: F811
         cp.connected_objectives.clear()
     for cp in game.theater.controlpoints:
         cp.front_lines.clear()
-
-
-def hornets(
-    base: ControlPoint, count: int, bearing: float, miles: float, heading: float
-) -> list[LiveUnit]:
-    return [
-        aircraft(f"H-{n}", HORNET, base, bearing, miles + n / 10, heading)
-        for n in range(count)
-    ]
 
 
 def test_seen_only_by_a_living_sensor(game: Game) -> None:  # noqa: F811
@@ -183,141 +167,64 @@ def test_seen_only_by_a_living_sensor(game: Game) -> None:  # noqa: F811
     assert seen(aircraft("H-1", HORNET, base, 0, 14, 180)) == ["H-1"]
 
 
-def test_raid_is_announced_once(game: Game, lone: ControlPoint) -> None:  # noqa: F811
-    eagles = [aircraft(f"E-{n}", EAGLE, lone, 90, 81 + n, 270) for n in range(2)]
-    assert Sky(game, *eagles).fly(5) == []
-
-    sky = Sky(game, *hornets(lone, 6, 90, 80, 270), *eagles)
+def test_incursion_is_told_once(game: Game, lone: ControlPoint) -> None:  # noqa: F811
+    """On our side only, whatever its type; flying apart, out and back is nothing new."""
+    sky = Sky(
+        game,
+        aircraft("H-1", HORNET, lone, 90, 112, 270),
+        aircraft("H-2", HORNET, lone, 90, 113, 270),
+        aircraft("E-1", EAGLE, lone, 90, 118, 270),
+    )
+    assert sky.fly(1) == [] and sky.known() == {}
+    assert sky.fly(1) == ["X1 detected"]
+    assert sky.known() == {1: (("H",), True)}
     assert sky.fly(1) == []
-    [(text, urgent)] = sky.fly(0.5)
-    assert urgent
-    assert text.startswith("raid X1: 6 F/A-18C Hornet (Lot 20), 2 F-15C Eagle, goal ")
-    assert f"goal {lone.name}, " in text and text.endswith(", there in 9 min")
-    assert sky.fly(5) == []
+    assert sky.known() == {1: (("E", "H"), True)}, "it came near it later"
 
-    menu = Menu([MenuLine("N1", Verb.PLAN, "CAP X")], left_out=0)
-    now = clock(game, sky.minutes)
-    last = snapshot(game, sky.minutes, *sky.units.values())
-    report = write_report(game, RED, now, menu, last, (), sky.tracker)
-    [line] = part(report, "RAIDS")
-    assert line.startswith("  X1 6 F/A-18C Hornet (Lot 20), 2 F-15C Eagle | goal ")
-    assert line.endswith(", there in 4 min | met by nothing")
-
-
-def test_watch_tells_of_raids(game: Game, lone: ControlPoint) -> None:  # noqa: F811
-    watch = WarWatch(RED)
-    sky = Sky(game, *hornets(lone, 2, 90, 10, 0))
-    texts = []
-    for step in range(10):
-        minutes = step / 6
-        units = sky.units.values()
-        events = watch.look(game, clock(game, minutes), snapshot(game, minutes, *units))
-        texts += [event.text for event in events if event.urgent]
-    assert texts == [
-        f"raid X1: 2 F/A-18C Hornet (Lot 20), course unclear, 10 NM from {lone.name}"
-    ]
-
-
-def test_goal_changes(game: Game) -> None:  # noqa: F811
-    first, second = [cp for cp in bases(game) if cp.captured is RED][:2]
-    keep_only(game, first, second)
-    there = first.position.heading_between_point(second.position)
-    sky = Sky(game, *hornets(first, 2, (there + 90) % 360, 60, (there + 270) % 360))
-    [(text, _)] = sky.fly(2)
-    assert f"goal {first.name}, " in text
-
-    [lead, _] = sky.units.values()
-    place = first.position.new_in_same_map(lead.x, lead.y)
-    sky.turn(place.heading_between_point(second.position))
-    events = sky.fly(3)
-
-    assert len(events) == 1 and events[0][1]
-    assert events[0][0].startswith(f"raid X1 has turned: goal {second.name}, ")
-
-
-def test_unclear_course(game: Game, lone: ControlPoint) -> None:  # noqa: F811
-    # Past the base, 50 NM abeam of it when it is told.
-    sky = Sky(game, *hornets(lone, 2, 90, 50, 0))
-    sky.turn(300)
-    [(text, urgent)] = sky.fly(1.5)
-    assert urgent and "course unclear, " in text and f" NM from {lone.name}" in text
-
-
-def test_raid_splits_and_ends(game: Game, lone: ControlPoint) -> None:  # noqa: F811
-    sky = Sky(game, *hornets(lone, 6, 90, 90, 270))
-    assert len(sky.fly(1.5)) == 1
-
-    sky.turn(90, "H-0", "H-1")
-    assert sky.fly(3) == []
-    [raid] = sky.tracker.raids
-    assert raid.number == 1
-    assert {c.unit.name for c in raid.units} == {f"H-{n}" for n in range(2, 6)}
-
+    sky.turn(0, "E-1")
+    assert sky.fly(3) == [], "far from the others"
     sky.turn(90)
-    assert sky.fly(1.8) == []
-    assert sky.fly(0.5) == [("raid X1 is over", False)]
-    assert sky.fly(3) == [] and sky.tracker.raids == []
+    assert sky.fly(8) == []
+    assert sky.known() == {1: (("E", "H"), False)}
+    sky.turn(270)
+    assert sky.fly(6) == []
+    assert sky.known() == {1: (("E", "H"), True)}
+
+    # Another one far from it.
+    sky.units["T-1"] = aircraft("T-1", EAGLE, lone, 270, 60, 0)
+    assert sky.fly(1) == ["X2 detected"]
 
 
-def test_raid_shot_down(game: Game, lone: ControlPoint) -> None:  # noqa: F811
-    sky = Sky(game, *hornets(lone, 2, 90, 90, 270))
-    sky.fly(1.5)
-    game.live.dead.update(sky.units)
-    sky.units.clear()
-    assert sky.fly(1 / 6) == [("raid X1 is over", False)]
+def test_incursion_is_gone(game: Game, lone: ControlPoint) -> None:  # noqa: F811
+    sky = Sky(game, aircraft("H-1", HORNET, lone, 270, 80, 0))
+    sky.units["E-1"] = aircraft("E-1", EAGLE, lone, 0, 80, 0)
+    assert sky.fly(1 / 6) == ["X1 detected", "X2 detected"]
+    game.live.dead.add("E-1")
+    del sky.units["E-1"]
+    assert sky.fly(1 / 6) == [] and sky.known() == {2: (("H",), True)}
 
-
-def test_stalled_link(game: Game, lone: ControlPoint) -> None:  # noqa: F811
-    sky = Sky(game, *hornets(lone, 2, 90, 95, 270))
-    sky.fly(1.5)
-    now = clock(game, sky.minutes)
-    same = snapshot(game, sky.minutes, *sky.units.values(), sky.awacs)
-    for minutes in range(1, 6):
-        later = clock(game, sky.minutes + minutes)
-        assert sky.tracker.follow(game, RED, same, later) == []
-    assert sky.tracker.looked_at == now and len(sky.tracker.raids) == 1
-
-    # The link is back: seen again where they have flown to meanwhile.
-    for unit in sky.units.values():
-        sky.units[unit.name] = replace(unit, y=unit.y - unit.speed * 300)
-    sky.minutes += 5
-    assert sky.look() == []
+    # While no snapshots come nothing changes.
+    last = snapshot(game, sky.minutes, *sky.units.values())
+    sky.tracker.follow(game, RED, last, clock(game, sky.minutes + 5))
+    assert sky.known() == {2: (("H",), True)}
 
     assert sky.fly(2.9, sees=False) == []
-    assert len(sky.tracker.raids) == 1
-    assert sky.fly(0.4, sees=False) == [("raid X1 is over", False)]
+    assert sky.known() == {2: (("H",), False)}
+    assert sky.fly(0.4, sees=False) == [] and sky.known() == {}
+    assert sky.fly(1) == [] and sky.known() == {2: (("H",), True)}
 
 
-@pytest.mark.parametrize("covers_it", [True, False])
-def test_met_by(game: Game, covers_it: bool) -> None:  # noqa: F811
-    need, *_ = [s.need for s in only(game, NeedKind.CAP)]
-    fighters = blue_squadron(game, FlightType.BARCAP)
-    equip(game, fighters, 2, FlightType.BARCAP)
-    package = let_wait(game, need, fighters, 2, FlightType.BARCAP)
-    package.time_over_target = clock(game, 0)
-    [flight] = package.flights
-    flight.recreate_flight_plan()
-    plan = flight.flight_plan
-    assert isinstance(plan, PatrollingFlightPlan)
-    base = need.target
-    assert isinstance(base, ControlPoint)
-    if not covers_it:
-        # Its track lies out of reach of the base and the raid.
-        off = 3 * plan.engagement_distance.meters
-        for waypoint in (plan.layout.patrol_start, plan.layout.patrol_end):
-            waypoint.position = waypoint.position.new_in_same_map(
-                base.position.x + 10 * off, base.position.y + 10 * off
-            )
-    raiders = [
-        aircraft(f"R-{n}", "Su-24M", base, 0, 70 + n, 180, side=1) for n in range(2)
-    ]
-    sky = Sky(game, *raiders, player=BLUE)
-    sky.awacs = aircraft("AWACS-1", "E-3A", base, 0, 0, 0)
-    sky.fly(1.5)
-    [raid] = sky.tracker.raids
-
-    assert met_by(game, BLUE, raid) == [], "not in the mission yet"
-    launch(game, flight, "C")
-    assert met_by(game, BLUE, raid) == ([flight] if covers_it else [])
-    game.live.dead.update({"C-1", "C-2"})
-    assert met_by(game, BLUE, raid) == []
+def test_incursions_after_a_load(
+    game: Game, lone: ControlPoint, tmp_path: Path  # noqa: F811
+) -> None:
+    """The same one keeps its number and what was done about it; a new one gets its
+    own."""
+    sky = Sky(game, aircraft("H-1", HORNET, lone, 90, 60, 0))
+    assert sky.fly(1) == ["X1 detected"]
+    game.war.side(RED).general.intercepted[1] = "F5"
+    loaded = save_and_load(game, tmp_path / "incursion.retribution")
+    again = Sky(loaded, *sky.units.values())
+    again.units["E-1"] = aircraft("E-1", EAGLE, lone, 270, 60, 0)
+    assert again.fly(1) == ["X2 detected"]
+    assert again.known() == {1: (("H",), True), 2: (("E",), True)}
+    assert loaded.war.side(RED).general.intercepted == {1: "F5"}

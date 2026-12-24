@@ -6,10 +6,9 @@ each flight leaves the ATO (`aircraft_up`). The launcher asks `may_begin` for
 each flight that is due. A package of the commander that does not fit goes on
 standby as a whole (`Package.standby_since`): its flights are neither due nor
 overdue. Once it fits, `release` lets it go at the earliest time from then on.
-One on standby for `STANDBY` is `expired`: the commander gives it up. An
-interception is so at once, and never released: it was planned to meet its raid
-where that is no more once it has waited. Packages planned by hand, and those
-with a flight launched or on its way, are never refused.
+One on standby for `STANDBY` is `expired`: the commander gives it up. Packages
+planned by hand, and those with a flight launched or on its way, are never
+refused.
 
 The shares are on what it has planned: waiting, on standby and flying, packages
 planned by hand included (`aircraft_planned`). Defence is CAP, CAS and
@@ -119,8 +118,7 @@ def release(
     retrying: Collection[Flight] = (),
 ) -> list[Package]:
     """Ends the standby of the side's packages that fit under the limit now, in
-    the fixed order (that of the newest pass), but for interceptions and those
-    `left_alone`.
+    the fixed order (that of the newest pass), but for those `left_alone`.
 
     A package released is due at once, but launched only at the launcher's next
     checks: until then its aircraft are counted here as those of every package
@@ -131,9 +129,7 @@ def release(
     standby = [
         p
         for p in packages
-        if p.standby_since is not None
-        and not is_interception(p)
-        and not any(p is other for other in left_alone)
+        if p.standby_since is not None and not any(p is other for other in left_alone)
     ]
     if not standby:
         return []
@@ -166,12 +162,12 @@ def release(
 
 def expired(game: Game, player: Player, now: datetime) -> list[Package]:
     """The side's packages of the commander that have been on standby for
-    `STANDBY`, and its interceptions on standby."""
+    `STANDBY`."""
     return [
         package
         for package in game.coalition_for(player).ato.packages
         if package.standby_since is not None
-        and (is_interception(package) or package.standby_since + STANDBY <= now)
+        and package.standby_since + STANDBY <= now
         and not _is_exempt(package, ())
     ]
 
@@ -251,10 +247,6 @@ def share_of(kind: NeedKind) -> Optional[Share]:
 def _is_exempt(package: Package, launching: Collection[Flight]) -> bool:
     """Whether the package goes whatever the limit says."""
     return package.need is None or has_begun(package, launching)
-
-
-def is_interception(package: Package) -> bool:
-    return package.need is not None and package.need.kind is NeedKind.INTERCEPT
 
 
 def _is_due(package: Package, now: datetime) -> bool:

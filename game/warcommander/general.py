@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional, TYPE_CHECKING
@@ -25,6 +25,8 @@ class GeneralEvent:
     text: str
     #: It asks for a call; otherwise it is only listed in the next report.
     urgent: bool
+    #: The number of the incursion it is about, if any.
+    incursion: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -92,8 +94,14 @@ class GeneralState:
     attempts: dict[NeedKey, list[str]] = field(default_factory=dict)
     #: The highest number a package of the side was given (`Package.number`).
     last_number: int = 0
-    #: The highest number a raid on the side was given (`Raid.number`).
-    last_raid: int = 0
+    #: The incursion each enemy group belongs to, its number by the group's name in the
+    #: mission (`IncursionTracker`).
+    incursions: dict[str, int] = field(default_factory=dict)
+    #: The highest number given.
+    last_incursion: int = 0
+    #: The incursions an interception was ordered of, which get no other however it
+    #: ends, each with who was sent, such as "F5".
+    intercepted: dict[int, str] = field(default_factory=dict)
     asked_at: Optional[datetime] = None
     #: Since when the fixed order stands in; None while the general commands.
     failed_at: Optional[datetime] = None
@@ -113,3 +121,13 @@ class GeneralState:
         self.events = [
             event for event in self.events if not any(event is f for f in forgotten)
         ]
+
+    def forget_gone(self, known: Collection[int]) -> None:
+        """Drops the events about incursions that are gone, `known` being the numbers of
+        those that are not. Nobody was told of these, so they are new if they come back.
+        """
+        gone = {e.incursion for e in self.events if e.incursion is not None}
+        gone.difference_update(known)
+        self.events = [e for e in self.events if e.incursion not in gone]
+        gone.difference_update(self.intercepted)
+        self.incursions = {g: n for g, n in self.incursions.items() if n not in gone}

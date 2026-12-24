@@ -35,7 +35,7 @@ HEADINGS = (
     "Your staff commanded ",
     "YOUR PLAN: ",
     "YOUR LAST ORDERS: ",
-    "RAIDS",
+    "INCURSIONS",
     "BASES",
     "READY AIRCRAFT",
     "OUR FLIGHTS",
@@ -112,7 +112,7 @@ def test_report(game: Game) -> None:
     )
 
     lines = report.splitlines()
-    assert headings(report) == [h for h in HEADINGS if h != "RAIDS"]
+    assert headings(report) == [h for h in HEADINGS if h != "INCURSIONS"]
     assert lines[0] == (
         f"SIDE BLUE | TIME {now:%H:%M} | aircraft up or waiting "
         f"{aircraft_committed(game, Player.BLUE)} of 30"

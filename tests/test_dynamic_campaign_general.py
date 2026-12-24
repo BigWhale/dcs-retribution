@@ -463,11 +463,11 @@ def scramble(
     def order(body: dict[str, Any]) -> dict[str, Any]:
         menu = body["user"].split("\nMENU")[1]
         line_id, text = menu.split("\n")[1].split(maxsplit=1)
-        assert text.startswith("INTERCEPT X1 | ")
+        assert text.startswith("INTERCEPT X1 | by fighters from ")
         orders = [{"id": line_id, "size": "HEAVY"}]
-        return {"assessment": "A raid.", "plan": "Meet it.", "orders": orders}
+        return {"assessment": "They come.", "plan": "Meet them.", "orders": orders}
 
-    model.replies[BLUE] = [orders(0), order]
+    model.replies[BLUE] = [order]
     game.settings.commander_mode_blue = CommanderMode.GENERAL
     field = next(
         s.location
@@ -489,18 +489,19 @@ def scramble(
                 "inAir": True,
             }
 
-        north = 180_000 - 200 * (seconds - 200)
-        raid = [plane(f"Raid 7-{n}", "Su-24M", 1, north + 100 * n) for n in (1, 2)]
+        north = 25_000 - 200 * (seconds - 200)
+        them = [plane(f"Strike 7-{n}", "Su-24M", 1, north + 100 * n) for n in (1, 2)]
         awacs = [plane("Eye-1", "E-3A", 2, 0)]
         return [
-            {"name": "Raid 7", "id": 4711, "cat": 0, "side": 1, "units": raid},
+            {"name": "Strike 7", "id": 4711, "cat": 0, "side": 1, "units": them},
             {"name": "Eye", "id": 4712, "cat": 0, "side": 2, "units": awacs},
         ]
 
-    for seconds in range(200, 360, 20):
+    for seconds in (200, 220):
         airborne.send(seconds, *groups(seconds))
         checks(airborne)
-    assert len(model.reports(BLUE)) == 2
+    [report] = model.reports(BLUE)
+    assert " X1 detected\n" in report
     [result] = of(game).results
     assert result.startswith("INTERCEPT X1 HEAVY: ") and "refused" not in result
     [package] = rows(airborne.model(BLUE))
@@ -512,7 +513,7 @@ def test_scramble_is_launched(
     commands: FakeCommands,  # noqa: F811
     scramble: tuple[Model, Package],
 ) -> None:
-    """At once, and it names the raid from the start on."""
+    """At once, and it names their groups from the start on."""
     [flight] = scramble[1].flights
     airborne.launcher.check()
     airborne.w.wait_for(lambda: not airborne.launcher.launching)
@@ -531,31 +532,39 @@ def test_scramble_is_launched(
     assert route["1"]["type"] == "TakeOff" and route["1"]["action"] == "From Runway"
 
 
-@pytest.mark.parametrize("why", ["no room under the limit", "its launch failed"])
-def test_scramble_does_not_wait(
-    airborne: Airborne,  # noqa: F811
-    game: Game,  # noqa: F811
-    commands: FakeCommands,  # noqa: F811
-    scramble: tuple[Model, Package],
-    why: str,
+def test_news_of_what_is_gone_is_dropped(
+    airborne: Airborne, game: Game, model: Model  # noqa: F811
 ) -> None:
-    """Its meeting point is of now: it is cancelled at once, and the general told."""
-    model, _ = scramble
-    if why == "its launch failed":
-        commands.refuse = (409, "not now")
-    else:
-        game.settings.commander_limit_blue = 0
-    airborne.launcher.check()
-    airborne.w.wait_for(lambda: not airborne.launcher.launching)
-    game.settings.commander_limit_blue = 30
-    airborne.commander.check()
-    assert not game.blue.ato.packages
-    assert len(commands.requests) == (why == "its launch failed")
+    """The general is not asked about an incursion that was shot down meanwhile. One
+    that nobody was told of is new when it comes back."""
+    game.settings.commander_mode_red = CommanderMode.OFF
+    model.replies[BLUE] = [orders(0)]
+    base = next(cp for cp in game.theater.controlpoints if cp.captured is BLUE)
 
-    airborne.commander.decide_now(BLUE)
-    checks(airborne)
-    [line] = [r for r in model.reports(BLUE)[2].splitlines() if "cancelled" in r]
-    assert " cancelled F1 INTERCEPT X1: " in line and line.endswith(why)
+    def look(seconds: float, *seen: str) -> list[str]:
+        """What waits to be reported."""
+        planes = [
+            {
+                "name": name,
+                "type": "Su-24M",
+                "x": base.position.x + 5000,
+                "y": base.position.y,
+                "spd": 200,
+                "inAir": True,
+            }
+            for name in seen
+        ]
+        group = {"name": "S", "id": 4711, "cat": 0, "side": 1, "units": planes}
+        airborne.send(seconds, *([group] if seen else []))
+        checks(airborne)
+        return [event.text for event in of(game).events]
+
+    assert look(200) == [] and len(model.reports(BLUE)) == 1
+    assert look(210, "S-1") == ["X1 detected"]
+    assert look(220) == ["X1 detected"], "lost from sight"
+    assert look(200 + 60 * 4) == [] and len(model.reports(BLUE)) == 1
+    assert look(200 + 60 * 5, "S-1") == [] and len(model.reports(BLUE)) == 2
+    assert " X2 detected\n" in model.reports(BLUE)[1]
 
 
 def test_failed_scramble_holds_no_place(
@@ -749,6 +758,22 @@ def test_redirect_keeps_fuel_and_weapons(
     assert "not redirected" not in s.told()
 
 
+def test_window_after_a_redirect(on_station: OnStation) -> None:
+    """The base it left and the one it goes to are right without a pass."""
+    s = on_station
+    s.order()
+    window = war_window(s.a)
+    panel = window.panels[BLUE]
+
+    def state(need: Optional[NeedKey]) -> str:
+        return table_rows(panel)[row_of(s.a.game, need)][2]
+
+    assert state(s.need) == "Flying"
+    s.gate.set()
+    s.a.w.wait_for(lambda: state(s.need) == "Not ordered")
+    assert state(s.package.need) == "Flying"
+
+
 def _now(s: OnStation) -> datetime:
     return s.a.game.conditions.start_time + timedelta(seconds=1500)
 
@@ -896,6 +921,7 @@ def test_loss_just_before_the_removal(
         assert unit["alt"] == 7000, "the first one"
         assert list(flight.roster.iter_pilots()) == [first_pilot]
         assert squadron.untasked_aircraft == free
+        s.a.w.wait_for(lambda: not _redirecting())  # none is left to the next test
     else:
         assert squadron.untasked_aircraft == free + 1
         assert s.told().count("was not redirected: ") == 1

@@ -30,13 +30,11 @@ Under the same conditions each check also sees to the launches of the packages
 the commanders planned, those planned by hand left alone:
 
 - Packages on standby that fit under the limit again are released, and those on it
-  for too long, or interceptions, are cancelled (`game.warcommander.limit`).
+  for too long are cancelled (`game.warcommander.limit`).
 - A flight whose launch failed is tried once more after `RETRY_AFTER`, held to the
-  limit like any other; not so an interception, whose raid flies on meanwhile. One
-  that fails again, was sent but not confirmed, or is held at a destroyed runway
-  cannot launch. If the package's main flight is
-  launched, only that flight is cancelled, otherwise all of the package that is not
-  launched; an escort in the air goes home by its stop condition.
+  limit like any other. One that fails again, was sent but not confirmed, or is held at
+  a destroyed runway cannot launch. If the package's main flight is launched, only
+  that flight is cancelled, otherwise all of the package that is not launched; an escort in the air goes home by its stop condition.
 
 The need of whatever is cancelled so waits. What is wrong is read from the launcher
 and the ATO at each check, not taken from the launcher's signals, which come once:
@@ -104,12 +102,12 @@ from game.warcommander.limit import (
     STANDBY,
     expired,
     has_begun,
-    is_interception,
     mode_of,
     release,
 )
 from game.warcommander.menu import package_label
 from game.warcommander.needs import NeedKey, describe_package
+from game.warcommander.orders import update_statuses
 from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
@@ -193,7 +191,7 @@ class _Removal:
 
 
 class WarCommander(QObject):
-    #: A Player whose pass has ended, the ATO's lists and the map told.
+    #: A Player whose pass or redirect has ended, the ATO's lists and the map told.
     passed = Signal(object)
 
     def __init__(
@@ -483,8 +481,14 @@ class WarCommander(QObject):
     @Slot(object, str)
     def _on_redirected(self, flight: Flight, why_not: str) -> None:
         need = flight.package.need
-        if why_not and need is not None:
+        now = LiveStateContext.clock().now()
+        if self._game is None or need is None or now is None:
+            return
+        if why_not:
             self._tell(flight, need, f"was not redirected: {why_not}")
+        # What it left and what it is for now.
+        update_statuses(self._game, flight.blue, now)
+        self.passed.emit(flight.blue)
 
     @Slot(object, str)
     def _on_unsure(self, flight: Flight, why: str) -> None:
@@ -527,7 +531,6 @@ class WarCommander(QObject):
             for p in packages
             for f in p.flights
             if p.need is not None
-            and not is_interception(p)  # its launch is not tried again
             and self._launcher.may_retry(f)
             and self._retries.get(f, now) is not None
         ]
@@ -546,9 +549,7 @@ class WarCommander(QObject):
             return
         minutes = STANDBY.total_seconds() / 60
         for package in expired(game, player, now):
-            why = "no room under the limit"
-            if not is_interception(package):
-                why += f" for {minutes:.0f} min"
+            why = f"no room under the limit for {minutes:.0f} min"
             self._cancel(game, player, package, package.flights, why, now)
 
     def _see_to_failed(self, game: Game, player: Player, now: datetime) -> None:
@@ -570,7 +571,7 @@ class WarCommander(QObject):
     ) -> Optional[str]:
         """Why the flight cannot launch, None while it may. A launch that failed
         for the first time is tried again when it is time, one a check: each is
-        generated on the GUI thread. An interception's is not."""
+        generated on the GUI thread."""
         if self._launcher.is_busy(flight):
             return None
         if status_of(game, flight, now) is FlightStatus.UNABLE_TO_TAKE_OFF:
@@ -579,8 +580,6 @@ class WarCommander(QObject):
             return None
         if not self._launcher.may_retry(flight):
             return "its launch was not confirmed"
-        if is_interception(flight.package):
-            return "its launch failed"
         retry_at = self._retries.setdefault(flight, now + RETRY_AFTER)
         if retry_at is None:
             return "its launch failed twice"

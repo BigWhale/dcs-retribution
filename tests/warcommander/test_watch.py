@@ -8,7 +8,7 @@ their target (`lay_out`).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -35,6 +35,7 @@ from game.warcommander.needs import Need, NeedKind, find_needs, relief_due, stat
 from game.warcommander.report import write_report
 from game.warcommander.watch import WarWatch
 from tests.conftest import save_and_load
+from tests.warcommander.test_contacts import NM, aircraft
 from tests.warcommander.test_decide import (
     blue_squadron,
     clock,
@@ -483,6 +484,48 @@ def test_cap_left_early(war: Watching, lost: int, told: str) -> None:
     assert war.look(clock(game, 65)) == [
         f"F1 CAP {need.target.name} left early, {told}"
     ]
+
+
+def test_cap_goes_home_low_on_fuel(war: Watching) -> None:
+    """Its base is not covered any more, long before it lands."""
+    game = war.game  # noqa: F811
+    need, *_ = [s.need for s in only(game, NeedKind.CAP)]
+    fighters = blue_squadron(game, FlightType.BARCAP)
+    equip(game, fighters, 2, FlightType.BARCAP)
+    package = let_wait(game, need, fighters, 2, FlightType.BARCAP)
+    package.time_over_target = clock(game, 0)
+    [flight] = package.flights
+    flight.recreate_flight_plan()
+    launch(game, flight, "A")
+    plan = flight.flight_plan
+    assert isinstance(plan, PatrollingFlightPlan)
+    track = plan.layout.patrol_start.position
+
+    def look(minutes: float, miles: float, *fuel: float) -> tuple[list[str], bool]:
+        """What is told, and whether the base is covered."""
+        units = tuple(
+            replace(
+                aircraft(f"A-{n}", "F", need.target, 0, 0, 0),
+                x=track.x - miles * NM,
+                y=track.y,
+                fuel=share,
+            )
+            for n, share in enumerate(fuel, 1)
+        )
+        now = clock(game, minutes)
+        shot = LiveSnapshot(0, "b1", 1, minutes * 60, units, 0, abs_time=now)
+        update_statuses(game, shot)
+        texts = [event.text for event in war.watch.look(game, now, shot)]
+        needs = find_needs(game, BLUE, now)
+        return texts, next(n for n in needs if n.key == need.key).cover is package
+
+    assert look(1, 0, 0.9, 0.9) == ([], True)
+    assert look(5, 200, 0.5, 0.5) == ([], True), "after an enemy"
+    assert look(6, 0, 0.3, 0.3) == ([], True), "still on station"
+    assert look(7, 200, 0.3, 0.5) == ([], True), "one can stay"
+    home = f"F1 CAP {need.target.name} goes home early, low on fuel"
+    assert look(8, 200, 0.3, 0.3) == ([home], False)
+    assert look(9, 200, 0.3, 0.3) == ([], False)
 
 
 def test_package_keeps_its_number(war: Watching, tmp_path: Path) -> None:

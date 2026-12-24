@@ -70,7 +70,6 @@ _REASONS = {
     Reason.NO_ESCORT: "no escort",
     Reason.TOO_BIG: "no room under the limit",
     Reason.PLAN_FAILED: "no route",
-    Reason.TOO_LATE: "too late",
 }
 
 

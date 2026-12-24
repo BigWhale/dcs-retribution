@@ -6,6 +6,9 @@ game as it is now, not as the report said: the user, the war and the orders befo
 it may have changed what can be done. An order that fails leaves the others alone.
 
 A package that cannot be had in the size ordered is planned in the next smaller one.
+Who intercepts an incursion is picked again when the order is carried out
+(`game.warcommander.intercept`). It is remembered from then on, whatever becomes of it
+(`GeneralState.intercepted`).
 
 Then the side's needs are as after a staff pass (`SideWar.statuses`), so the War window
 is right at once.
@@ -20,13 +23,19 @@ from typing import Any, Optional, Protocol, TYPE_CHECKING
 
 from game.ato.flighttype import FlightType
 from game.theater import Player
-from game.warcommander.contacts import Raid
+from game.warcommander.contacts import Incursion
 from game.warcommander.decide import AtoPort, add_package, cancel_package, in_order
 from game.warcommander.general import Answer
-from game.warcommander.intercept import FIGHTERS, interception_need, plan_interception
+from game.warcommander.intercept import FIGHTERS, find_cap, plan_scramble
 from game.warcommander.limit import has_begun, room_for
-from game.warcommander.menu import Menu, MenuLine, Verb, target_names
-from game.warcommander.needs import Need, NeedKey, NeedKind, find_needs
+from game.warcommander.menu import Menu, MenuLine, Verb, package_label, target_names
+from game.warcommander.needs import (
+    Need,
+    NeedKey,
+    NeedKind,
+    find_needs,
+    interception_need,
+)
 from game.warcommander.planner import (
     PackagePlanner,
     Planned,
@@ -47,12 +56,6 @@ if TYPE_CHECKING:
 
 log = logging.getLogger("game.warcommander")
 
-#: The orders carried out here; `act` does the others.
-_PACKAGE_VERBS = frozenset({Verb.PLAN, Verb.CANCEL})
-
-#: How a result begins that says why nothing became of the order.
-_REFUSED = "refused, "
-
 #: The sizes to try for each size ordered.
 _TRIES = {
     Size.HEAVY: (Size.HEAVY, Size.NORMAL, Size.LIGHT),
@@ -68,7 +71,7 @@ class RedirectPort(Protocol):
     """How a CAP in the mission gets new orders. Both begin it and return why not, if
     they do not; what comes of it later is told to the general."""
 
-    def to_raid(self, flight: Flight, raid: Raid) -> Optional[str]: ...
+    def to_incursion(self, flight: Flight, incursion: Incursion) -> Optional[str]: ...
 
     def to_cap(self, flight: Flight, need: Need) -> Optional[str]: ...
 
@@ -113,14 +116,15 @@ def carry_out(
     answer: Answer,
     ato: AtoPort,
     launching: Collection[Flight],
-    act: Callable[[MenuLine, Size], str],
+    snapshot: LiveSnapshot,
+    incursions: Collection[Incursion],
+    port: RedirectPort,
 ) -> list[str]:
     """Carries out the answer to the report with this menu; one line for each order
     says what became of it. The pinned needs it left out go first, unless the user
-    unpinned them since. `launching` holds the flights on their way into the mission.
-    `act` carries out the lines about raids and those that redirect a CAP, and says what
-    became of them, such as "done" (`intercept`, `redirect`). Of two orders for one
-    flight the first counts that is no refusal."""
+    unpinned them since. `launching` holds the flights on their way into the mission,
+    those being redirected too, `incursions` those that are not gone at the newest
+    `snapshot`. Of two orders for one flight the first counts that is no refusal."""
     pins = game.war.side(player).pins
     ordered = {line_id for line_id, _ in answer.orders}
     left_out = [
@@ -131,13 +135,9 @@ def carry_out(
         and line.need is not None
         and line.need.key in pins
     ]
-    orders = _Orders(game, player, now, ato, launching)
+    orders = _Orders(game, player, now, ato, launching, snapshot, incursions, port)
     lines = {line.id: line for line in menu.lines}
     done: set[str] = set()
-    # The CAPs that got new orders here, and the bases they go to. That takes effect
-    # only once they are out of the mission.
-    redirected: list[Package] = []
-    under_way: set[NeedKey] = set()
     results = []
     for line_id, size in [*left_out, *answer.orders]:
         line = lines.get(line_id)
@@ -147,100 +147,13 @@ def carry_out(
             results.append(result)
             continue
         if line_id in done:
-            became = "refused, ordered already"
-        elif any(line.package is package for package in redirected):
-            became = _said("it has new orders already")
-        elif line.need is not None and line.need.key in under_way:
-            became = _said("a CAP is redirected to it already")
-        elif line.verb not in _PACKAGE_VERBS:
-            became = act(line, size)
-            if line.package is not None and not became.startswith(_REFUSED):
-                redirected.append(line.package)
-                if line.need is not None:
-                    under_way.add(line.need.key)
-        elif line.verb is Verb.PLAN:
-            became = orders.plan(line, size)
+            became = _said("ordered already")
         else:
-            became = orders.cancel(line)
+            became = orders.carry_out(line, size)
         done.add(line_id)
         results.append(f"{_name(line, size)}: {became}")
-    orders.update_statuses()
+    update_statuses(game, player, now)
     return results
-
-
-def intercept(
-    game: Game,
-    player: Player,
-    now: datetime,
-    raid: Raid,
-    size: Size,
-    ato: AtoPort,
-    raids: Collection[Raid],
-) -> str:
-    """Scrambles fighters against the raid, one of a menu line, and says what became of
-    the order. `raids` are those that are not over now. That the raid is met already
-    since the menu is no reason against it."""
-    if raid not in raids:
-        return _said("the raid is over")
-    need = interception_need(raid)
-    if game.war.side(player).forbids(need.key):
-        return _said("your superior forbids it")
-    room = room_for(game, player, need)
-
-    def plan(smaller: Size) -> Planned:
-        if FIGHTERS[smaller] > room:
-            return Planned(None, Reason.TOO_BIG)
-        return plan_interception(game, player, raid, smaller, now)
-
-    # LIGHT has as many fighters as NORMAL.
-    sizes = (Size.HEAVY, Size.NORMAL) if size is Size.HEAVY else (Size.NORMAL,)
-    package, became = _first_size(size, sizes, plan)
-    if package is not None:
-        add_package(game, player, ato, package, need)
-    return became
-
-
-def redirect(
-    game: Game,
-    player: Player,
-    now: datetime,
-    line: MenuLine,
-    snapshot: LiveSnapshot,
-    ato: AtoPort,
-    raids: Collection[Raid],
-    port: RedirectPort,
-) -> str:
-    """Has the CAP of the menu line redirected, and says what became of the order.
-    `snapshot` is the newest, `raids` are those that are not over now."""
-    package = line.package
-    assert package is not None
-    packages = game.coalition_for(player).ato.packages
-    if not any(package is other for other in packages) or not package.flights:
-        return _said("it is gone")
-    if not ato.may_change(package):
-        return _said("the player has it open")
-    if not may_redirect(game, player, package, snapshot, now):
-        return _said("it cannot be redirected now")
-    [flight] = package.flights
-    side = game.war.side(player)
-    if line.raid is not None:
-        if line.raid not in raids:
-            return _said("the raid is over")
-        if side.forbids(interception_need(line.raid).key):
-            return _said("your superior forbids it")
-        return _said(port.to_raid(flight, line.raid))
-
-    assert line.need is not None
-    key = line.need.key
-    needs = find_needs(game, player, now, reattack=True)
-    need = next((need for need in needs if need.key == key), None)
-    if need is None:
-        return _said("the base needs none")
-    if need.cover is not None:
-        return _said("a package is planned for it already")
-    if side.forbids(key):
-        return _said("your superior forbids it")
-    return _said(port.to_cap(flight, need))
 
 
 def _first_size(
@@ -269,25 +182,39 @@ class _Orders:
         now: datetime,
         ato: AtoPort,
         launching: Collection[Flight],
+        snapshot: LiveSnapshot,
+        incursions: Collection[Incursion],
+        port: RedirectPort,
     ) -> None:
         self.game = game
         self.player = player
         self.now = now
         self.ato = ato
-        self.launching = launching
+        self.launching = set(launching)
+        self.snapshot = snapshot
+        self.incursions = incursions
+        self.port = port
         self.planner = PackagePlanner(game, player, now)
+        #: The bases that CAPs were redirected to here. That takes effect only once
+        #: these are out of the mission.
+        self.under_way: set[NeedKey] = set()
+
+    def carry_out(self, line: MenuLine, size: Size) -> str:
+        match line.verb:
+            case Verb.PLAN:
+                return self.plan(line, size)
+            case Verb.CANCEL:
+                return self.cancel(line)
+            case Verb.INTERCEPT:
+                return self.intercept(line, size)
+            case Verb.REDIRECT:
+                return self.redirect(line)
 
     def plan(self, line: MenuLine, size: Size) -> str:
-        assert line.need is not None
-        key = line.need.key
-        needs = find_needs(self.game, self.player, self.now, reattack=True)
-        need = next((need for need in needs if need.key == key), None)
-        if need is None:
-            return _said("it is gone")
-        if need.cover is not None:
-            return _said("a package is planned for it already")
-        if self.game.war.side(self.player).forbids(key):
-            return _said("your superior forbids it")
+        need, needs, why_not = self._open_need(line)
+        if why_not is not None:
+            return _said(why_not)
+        key = need.key
         if need.blocked_by:
             names = {other.key: other.target.name for other in needs}
             return _said(f"it is under {target_names(need.blocked_by, names)}")
@@ -321,29 +248,124 @@ class _Orders:
             return _said("the player has it open")
         return _said(None)
 
-    def update_statuses(self) -> None:
-        """What a staff pass would now find of each need. Why there is no AWACS only
-        a pass finds out."""
-        side = self.game.war.side(self.player)
-        before = {status.need.key: status for status in side.statuses}
+    def intercept(self, line: MenuLine, size: Size) -> str:
+        assert line.incursion is not None
+        game, player, number = self.game, self.player, line.incursion.number
+        side = game.war.side(player)
+        incursion = next(
+            (i for i in self.incursions if i.number == number and i.here), None
+        )
+        if incursion is None:
+            return _said("it is gone")
+        need = interception_need(incursion)
+        if side.forbids(need.key):
+            return _said("your superior forbids it")
+
+        found = find_cap(
+            game, player, incursion, self.snapshot, self.now, self.launching
+        )
+        package: Optional[Package]
+        if found is not None:
+            package, redirected = found
+            label = package_label(game, player, package)
+            became = f"done, {label} is on it"
+            if redirected:
+                [flight] = package.flights
+                why_not = self._redirect(
+                    package, lambda: self.port.to_incursion(flight, incursion)
+                )
+                if why_not is not None:
+                    return _said(why_not)
+                became = f"done, by {label}"
+        else:
+            room = room_for(game, player, need)
+
+            def plan(smaller: Size) -> Planned:
+                if FIGHTERS[smaller] > room:
+                    return Planned(None, Reason.TOO_BIG)
+                return plan_scramble(game, player, incursion, smaller, self.now)
+
+            # LIGHT has as many fighters as NORMAL.
+            sizes = (Size.HEAVY, Size.NORMAL) if size is Size.HEAVY else (Size.NORMAL,)
+            package, became = _first_size(size, sizes, plan)
+            if package is None:
+                return became
+            add_package(game, player, self.ato, package, need)
+        side.general.intercepted[number] = package_label(game, player, package)
+        return became
+
+    def redirect(self, line: MenuLine) -> str:
+        package = line.package
+        assert package is not None
+        packages = self.game.coalition_for(self.player).ato.packages
+        if not any(package is other for other in packages) or not package.flights:
+            return _said("it is gone")
+        [flight] = package.flights
+        if flight in self.launching:
+            return _said("it has new orders already")
+        if not may_redirect(
+            self.game, self.player, package, self.snapshot, self.now, self.launching
+        ):
+            return _said("it cannot be redirected now")
+        need, _, why_not = self._open_need(line)
+        if why_not is None:
+            why_not = self._redirect(package, lambda: self.port.to_cap(flight, need))
+        if why_not is None:
+            self.under_way.add(need.key)
+        return _said(why_not)
+
+    def _redirect(
+        self, package: Package, begin: Callable[[], Optional[str]]
+    ) -> Optional[str]:
+        """Begins to redirect the package's CAP; why not, if it does not."""
+        if not self.ato.may_change(package):
+            return "the player has it open"
+        why_not = begin()
+        if why_not is None:
+            self.launching.update(package.flights)
+        return why_not
+
+    def _open_need(self, line: MenuLine) -> tuple[Need, list[Need], Optional[str]]:
+        """The need of the line as it is now, all needs, and why it gets no package."""
+        assert line.need is not None
+        key = line.need.key
         needs = find_needs(self.game, self.player, self.now, reattack=True)
-        side.statuses = []
-        for need in in_order(self.game, self.player, needs, side.pins):
-            reason: Optional[Reason] = None
-            missing: tuple[FlightType, ...] = ()
-            if need.cover is not None:
-                pass
-            elif side.forbids(need.key):
-                reason = Reason.FORBIDDEN
-            elif need.blocked_by:
-                reason = Reason.BLOCKED
-            elif need.key.kind is not NeedKind.AWACS:
-                reason = Reason.NOT_ORDERED
-            elif need.key in before:
-                reason, missing = before[need.key].reason, before[need.key].missing
-            side.statuses.append(
-                NeedStatus(need, need.cover, reason, need.key in side.pins, missing)
-            )
+        need = next((need for need in needs if need.key == key), None)
+        if need is None:
+            return line.need, needs, "it is gone"
+        why_not = None
+        if need.cover is not None:
+            why_not = "a package is planned for it already"
+        elif key in self.under_way:
+            why_not = "a CAP is redirected to it already"
+        elif self.game.war.side(self.player).forbids(key):
+            why_not = "your superior forbids it"
+        return need, needs, why_not
+
+
+def update_statuses(game: Game, player: Player, now: datetime) -> None:
+    """What a staff pass would now find of each need. Why there is no AWACS only a pass
+    finds out."""
+    side = game.war.side(player)
+    before = {status.need.key: status for status in side.statuses}
+    needs = find_needs(game, player, now, reattack=True)
+    side.statuses = []
+    for need in in_order(game, player, needs, side.pins):
+        reason: Optional[Reason] = None
+        missing: tuple[FlightType, ...] = ()
+        if need.cover is not None:
+            pass
+        elif side.forbids(need.key):
+            reason = Reason.FORBIDDEN
+        elif need.blocked_by:
+            reason = Reason.BLOCKED
+        elif need.key.kind is not NeedKind.AWACS:
+            reason = Reason.NOT_ORDERED
+        elif need.key in before:
+            reason, missing = before[need.key].reason, before[need.key].missing
+        side.statuses.append(
+            NeedStatus(need, need.cover, reason, need.key in side.pins, missing)
+        )
 
 
 def _name(line: MenuLine, size: Size) -> str:
@@ -356,4 +378,4 @@ def _name(line: MenuLine, size: Size) -> str:
 
 
 def _said(why_not: Optional[str]) -> str:
-    return "done" if why_not is None else f"{_REFUSED}{why_not}"
+    return "done" if why_not is None else f"refused, {why_not}"
