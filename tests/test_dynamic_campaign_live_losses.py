@@ -62,6 +62,7 @@ from game.dcs.groundunittype import GroundUnitType
 from game.game import Game
 from game.migrator import Migrator
 from game.missiongenerator.companionmarker import add_mission_marker
+from game.ground_forces.ai_ground_planner import reserve_armor_for
 from game.missiongenerator.motorpoolpopulator import motorpools_at
 from game.sim.missionsimulation import MissionSimulation
 from game.squadrons import Pilot, Squadron
@@ -1669,10 +1670,12 @@ def test_motorpool_loss_reconciles_the_depot(saved_games: Path, tmp_path: Path) 
     game.live.name_map = LiveUnitMap.from_generation(sim.unit_map, game)
     name = next(n for n, u in sim.unit_map.motorpool_units.items() if u.origin is base)
     armor = base.base.total_armor
-    drawn = sum(1 for tgo in motorpools_at(base) for _ in tgo.units)
 
     batch = apply_entries(game, [log(1, "dead", name)])
 
     assert base.base.total_armor == armor - 1
-    assert sum(1 for tgo in motorpools_at(base) for _ in tgo.units) == drawn - 1
+    # Not one less than before: the front takes its share of what is left.
+    parked = [unit for tgo in motorpools_at(base) for unit in tgo.units]
+    assert all(unit.alive for unit in parked)
+    assert len(parked) == sum(reserve_armor_for(base).values())
     assert depots[0] in batch.events.updated_tgos
