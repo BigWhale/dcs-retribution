@@ -46,9 +46,10 @@ def make_table(
     targets: tuple[int, ...] = (311,),
     intercepts: tuple[str, ...] = (),
     attack_altitude: Optional[int] = None,
+    bombed: Optional[tuple[int, int]] = None,
 ) -> Generated:
-    """The flight attacking `targets`, ids of the generated mission, from
-    `attack_altitude`, or sent against the groups `intercepts`."""
+    """The flight attacking `targets`, ids of the generated mission, and the place
+    `bombed`, from `attack_altitude`, or sent against the groups `intercepts`."""
     mission = Mission(terrain=PersianGulf())
     group = mission.flight_group(
         country=mission.country(USA.name),
@@ -68,6 +69,9 @@ def make_table(
     strike = group.add_waypoint(Point(40000, 0, mission.terrain), 6000)
     for target in targets:
         strike.tasks.append(task.AttackGroup(target, altitude=attack_altitude))
+    if bombed is not None:
+        place = Point(*bombed, mission.terrain)
+        strike.tasks.append(task.Bombing(place, altitude=attack_altitude))
     flight = Mock(spec=Flight, launched=False, reservation=None)
     flight.flight_type = FlightType.INTERCEPTION if intercepts else FlightType.STRIKE
     flight.intercepts = intercepts
@@ -229,6 +233,30 @@ def test_attack_altitude_counts_from_the_ground_at_the_target(
     [attack] = [t["params"] for t in tasks(route[2]) if t["id"] == "AttackGroup"]
     assert attack["altitude"] == pytest.approx(ordered, abs=1)
     assert route[2]["alt"] == 6000  # the way there stays above sea level
+
+
+@pytest.mark.parametrize(
+    "bombed, ordered",
+    [
+        pytest.param((40020, 0), 1799, id="above the building's ground"),
+        pytest.param((90000, 0), 2199, id="as planned where nothing tells the ground"),
+    ],
+)
+def test_strike_altitude_counts_from_the_ground_at_the_target(
+    bombed: tuple[int, int], ordered: int
+) -> None:
+    building = replace(
+        on_the_ground("", 400), name="0007 | WAREHOUSE", category="static", x=40000
+    )
+    hill = replace(building, name="0008 | TOWER", alt=900, x=40500)
+    jet = replace(building, name="Uzi 9", category="plane", alt=5000, x=40020)
+    snap = replace(snapshot(), units=(jet, hill, building))
+    generated = make_table(targets=(), attack_altitude=2199, bombed=bombed)
+    request = spawn(generated, snap, IdAllocator(), set())
+
+    route = points(request.group)
+    [strike] = [t["params"] for t in tasks(route[2]) if t["id"] == "Bombing"]
+    assert strike["altitude"] == pytest.approx(ordered, abs=1)
 
 
 def test_target_gone() -> None:

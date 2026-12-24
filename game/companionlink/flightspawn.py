@@ -30,6 +30,7 @@ Only a dynamic campaign's launcher calls these.
 from __future__ import annotations
 
 import logging
+import math
 import re
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -73,6 +74,9 @@ _ESCORT = "Escort"
 
 #: The lowest an attack is ordered above its target's ground, in metres.
 _LOWEST_ATTACK = feet(500).meters
+
+#: How far from a bombed place something may stand to tell the ground there, in metres.
+_SAME_GROUND = 1000
 
 #: The fields that hold a unit's or a static's id.
 _UNIT_KEYS = ("unitId", "missionUnitId", "linkUnit", "helipadId")
@@ -402,7 +406,7 @@ def prepare_spawn(
     - orbits and escorts end by conditions of their own instead of mission
       triggers, an escort then going on to its split point
       (`replace_triggers`);
-    - an attack on a group is ordered above the ground there, as DCS counts it
+    - an attack on a group or a place is ordered above the ground there, as DCS counts it
       (`_attack_above_ground`);
     - an interception attacks the groups it is sent against (`Flight.intercepts`) that
       are in the snapshot, from its start on and again before it holds.
@@ -602,29 +606,42 @@ def _map_package(
 
 
 def _attack_above_ground(group: dict[str, Any], snapshot: LiveSnapshot) -> None:
-    """Makes the altitude of each `AttackGroup` task, planned above sea level, one
-    above the ground at its target.
+    """Makes the altitude of each `AttackGroup` and `Bombing` task, planned above sea
+    level, one above the ground at its target.
 
     DCS adds the target's ground to it (measured on lake), so a flight meant to be
-    below the clouds would climb into them, where its AI drops the attack. The
-    lowest is `_LOWEST_ATTACK`, though the clouds may be lower there. A waypoint
-    above the ground has its tasks so already.
+    below the clouds would climb into them, where its AI may drop the attack. The
+    ground is that of the group, or of what stands nearest to the bombed place, in the
+    snapshot. The lowest is `_LOWEST_ATTACK`, though the clouds may be lower there. A
+    waypoint above the ground has its tasks so already.
     """
-    ground: dict[int, float] = {}
-    for unit in snapshot.units:
-        if unit.category == "ground" and unit.group in snapshot.group_ids:
+    standing = [u for u in snapshot.units if u.category in ("ground", "static")]
+    of_group: dict[int, float] = {}
+    for unit in standing:
+        if unit.group in snapshot.group_ids:
             group_id = snapshot.group_ids[unit.group]
-            ground[group_id] = max(unit.alt, ground.get(group_id, unit.alt))
+            of_group[group_id] = max(unit.alt, of_group.get(group_id, unit.alt))
+
+    def ground_at(x: float, y: float) -> float:
+        near = [(math.hypot(u.x - x, u.y - y), u.alt) for u in standing]
+        distance, alt = min(near, default=(math.inf, 0.0))
+        return alt if distance <= _SAME_GROUND else 0
+
     for point in _values(group.get("route", {}).get("points")):
         if point.get("alt_type") != "BARO":
             continue
         for t in _values(point.get("task", {}).get("params", {}).get("tasks")):
             params = t["params"]
-            if t["id"] != "AttackGroup" or not params.get("altitudeEnabled"):
+            if t["id"] not in ("AttackGroup", "Bombing"):
                 continue
+            if not params.get("altitudeEnabled"):
+                continue
+            if t["id"] == "Bombing":
+                ground = ground_at(params["x"], params["y"])
+            else:
+                ground = of_group.get(params["groupId"], 0)
             altitude = params["altitude"]
-            above = altitude - ground.get(params["groupId"], 0)
-            params["altitude"] = max(above, min(altitude, _LOWEST_ATTACK))
+            params["altitude"] = max(altitude - ground, min(altitude, _LOWEST_ATTACK))
 
 
 def _drop_gone_tasks(group: dict[str, Any], there: Collection[int]) -> None:
