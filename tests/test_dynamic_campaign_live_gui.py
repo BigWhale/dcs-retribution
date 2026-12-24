@@ -41,8 +41,9 @@ from game.companionlink.commands import (  # noqa: E402
     SpawnsView,
 )
 from game.companionlink.damage import DamageEntry, send_damage  # noqa: E402
-from game.companionlink.eventlog import EventBatch  # noqa: E402
+from game.companionlink.eventlog import EventBatch, LogEntry  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
+from game.companionlink.livelosses import apply_entries  # noqa: E402
 from game.companionlink.liverecord import (  # noqa: E402
     LiveRecord,
     MARKER_PREFIX,
@@ -2225,6 +2226,123 @@ def test_send_damage_fails_otherwise(caplog: pytest.LogCaptureFixture) -> None:
         "Damage: failed (boom) after 0 applied; 2 of 2 units not sent, "
         "they stay at full life"
     )
+
+
+def red_base_with_defences(game: Game, start: Path) -> tuple[Airfield, set[str]]:
+    """A red airfield with ground groups in the mission file that a capture deletes,
+    and those groups' names."""
+    groups, _ = miz_objects(start)
+    there = {g["name"] for g in groups}
+    for cp in game.theater.controlpoints:
+        if isinstance(cp, Airfield) and cp.captured.is_red:
+            names = {
+                g.group_name
+                for tgo in cp.connected_objectives
+                if not tgo.capturable and tgo.category != "motorpool"
+                for g in tgo.groups
+                if g.group_name in there
+            }
+            if len(names) > 1:
+                return cp, names
+    raise AssertionError("no red airfield with two such groups")
+
+
+def despawned(commands: FakeCommands) -> list[str]:
+    with commands.lock:
+        return [body["name"] for body, _ in commands.despawns]
+
+
+def test_captured_base_loses_its_defences_in_the_mission(
+    serve: Callable[..., FakeCompanion],
+    window: Callable[[FakeCompanion], Window],
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """What Retribution deletes at a capture is despawned, and nothing else of the
+    mission; with the hook link down first, again at the next snapshot."""
+    use_commands(monkeypatch, commands)
+    groups = list(miz_objects(tmp_path / "start.miz")[0])
+    cp, deleted = red_base_with_defences(game, tmp_path / "start.miz")
+    commands.groups = {g["name"]: len(g["units"]) for g in groups}
+    commands.despawn_refuse = 503
+    gates = [threading.Event() for _ in range(3)]
+    left = [g for g in groups if g["name"] not in deleted]
+    fake = serve(
+        [
+            event("state", state(game, 1, groups=groups)),
+            gates[0],
+            event("events", "{}"),
+            event("state", state(game, 2, groups=groups)),
+            gates[1],
+            event("state", state(game, 3, groups=groups)),
+            gates[2],
+            event("state", state(game, 4, groups=left)),
+        ]
+    )
+    w = window(fake)
+    w.wait_for(lambda: following(game) and game.live.cursor == 0)
+    w.pump()
+    assert despawned(commands) == []
+
+    with fake.lock:
+        fake.entries.append(entry(1, "base_captured", place=cp.airport.name, side=2))
+    gates[0].set()
+    w.wait_for(lambda: len(despawned(commands)) == 1)
+    assert cp.captured is Player.BLUE
+
+    commands.despawn_refuse = None
+    w.wait_for(lambda: not removing())
+    gates[1].set()
+    w.wait_for(lambda: len(despawned(commands)) == 1 + len(deleted))
+    assert set(despawned(commands)[1:]) == deleted
+
+    w.wait_for(lambda: not removing())
+    gates[2].set()
+    w.wait_for(lambda: w.link.status_text() == "DCS Companion time: 4 minutes")
+    assert not removing() and len(despawned(commands)) == 1 + len(deleted)
+
+
+def removing() -> bool:
+    return any(t.name == "remove captured" for t in threading.enumerate())
+
+
+def test_captured_base_loses_its_defences_after_a_pick_up(
+    serve: Callable[..., FakeCompanion],
+    window: Callable[..., Window],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A save made after the capture, before the groups were removed, has them
+    removed once it picks the mission up."""
+    use_commands(monkeypatch, commands)
+    groups = list(miz_objects(tmp_path / "start.miz")[0])
+    saved = followed_save.game
+    cp, deleted = red_base_with_defences(saved, tmp_path / "start.miz")
+    apply_entries(
+        saved,
+        [LogEntry(1, "base_captured", "b1", 1, place=cp.airport.name, side=2)],
+    )
+    loaded = save_and_load(saved, tmp_path / "captured.retribution")
+    commands.groups = {g["name"]: len(g["units"]) for g in groups}
+    commands.spawns = [SpawnInfo(4, "LIVE 1", 2, "spawned", None, ())]
+    commands.spawns_mission = ("b1", 1, 1180.0)
+    groups.append(live_group((True, 100.0), (True, 100.0)))
+
+    def running(minute: int, model_time: float) -> Item:
+        start = followed_save.start
+        return event(
+            "state",
+            state(loaded, minute, start=start, model_time=model_time, groups=groups),
+        )
+
+    w = window(serve([running(3, 1180.0), running(4, 1240.0)]), loaded)
+
+    w.wait_for(lambda: set(despawned(commands)) == deleted)
+    assert following(loaded)
 
 
 def overdue_lines(caplog: pytest.LogCaptureFixture) -> list[str]:

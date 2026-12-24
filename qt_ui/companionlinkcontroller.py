@@ -24,6 +24,10 @@ so the first snapshot of the restored mission sends it, once, with its `boot`
 and `session` (`POST /v1/damage`, on a worker thread the GUI thread never
 waits on; no retry).
 
+The groups a capture deleted from the campaign that a followed snapshot still
+has are despawned (`game.companionlink.captures`), on a worker thread too, one at
+a time; the next snapshot asks again for those still there.
+
 A loaded save (`start(game, pickup=True)`) runs the pick-up check at the first
 snapshot, before the save's verdicts decide anything: it asks the command port
 for the mission's spawns (`GET /v1/spawns`, on the GUI thread, cut short after
@@ -97,6 +101,7 @@ from PySide6.QtCore import QObject, Qt, QTimer, Signal, Slot
 
 from game import Game, persistency
 from game.companionlink import saveindex
+from game.companionlink.captures import groups_to_remove, remove_groups
 from game.companionlink.commands import (
     CommandError,
     CompanionCommands,
@@ -233,6 +238,9 @@ class CompanionLinkController(QObject):
         #: The window's live losses, which delete the flights overdue at a
         #: pick-up; `LiveLosses` sets it.
         self.losses: Optional[LiveLosses] = None
+        # Despawns the groups captures deleted, and its failures already logged.
+        self._remover: Optional[threading.Thread] = None
+        self._removal_told: dict[str, str] = {}
         # The newest hello of the running link.
         self._hello: Optional[Hello] = None
         # The mission file a load waits for, and the one that did not load.
@@ -535,6 +543,7 @@ class CompanionLinkController(QObject):
             return
         self._followed = True
         self._send_damage(game, snapshot)
+        self._remove_deleted(game, snapshot)
         before = movements(game)
         game.live.keep(snapshot)
         update_statuses(game, snapshot)
@@ -580,6 +589,26 @@ class CompanionLinkController(QObject):
             name=f"damage {snapshot.boot} {snapshot.session}",
             daemon=True,
         ).start()
+
+    def _remove_deleted(self, game: Game, snapshot: LiveSnapshot) -> None:
+        """Has the groups a capture deleted that the snapshot still has despawned
+        on a worker thread, unless one is at it."""
+        if self._remover is not None and self._remover.is_alive():
+            return
+        names = groups_to_remove(game, snapshot)
+        if not names:
+            return
+        commands = CompanionCommands(
+            liberation_install.companion_command_address(),
+            liberation_install.companion_command_token(),
+        )
+        self._remover = threading.Thread(
+            target=remove_groups,
+            args=(commands, names, self._removal_told),
+            name="remove captured",
+            daemon=True,
+        )
+        self._remover.start()
 
     def _spawns(self) -> Optional[SpawnsView]:
         """The command port's spawns of the running mission; None while it
