@@ -9,8 +9,8 @@ Each `INTERCEPT` and `PLAN` line was tried: its package was planned within the l
 (`room_for`) and taken apart again. A `PLAN` that can be had only in size `LIGHT` says
 so. The interceptions are tried first, all of them. Then the needs in this order: the
 pinned ones; the first 3 of each kind; more of the kinds that have fewer than 3 lines
-yet; the rest. That ends when the menu is full (`MENU_LINES`) or after `MENU_BUDGET_S`;
-neither holds for pinned needs, which are always tried. Those not tried by then are only
+yet; the rest. That ends when the menu is full (`MENU_LINES`) or `MENU_BUDGET_S` after
+the interceptions; neither holds for pinned needs, which are always tried. Those not tried by then are only
 counted (`Menu.left_out`).
 
 The lines stand in this order: raids, pinned needs, packages to cancel, the other needs;
@@ -120,7 +120,6 @@ def build_menu(
         and not need.blocked_by
         and not side.forbids(need.key)
     ]
-    started = time.perf_counter()
     with trial_run(game.coalition_for(player)):
         intercepts = [
             line
@@ -137,7 +136,7 @@ def build_menu(
     ][: max(0, MENU_LINES - len(intercepts))]
 
     lines = MENU_LINES - len(intercepts) - len(cancels)
-    trials = _Trials(game, player, now, lines, started)
+    trials = _Trials(game, player, now, lines)
     with trial_run(game.coalition_for(player)):
         trials.run(open_needs, side.pins)
 
@@ -192,9 +191,7 @@ def target_names(keys: Collection[NeedKey], names: dict[NeedKey, str]) -> str:
 class _Trials:
     """Finds out which needs a package can be planned for, one at a time."""
 
-    def __init__(
-        self, game: Game, player: Player, now: datetime, lines: int, started: float
-    ) -> None:
+    def __init__(self, game: Game, player: Player, now: datetime, lines: int) -> None:
         self.game = game
         self.player = player
         self.planner = PackagePlanner(game, player, now)
@@ -203,7 +200,7 @@ class _Trials:
         #: The needs with a package, and its size: `NORMAL`, else `LIGHT`.
         self.sizes: dict[NeedKey, Size] = {}
         self._of_kind: Counter[NeedKind] = Counter()
-        self._started = started
+        self._started = time.perf_counter()
 
     def run(self, needs: list[Need], pins: Collection[NeedKey]) -> None:
         """Tries the needs, which come in the fixed order."""

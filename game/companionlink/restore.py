@@ -377,7 +377,8 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
             if id(member) not in kept and member.tgp_laser_code is not None:
                 member.release_tgp_laser_code()
     for flight in flights:
-        # The groups of a raid that fly on have other names now.
+        # The groups of a raid that fly on have other names now, by which the
+        # fighters sent against it still count as meeting it.
         flight.intercepts = tuple(
             renamed[name] for name in flight.intercepts if name in renamed
         )

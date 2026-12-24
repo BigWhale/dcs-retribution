@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QPlainTextEdit  # noqa: E402
 
 from game import persistency  # noqa: E402
 from game.ato.flighttype import FlightType  # noqa: E402
+from game.ato.package import Package  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.settings import CommanderMode  # noqa: E402
 from game.theater import Player  # noqa: E402
@@ -420,25 +421,26 @@ def test_told_what_became_of_its_flights(
     assert told.count("cannot be removed from the mission") == 1
 
 
-def test_scramble_is_launched(
+@pytest.fixture
+def scramble(
     airborne: Airborne,  # noqa: F811
     game: Game,  # noqa: F811
     commands: FakeCommands,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+) -> tuple[Model, Package]:
     """Two bombers come for the field of blue's fighters, seen by an AWACS. The general
-    orders the interception, which goes at once and names them."""
+    has ordered the interception, which is due."""
     monkeypatch.setattr(menu_module, "MENU_BUDGET_S", 60)
     model = Model(commands)
 
-    def scramble(body: dict[str, Any]) -> dict[str, Any]:
+    def order(body: dict[str, Any]) -> dict[str, Any]:
         menu = body["user"].split("MENU\n")[1]
         line_id, text = menu.split("\n")[0].split(maxsplit=1)
         assert text.startswith("INTERCEPT X1 | ")
-        order = {"id": line_id, "size": "HEAVY"}
-        return {"assessment": "A raid.", "plan": "Meet it.", "orders": [order]}
+        orders = [{"id": line_id, "size": "HEAVY"}]
+        return {"assessment": "A raid.", "plan": "Meet it.", "orders": orders}
 
-    model.replies[BLUE] = [orders(0), scramble]
+    model.replies[BLUE] = [orders(0), order]
     game.settings.commander_mode_blue = CommanderMode.GENERAL
     field = next(
         s.location
@@ -475,21 +477,58 @@ def test_scramble_is_launched(
     [result] = of(game).results
     assert result.startswith("INTERCEPT X1 HEAVY: ") and "refused" not in result
     [package] = rows(airborne.model(BLUE))
-    [flight] = package.flights
+    return model, package
 
+
+def test_scramble_is_launched(
+    airborne: Airborne,  # noqa: F811
+    commands: FakeCommands,  # noqa: F811
+    scramble: tuple[Model, Package],
+) -> None:
+    """At once, and it names the raid from the start on."""
+    [flight] = scramble[1].flights
     airborne.launcher.check()
     airborne.w.wait_for(lambda: not airborne.launcher.launching)
     assert flight.launched
     [(request, _)] = commands.requests
     route = request["group"]["route"]["points"]
-    named = [
-        task["params"]["groupId"]
-        for point in route.values()
-        for task in point["task"]["params"]["tasks"].values()
-        if task["id"] == "EngageGroup"
+    tasks = [
+        list(point["task"]["params"]["tasks"].values()) for point in route.values()
     ]
-    assert named and set(named) == {4711}
+    ids = [[task["id"] for task in of_point] for of_point in tasks]
+    hold = next(n for n, of_point in enumerate(ids) if "EngageTargets" in of_point)
+    assert "EngageGroup" in ids[0] and hold > 0
+    assert ids[hold].index("EngageGroup") < ids[hold].index("EngageTargets")
+    named = [t for of_point in tasks for t in of_point if t["id"] == "EngageGroup"]
+    assert {task["params"]["groupId"] for task in named} == {4711}
     assert route["1"]["type"] == "TakeOff" and route["1"]["action"] == "From Runway"
+
+
+@pytest.mark.parametrize("why", ["no room under the limit", "its launch failed"])
+def test_scramble_does_not_wait(
+    airborne: Airborne,  # noqa: F811
+    game: Game,  # noqa: F811
+    commands: FakeCommands,  # noqa: F811
+    scramble: tuple[Model, Package],
+    why: str,
+) -> None:
+    """Its meeting point is of now: it is cancelled at once, and the general told."""
+    model, _ = scramble
+    if why == "its launch failed":
+        commands.refuse = (409, "not now")
+    else:
+        game.settings.commander_limit_blue = 0
+    airborne.launcher.check()
+    airborne.w.wait_for(lambda: not airborne.launcher.launching)
+    game.settings.commander_limit_blue = 30
+    airborne.commander.check()
+    assert not game.blue.ato.packages
+    assert len(commands.requests) == (why == "its launch failed")
+
+    airborne.commander.decide_now(BLUE)
+    checks(airborne)
+    [line] = [r for r in model.reports(BLUE)[2].splitlines() if "cancelled" in r]
+    assert " cancelled F1 INTERCEPT X1: " in line and line.endswith(why)
 
 
 def test_window_shows_the_general(

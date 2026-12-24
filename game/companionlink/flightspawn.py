@@ -36,7 +36,7 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from dcs.task import EngageGroup, TargetType
+from dcs.task import TargetType
 from dcs.terrain import ParkingSlot
 from dcs.unitgroup import FlyingGroup, Group
 
@@ -44,6 +44,7 @@ from game.ato.flightstate import Uninitialized, WaitingForStart
 from game.ato.flighttype import FlightType
 from game.ato.starttype import StartType
 from game.companionlink.commands import SpawnRequest
+from game.companionlink.engage import attack_places, attacks
 from game.companionlink.snapshot import LiveSnapshot
 from game.companionlink.stopconditions import replace_triggers
 
@@ -382,7 +383,7 @@ def prepare_spawn(
       triggers, an escort then going on to its split point
       (`replace_triggers`);
     - an interception attacks the groups of its raid (`Flight.intercepts`) that
-      are in the snapshot, from its first waypoint on and again before it holds.
+      are in the snapshot, from its start on and again before it holds.
     Raises `TargetGone` when the flight had `AttackGroup` tasks and none is
     left, or when none of the raid it is to intercept is there, and
     `EscortedGone` when it has an `Escort` task and the flight to protect is
@@ -501,41 +502,16 @@ def _raid_ids(flight: Flight, snapshot: LiveSnapshot) -> list[int]:
 
 
 def _engage(group: dict[str, Any], raid: Sequence[int]) -> None:
-    """Has the group attack the raid's groups from the first waypoint after its start
-    on, and once more on its racetrack, before the CAP's own tasks there. It is told
-    where they are (`visible`)."""
-
-    def attack() -> list[dict[str, Any]]:
-        tasks = []
-        for group_id in raid:
-            task = EngageGroup(group_id, visible=True)
-            task.params["priority"] = 0  # the highest, as the CAP's
-            tasks.append(task.dict())
-        return tasks
-
-    points = _values(group["route"]["points"])
-    for place, point in enumerate(points[1:]):
-        combo = point["task"]["params"]
-        tasks = _values(combo["tasks"])
-        hold = next(
-            (
-                n
-                for n, t in enumerate(tasks)
-                if t["id"] == "EngageTargets"
-                or (
-                    t["id"] == "ControlledTask" and t["params"]["task"]["id"] == "Orbit"
-                )
-            ),
-            None,
-        )
-        if hold is None:
-            if place > 0:
-                continue
-            hold = len(tasks)
-        tasks[hold:hold] = attack()
+    """Has the group attack the raid's groups from its start on, and once more before it
+    holds (`attack_places`)."""
+    combos = [p["task"]["params"] for p in _values(group["route"]["points"])]
+    route = [_values(combo["tasks"]) for combo in combos]
+    for index, place in list(attack_places(route)):
+        tasks = route[index]
+        tasks[place:place] = [task.dict() for task in attacks(raid)]
         for number, t in enumerate(tasks, 1):
             t["number"] = number
-        combo["tasks"] = _like(combo["tasks"], tasks)
+        combos[index]["tasks"] = _like(combos[index]["tasks"], tasks)
 
 
 def _escort_params(group: dict[str, Any]) -> list[dict[str, Any]]:

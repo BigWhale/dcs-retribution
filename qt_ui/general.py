@@ -17,7 +17,8 @@ empty menu it is not asked, and the next look comes after `ASK_INTERVAL`.
 The report is built and the answer carried out on the GUI thread, at most one of them a
 check; the request to the companion (`POST /v1/ask`) runs on a worker thread. An answer
 waits for the next check, as what it changes needs the same conditions as a pass. It is
-dropped when another game or mission has come, or the side has no general any more.
+dropped when another game or mission has come, or the side has no general any more or
+had none meanwhile.
 
 When anything goes wrong, from the report to the orders, the side's fixed order stands
 in (`in_command` is False, `GeneralState.failed_at` and `failure` say since when and
@@ -79,25 +80,6 @@ _AGAIN = "again after a failure"
 
 
 @dataclass
-class _Call:
-    """A question to the model, open until its answer is dealt with."""
-
-    game: Game
-    #: The mission (boot, session) followed when it was asked.
-    mission: tuple[str, int]
-    player: Player
-    menu: Menu
-    exchange: Exchange
-    #: What its report told, to be forgotten with the answer.
-    events: list[GeneralEvent]
-    stood_in: Optional[tuple[datetime, datetime]]
-    #: The worker is done; the answer or the error is there.
-    ended: bool = False
-    raw: Any = None
-    error: str = ""
-
-
-@dataclass
 class _Side:
     """A side with a general, in one mission."""
 
@@ -109,6 +91,27 @@ class _Side:
     looked: Optional[LiveSnapshot] = None
     #: Why it is to be asked though nothing happened, until an answer has come.
     wanted: Optional[str] = _STARTS
+
+
+@dataclass
+class _Call:
+    """A question to the model, open until its answer is dealt with."""
+
+    game: Game
+    #: The mission (boot, session) followed when it was asked.
+    mission: tuple[str, int]
+    player: Player
+    #: The side as it was asked: forgotten when its general is switched off.
+    side: _Side
+    menu: Menu
+    exchange: Exchange
+    #: What its report told, to be forgotten with the answer.
+    events: list[GeneralEvent]
+    stood_in: Optional[tuple[datetime, datetime]]
+    #: The worker is done; the answer or the error is there.
+    ended: bool = False
+    raw: Any = None
+    error: str = ""
 
 
 class General(QObject):
@@ -280,6 +283,7 @@ class General(QObject):
             game,
             side.mission,
             player,
+            side,
             menu,
             state.exchange,
             list(state.events),
@@ -341,6 +345,8 @@ class General(QObject):
         current = call.game.live.current
         if current is not None and current != call.mission:
             return "its mission is not followed any more"
+        if self._sides.get(call.player) is not call.side:
+            return "the general started afresh meanwhile"
         return None
 
     def _drop(self, call: _Call, why: str) -> None:
@@ -462,7 +468,7 @@ def _write_log(call: _Call) -> None:
     a warning."""
     try:
         path = persistency.general_log_path(call.game, call.player)
-        with path.open("a", encoding="utf-8") as f:
+        with path.open("a", encoding="utf-8", errors="replace") as f:
             f.write(f"{'=' * 72}\n{call.exchange.text()}\n")
     except OSError as e:
         log.warning(f"Commander: {_name(call.player)}: its log was not written: {e}")
