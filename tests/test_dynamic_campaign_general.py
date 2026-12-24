@@ -531,6 +531,28 @@ def test_scramble_does_not_wait(
     assert " cancelled F1 INTERCEPT X1: " in line and line.endswith(why)
 
 
+def test_failed_scramble_holds_no_place(
+    airborne: Airborne,  # noqa: F811
+    game: Game,  # noqa: F811
+    commands: FakeCommands,  # noqa: F811
+    scramble: tuple[Model, Package],
+) -> None:
+    """It stays in the ATO while the commander is switched off, but does not fly."""
+    game.settings.commander_mode_blue = CommanderMode.OFF
+    commands.refuse = (409, "not now")
+    airborne.launcher.check()
+    airborne.w.wait_for(lambda: not airborne.launcher.launching)
+    commands.refuse = None
+    cap = airborne.cap(0, 365, pairs=1)
+    game.settings.commander_limit_blue = 0
+    airborne.fly(370)
+    assert cap.standby_since is not None and scramble[1] in game.blue.ato.packages
+
+    game.settings.commander_limit_blue = 2
+    airborne.fly(600)
+    assert [f.launched for f in cap.flights] == [True]
+
+
 def test_window_shows_the_general(
     war: Callable[[], War], game: Game, model: Model  # noqa: F811
 ) -> None:

@@ -239,6 +239,15 @@ def test_scramble_comes_first(raided: Raided, monkeypatch: pytest.MonkeyPatch) -
     assert [line.verb for line in menu.lines] == [Verb.INTERCEPT] and menu.left_out
 
 
+def test_scramble_that_failed_waits(raided: Raided) -> None:
+    game = raided.game  # noqa: F811
+    key = NeedKey(NeedKind.INTERCEPT, "X1")
+    side(game).cooldowns[key] = clock(game, raided.minutes + 1)
+    assert raided.menu().lines == []
+    raided.sky.fly(1)
+    assert [line.verb for line in raided.menu().lines] == [Verb.INTERCEPT]
+
+
 def few(raided: Raided) -> str:
     equip(raided.game, raided.fighters, 3, FlightType.BARCAP)
     return "NORMAL, no aircraft for HEAVY"

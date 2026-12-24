@@ -491,6 +491,7 @@ class WarCommander(QObject):
             for p in packages
             for f in p.flights
             if p.need is not None
+            and not is_interception(p)  # its launch is not tried again
             and self._launcher.may_retry(f)
             and self._retries.get(f, now) is not None
         ]

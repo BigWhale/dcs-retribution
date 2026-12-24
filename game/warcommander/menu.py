@@ -262,9 +262,12 @@ def _intercept(
     """The line to scramble fighters against the raid, None when that cannot be done or
     need not. Planned as a trial."""
     need = interception_need(raid)
+    side = game.war.side(player)
     if (
         not raid.announced
-        or game.war.side(player).forbids(need.key)
+        or side.forbids(need.key)
+        # It could not be launched just now.
+        or side.cooldowns.get(need.key, now) > now
         or room_for(game, player, need) < FIGHTERS[Size.NORMAL]
         or met_by(game, player, raid)
     ):
