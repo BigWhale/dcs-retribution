@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import replace
 from types import MappingProxyType, SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 from unittest.mock import Mock
 
 import pytest
@@ -34,7 +35,7 @@ from game.companionlink.flightspawn import (
     reserve_package,
     unit_names,
 )
-from game.companionlink.snapshot import LiveSnapshot
+from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 
 NAME = "Uzi 1|2|1|F-16C_50|"
 FISH = "0005 | FISH (SHORAD)"
@@ -42,10 +43,12 @@ SAILFISH = "0002 | SAILFISH (SAM)"
 
 
 def make_table(
-    targets: tuple[int, ...] = (311,), intercepts: tuple[str, ...] = ()
+    targets: tuple[int, ...] = (311,),
+    intercepts: tuple[str, ...] = (),
+    attack_altitude: Optional[int] = None,
 ) -> Generated:
-    """The flight attacking `targets`, ids of the generated mission, or sent against a
-    sent against the groups `intercepts`."""
+    """The flight attacking `targets`, ids of the generated mission, from
+    `attack_altitude`, or sent against the groups `intercepts`."""
     mission = Mission(terrain=PersianGulf())
     group = mission.flight_group(
         country=mission.country(USA.name),
@@ -64,7 +67,7 @@ def make_table(
     hold.tasks.append(orbit)
     strike = group.add_waypoint(Point(40000, 0, mission.terrain), 6000)
     for target in targets:
-        strike.tasks.append(task.AttackGroup(target))
+        strike.tasks.append(task.AttackGroup(target, altitude=attack_altitude))
     flight = Mock(spec=Flight, launched=False, reservation=None)
     flight.flight_type = FlightType.INTERCEPTION if intercepts else FlightType.STRIKE
     flight.intercepts = intercepts
@@ -187,6 +190,45 @@ def test_attack_task_names_the_live_group() -> None:
     request = spawn(make_table(), snapshot(group_ids={FISH: 42}), IdAllocator(), set())
 
     assert attacked(request.group) == [42]
+
+
+def on_the_ground(group: str, alt: float) -> LiveUnit:
+    return LiveUnit(
+        name=f"{group} at {alt}",
+        group=group,
+        category="ground",
+        type="Osa 9A33 ln",
+        side=1,
+        x=0,
+        y=0,
+        alt=alt,
+        heading=0,
+        speed=0,
+        in_air=False,
+        player=None,
+    )
+
+
+@pytest.mark.parametrize(
+    "ground, ordered",
+    [
+        pytest.param(400, 1799, id="above the target's ground"),
+        pytest.param(2150, 152, id="no lower than 500 ft where the ground is high"),
+    ],
+)
+def test_attack_altitude_counts_from_the_ground_at_the_target(
+    ground: float, ordered: int
+) -> None:
+    """DCS adds the target's ground to an attack's altitude, which Retribution
+    plans above sea level: a flight meant to be below the clouds climbs into them."""
+    here = (on_the_ground(FISH, ground - 30), on_the_ground(FISH, ground))
+    snap = replace(snapshot(), units=(*here, on_the_ground(SAILFISH, 3000)))
+    request = spawn(make_table(attack_altitude=2199), snap, IdAllocator(), set())
+
+    route = points(request.group)
+    [attack] = [t["params"] for t in tasks(route[2]) if t["id"] == "AttackGroup"]
+    assert attack["altitude"] == pytest.approx(ordered, abs=1)
+    assert route[2]["alt"] == 6000  # the way there stays above sea level
 
 
 def test_target_gone() -> None:

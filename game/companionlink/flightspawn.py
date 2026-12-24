@@ -51,6 +51,7 @@ from game.companionlink.engage import attack_places, attacks
 from game.companionlink.resume import ResumePlan
 from game.companionlink.snapshot import LiveSnapshot
 from game.companionlink.stopconditions import replace_triggers
+from game.utils import feet
 
 if TYPE_CHECKING:
     from game import Game
@@ -69,6 +70,9 @@ _AI_SKILL = "High"
 
 #: The task that names the group it protects, by its id.
 _ESCORT = "Escort"
+
+#: The lowest an attack is ordered above its target's ground, in metres.
+_LOWEST_ATTACK = feet(500).meters
 
 #: The fields that hold a unit's or a static's id.
 _UNIT_KEYS = ("unitId", "missionUnitId", "linkUnit", "helipadId")
@@ -398,6 +402,8 @@ def prepare_spawn(
     - orbits and escorts end by conditions of their own instead of mission
       triggers, an escort then going on to its split point
       (`replace_triggers`);
+    - an attack on a group is ordered above the ground there, as DCS counts it
+      (`_attack_above_ground`);
     - an interception attacks the groups it is sent against (`Flight.intercepts`) that
       are in the snapshot, from its start on and again before it holds.
     Raises `TargetGone` when the flight had `AttackGroup` tasks and none is
@@ -442,6 +448,7 @@ def prepare_spawn(
                 )
 
     _walk(group, reid)
+    _attack_above_ground(group, snapshot)
     if escorted is not None:
         for params in escorts:
             params["groupId"] = escorted[0]
@@ -592,6 +599,32 @@ def _map_package(
                 live_unit = snapshot.unit_ids.get(name.replace(group.name, live_name))
                 if live_unit is not None:
                     unit_map[unit_ids[name]] = live_unit
+
+
+def _attack_above_ground(group: dict[str, Any], snapshot: LiveSnapshot) -> None:
+    """Makes the altitude of each `AttackGroup` task, planned above sea level, one
+    above the ground at its target.
+
+    DCS adds the target's ground to it (measured on lake), so a flight meant to be
+    below the clouds would climb into them, where its AI drops the attack. The
+    lowest is `_LOWEST_ATTACK`, though the clouds may be lower there. A waypoint
+    above the ground has its tasks so already.
+    """
+    ground: dict[int, float] = {}
+    for unit in snapshot.units:
+        if unit.category == "ground" and unit.group in snapshot.group_ids:
+            group_id = snapshot.group_ids[unit.group]
+            ground[group_id] = max(unit.alt, ground.get(group_id, unit.alt))
+    for point in _values(group.get("route", {}).get("points")):
+        if point.get("alt_type") != "BARO":
+            continue
+        for t in _values(point.get("task", {}).get("params", {}).get("tasks")):
+            params = t["params"]
+            if t["id"] != "AttackGroup" or not params.get("altitudeEnabled"):
+                continue
+            altitude = params["altitude"]
+            above = altitude - ground.get(params["groupId"], 0)
+            params["altitude"] = max(above, min(altitude, _LOWEST_ATTACK))
 
 
 def _drop_gone_tasks(group: dict[str, Any], there: Collection[int]) -> None:
