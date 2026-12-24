@@ -33,7 +33,8 @@ from qt_ui.commandwatch import CommandWatch
 from qt_ui.companionlinkcontroller import CompanionLinkController
 from qt_ui.companionmenu import CompanionMenu
 from qt_ui.dialogs import Dialog
-from qt_ui.dynamicautosave import DynamicAutosave
+from qt_ui import dynamicautosave
+from qt_ui.dynamicautosave import DynamicAutosave, wait_while
 from qt_ui.flightlauncher import FlightLauncher
 from qt_ui.flightremover import FlightRemover
 from qt_ui.livelosses import LiveLosses
@@ -119,17 +120,24 @@ class QLiberationWindow(QMainWindow):
         self.war_window: Optional[WarWindow] = None
         self.dynamic_autosave = DynamicAutosave(
             self.companion_link,
-            lambda: self.flight_launcher.launching or self.flight_remover.removing,
+            lambda: self.flight_launcher.launching
+            or self.flight_remover.removing
+            or self.war_commander.redirector.busy,
             self,
         )
-        # A dynamic campaign is autosaved after each launch and removal: a save
-        # from before a removal would hold a flight the mission has not.
+        # A dynamic campaign is autosaved after each launch, removal and redirect: a
+        # save from before a removal would hold a flight the mission has not.
         self.flight_launcher.launched.connect(self.dynamic_autosave.autosave_now)
         self.live_losses.removed_flight_left.connect(self.dynamic_autosave.autosave_now)
+        self.war_commander.redirector.seen.connect(self.dynamic_autosave.autosave_now)
         # A dynamic campaign's Begin and Continue, and whether the companion's
         # command port answers for them.
         self.campaign_mission = CampaignMission(
-            self.game_model, self.sim_controller, self.companion_link, self
+            self.game_model,
+            self.sim_controller,
+            self.companion_link,
+            self,
+            redirecting=lambda: self.war_commander.redirector.busy,
         )
         self.command_watch = CommandWatch(self)
         self.ato_panel = QAirTaskingOrderPanel(
@@ -468,6 +476,8 @@ class QLiberationWindow(QMainWindow):
         logging.info("Saving game")
 
         if self.game.savepath:
+            if not self._may_save():
+                return
             persistency.save_game(self.game)
             liberation_install.setup_last_save_file(self.game.savepath)
             liberation_install.save_config()
@@ -486,12 +496,29 @@ class QLiberationWindow(QMainWindow):
             filter="*.retribution;;*.liberation",
         )
         if file is not None:
+            if not self._may_save():
+                return
             self.game.savepath = file[0]
             persistency.save_game(self.game)
             liberation_install.setup_last_save_file(self.game.savepath)
             liberation_install.save_config()
 
             self.updateWindowTitle(file[0])
+
+    def _may_save(self) -> bool:
+        """Waits for a flight that is out of the mission to be redirected, as the
+        autosave on quit does; says so when that takes too long."""
+        redirector = self.war_commander.redirector
+        if wait_while(lambda: redirector.halfway, dynamicautosave.QUIT_WAIT_S):
+            return True
+        QMessageBox.warning(
+            self,
+            "Not saved",
+            "A flight in the mission gets new orders just now. Save again in a few "
+            "seconds.",
+            QMessageBox.StandardButton.Ok,
+        )
+        return False
 
     def updateWindowTitle(self, save_path: Optional[str] = None) -> None:
         """
@@ -830,6 +857,9 @@ class QLiberationWindow(QMainWindow):
         if result in [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]:
             if result == QMessageBox.StandardButton.Yes:
                 self.saveGame()
+                if self.war_commander.redirector.halfway:
+                    event.ignore()  # it was not saved
+                    return
             # A dynamic campaign that has begun keeps its own record, whatever
             # the answer: autosaved, after a launch on its way (up to
             # `QUIT_WAIT_S`), once this load has followed a mission of the

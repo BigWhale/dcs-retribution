@@ -217,7 +217,7 @@ class LiveLosses(QObject):
             failed = False
         try:
             if batch is not None:
-                settle(game, batch, _not_saved())
+                settle(game, batch, not_saved())
                 EventStream.put_nowait(batch.events)
         finally:
             game.live.applied(last)
@@ -338,7 +338,7 @@ class LiveLosses(QObject):
                 threat_changed=False,
                 events=events,
             ),
-            _not_saved(),
+            not_saved(),
         )
         EventStream.put_nowait(events)
         self.war_changed.emit()
@@ -387,7 +387,7 @@ def _still_overdue(game: Game, flight: Flight) -> bool:
     return any(f is flight for f in overdue_flights(game, now, set(), set()))
 
 
-def _not_saved() -> list[Flight]:
+def not_saved() -> list[Flight]:
     """The flights of the package the open New Package dialog makes. Its window may
     have taken it along unclosed."""
     dialog = Dialog.new_package_dialog

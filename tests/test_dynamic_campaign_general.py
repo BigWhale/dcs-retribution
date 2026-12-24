@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import os
 import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -16,22 +18,40 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QPlainTextEdit  # noqa: E402
+from PySide6.QtCore import Qt, QTimer  # noqa: E402
+from PySide6.QtWidgets import QMessageBox, QPlainTextEdit  # noqa: E402
 
 from game import persistency  # noqa: E402
+from game.ato.flight import Flight  # noqa: E402
+from game.ato.flightplans.patrolling import PatrollingFlightPlan  # noqa: E402
 from game.ato.flighttype import FlightType  # noqa: E402
 from game.ato.package import Package  # noqa: E402
+from game.companionlink.commands import (  # noqa: E402
+    CommandError,
+    CompanionCommands,
+    SpawnInfo,
+    SpawnRequest,
+)
 from game.game import Game  # noqa: E402
 from game.settings import CommanderMode  # noqa: E402
 from game.theater import Player  # noqa: E402
 from game.theater.controlpoint import Airfield  # noqa: E402
 from game.warcommander import menu as menu_module  # noqa: E402
 from game.warcommander.general import GeneralEvent, GeneralState  # noqa: E402
-from game.warcommander.needs import NeedKind  # noqa: E402
-from qt_ui import general  # noqa: E402
+from game.warcommander.needs import NeedKey, NeedKind, find_needs  # noqa: E402
+from qt_ui import (  # noqa: E402
+    dynamicautosave,
+    general,
+    liberation_install,
+    redirector,
+)
+from qt_ui.campaignmission import CampaignMission  # noqa: E402
+from qt_ui.dialogs import Dialog  # noqa: E402
+from qt_ui.flightlauncher import flight_locked  # noqa: E402
 from qt_ui.models import GameModel  # noqa: E402
 from qt_ui.simcontroller import SimController  # noqa: E402
+from qt_ui.windows.QLiberationWindow import QLiberationWindow  # noqa: E402
+from tests.companionlink.test_flightspawn import points, tasks, units  # noqa: E402
 from tests.conftest import (  # noqa: E402
     FakeCommands,
     FakeCompanion,
@@ -51,10 +71,17 @@ from tests.test_dynamic_campaign_commander import (  # noqa: E402,F401
     war_window,
 )
 from tests.test_dynamic_campaign_live_gui import (  # noqa: E402,F401
+    Boxes,
     Window,
     app,
+    boxes,
     commands,
+    following,
     game,
+    launched_flight,
+    main_window,
+    mtime,
+    pumped_until,
     state,
     use_commands,
     window,
@@ -551,6 +578,449 @@ def test_failed_scramble_holds_no_place(
     game.settings.commander_limit_blue = 2
     airborne.fly(600)
     assert [f.launched for f in cap.flights] == [True]
+
+
+@dataclass
+class OnStation:
+    """Blue's CAP, a pair in the mission as `name`, whose general sends it to another
+    base when it is asked."""
+
+    a: Airborne
+    commands: FakeCommands
+    model: Model
+    package: Package
+    name: str
+    need: NeedKey
+    gate: threading.Event = field(default_factory=threading.Event)
+
+    @property
+    def flight(self) -> Flight:
+        [flight] = self.package.flights
+        return flight
+
+    @property
+    def sent(self) -> list[dict[str, Any]]:
+        """The groups asked for since it is on station."""
+        with self.commands.lock:
+            return [body for body, _ in self.commands.requests]
+
+    def busy(self) -> bool:
+        return self.a.commander.redirector.busy
+
+    def group(self, name: str) -> dict[str, Any]:
+        """The flight's group as a snapshot has it: near the start of its track."""
+        plan = self.flight.flight_plan
+        assert isinstance(plan, PatrollingFlightPlan)
+        start = plan.layout.patrol_start.position
+        planes = [
+            {
+                "name": unit,
+                "type": "Plane",
+                "x": start.x + 500 * n,
+                "y": start.y,
+                "alt": 7000 + 100 * n,
+                "hdg": 70,
+                "spd": 220,
+                "fuel": 0.8 - 0.2 * n,
+                "inAir": True,
+            }
+            for n, unit in enumerate(
+                self.a.game.live.name_map.flight_units(self.flight)
+            )
+        ]
+        return {"name": name, "id": 500, "cat": 0, "side": 2, "units": planes}
+
+    def order(self) -> None:
+        """The general's order; the group is asked to leave the mission, which is not
+        answered until the `gate` is set."""
+        self.commands.despawn_gate = self.gate
+        self.a.commander.check()
+        self.a.w.wait_for(lambda: not asking())
+        self.a.commander.check()
+        [result] = of(self.a.game).results
+        assert " to CAP " in result and result.endswith(": done")
+        self.a.w.wait_for(lambda: len(self.commands.despawns) == 1)
+
+    def answered(self) -> None:
+        """The removal is answered, and what follows from it is done."""
+        self.gate.set()
+        self.a.w.wait_for(lambda: not self.busy())
+
+    def told(self) -> str:
+        """What the general's next report says happened."""
+        self.a.commander.decide_now(BLUE)
+        checks(self.a)
+        return self.model.reports(BLUE)[-1].split("BASES")[0]
+
+
+@pytest.fixture
+def on_station(
+    airborne: Airborne,  # noqa: F811
+    game: Game,  # noqa: F811
+    commands: FakeCommands,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> OnStation:
+    monkeypatch.setattr(menu_module, "MENU_BUDGET_S", 60)
+    monkeypatch.setattr(redirector, "RETRY_MS", 50)
+    package = airborne.cap(0, 200, pairs=1)
+    airborne.fly(205)
+    [flight] = package.flights
+    assert flight.launched and flight.live_group_name and package.need
+    model = Model(commands)
+
+    def order(body: dict[str, Any]) -> dict[str, Any]:
+        lines = body["user"].split("\nMENU")[1].splitlines()
+        line = next(ln for ln in lines if " REDIRECT " in ln and " to CAP " in ln)
+        ordered = [{"id": line.split()[0], "size": "NORMAL"}]
+        return {"assessment": "", "plan": "Go east.", "orders": ordered}
+
+    model.replies[BLUE] = [order]
+    name = flight.live_group_name
+    s = OnStation(airborne, commands, model, package, name, package.need)
+    commands.groups[name] = 2
+    commands.requests.clear()
+    commands.lists.clear()
+    airborne.send(1500, s.group(name))
+    game.settings.commander_mode_blue = CommanderMode.GENERAL
+    return s
+
+
+def test_redirect_keeps_fuel_and_weapons(
+    on_station: OnStation, game: Game, monkeypatch: pytest.MonkeyPatch  # noqa: F811
+) -> None:
+    """The old group is removed, then the new one spawned where it was. Meanwhile
+    nobody else takes the flight."""
+    s, flight, package = on_station, on_station.flight, on_station.package
+    squadron = flight.squadron
+    books = squadron.untasked_aircraft, len(squadron.available_pilots)
+    pilots = list(flight.roster.iter_pilots())
+    seen = s.group(s.name)["units"]
+    old_plan = flight.flight_plan
+    s.commands.statuses = ["waiting"]
+
+    s.order()
+    assert s.commands.despawns[0][0] == {"name": s.name} and not s.sent
+    assert flight.flight_plan is old_plan and package.need == s.need
+    assert flight.live_group_name == s.name
+    assert s.busy() and flight_locked(flight)
+    assert not s.a.remover.may_remove(flight)
+    redirector_ = s.a.commander.redirector
+    assert redirector_.to_cap(flight, find_needs(game, BLUE, _now(s))[0]) is not None
+    monkeypatch.setattr(Dialog, "game_model", s.a.w.game_model)
+    monkeypatch.setattr(Dialog, "edit_package_dialog", None)
+    model = s.a.model(BLUE)
+    Dialog.open_edit_package_dialog(model.package_models.acquire(package))
+    assert Dialog.edit_package_dialog is None
+
+    s.gate.set()
+    s.a.w.wait_for(lambda: len(s.sent) == 1)
+    [request] = s.sent
+    assert flight.live_group_name == request["name"] != s.name
+    made = units(request["group"])
+    full = flight.unit_type.dcs_unit_type.fuel_max
+    for unit, was in zip(made, seen, strict=True):
+        assert (unit["x"], unit["y"], unit["alt"]) == (was["x"], was["y"], was["alt"])
+        assert unit["payload"]["fuel"] == pytest.approx(was["fuel"] * full)
+    plan = flight.flight_plan
+    assert isinstance(plan, PatrollingFlightPlan)
+    track = plan.layout.patrol_start.position
+    hold = next(
+        p
+        for p in points(request["group"])
+        if "EngageTargets" in [t["id"] for t in tasks(p)]
+    )
+    assert (hold["x"], hold["y"]) == (track.x, track.y)
+    assert package.need is not None and package.need != s.need
+    needs = {n.key: n.cover for n in find_needs(game, BLUE, _now(s))}
+    assert needs[s.need] is None and needs[package.need] is package
+    assert list(flight.roster.iter_pilots()) == pilots
+    assert books == (squadron.untasked_aircraft, len(squadron.available_pilots))
+    assert flight.id in {f.id for e in s.a.w.map_events for f in e.updated_flights}
+    assert s.busy() and not s.a.remover.may_remove(flight), "not in the mission yet"
+
+    # A spawn confirmed is not over until a snapshot has it: Continue needs that.
+    launched_at = flight.launched_at
+    s.commands.statuses = ["spawned"]
+    s.a.w.wait_for(lambda: flight.launched_at != launched_at)
+    assert s.busy()
+    s.a.send(1510, s.group(request["name"]))
+    assert not s.busy() and s.a.remover.may_remove(flight)
+    assert game.blue.ato.packages == [package] and len(s.commands.despawns) == 1
+    assert "not redirected" not in s.told()
+
+
+def _now(s: OnStation) -> datetime:
+    return s.a.game.conditions.start_time + timedelta(seconds=1500)
+
+
+def test_redirected_flight_ends(
+    on_station: OnStation, game: Game
+) -> None:  # noqa: F811
+    s, flight = on_station, on_station.flight
+    old = game.live.name_map.flight_units(flight)
+    squadron = flight.squadron
+    owned = squadron.owned_aircraft
+    s.order()
+    s.gate.set()
+    s.a.w.wait_for(lambda: len(s.sent) == 1)
+    s.a.entries(
+        *(
+            entry(n, "dead", unit={"name": name, "type": "Plane", "side": 2})
+            for n, name in enumerate(old, start=1)
+        )
+    )
+    assert squadron.owned_aircraft == owned and s.package.flights == [flight]
+    s.a.land(3, flight)
+    assert not game.blue.ato.packages
+    s.a.send(1510)
+    s.a.w.wait_for(lambda: not s.busy())
+    s.a.commander.check()
+    assert squadron.owned_aircraft == owned and len(s.commands.despawns) == 1
+
+
+@pytest.mark.parametrize("there", [True, False])
+@pytest.mark.parametrize("status", [404, 409, 503])
+def test_redirect_failures_of_the_removal(
+    on_station: OnStation, game: Game, status: int, there: bool  # noqa: F811
+) -> None:
+    """Nothing is spawned, and the flight goes on as before. When the next snapshot has
+    no such group, it was removed after all, or is gone: its aircraft are free."""
+    s, flight = on_station, on_station.flight
+    plan = flight.flight_plan
+    squadron = flight.squadron
+    owned, free = squadron.owned_aircraft, squadron.untasked_aircraft
+    s.order()
+    if status == 404:
+        s.commands.groups.clear()
+    else:
+        s.commands.despawn_refuse = status
+    s.answered()
+    assert flight.flight_plan is plan and s.package.need == s.need
+    assert (flight.launched, flight.live_group_name) == (True, s.name)
+    assert flight.redirected_at is None
+    assert s.a.remover.may_remove(flight)
+
+    s.commands.despawn_refuse = None
+    s.a.commander.check()
+    assert len(s.commands.despawns) == 1, "not by a snapshot from before"
+    s.a.send(1510, *([s.group(s.name)] if there else []))
+    s.a.commander.check()
+    s.a.w.wait_for(lambda: not s.a.remover.removing)
+    assert not s.sent
+    assert game.blue.ato.packages == ([s.package] if there else [])
+    assert squadron.owned_aircraft == owned
+    assert squadron.untasked_aircraft == free + (0 if there else 2)
+    told = s.told()
+    assert told.count("was not redirected: ") == 1
+    assert ("removed from the mission: " in told) is not there
+
+
+@pytest.mark.parametrize("times", [1, 2])
+@pytest.mark.parametrize("how", ["refused", "failed"])
+def test_redirect_failures_of_the_spawn(
+    on_station: OnStation, game: Game, how: str, times: int  # noqa: F811
+) -> None:
+    """It is tried once more. Then the aircraft are free, and none is lost."""
+    s, flight = on_station, on_station.flight
+    squadron = flight.squadron
+    owned, free = squadron.owned_aircraft, squadron.untasked_aircraft
+    if how == "refused":
+        s.commands.refuse = (409, "not now")
+    else:
+        s.commands.statuses = ["failed", "spawned"][: 3 - times]
+    s.order()
+    s.gate.set()
+    s.a.w.wait_for(lambda: len(s.sent) == 1)
+    if times == 1:
+        s.commands.refuse = None
+    s.a.w.wait_for(lambda: len(s.sent) == 2)
+    assert s.sent[0] == s.sent[1]
+    if times == 1:
+        s.a.send(1510, s.group(s.sent[1]["name"]))
+        s.a.w.wait_for(lambda: not s.busy())
+        assert game.blue.ato.packages == [s.package]
+        assert "not redirected" not in s.told()
+        return
+    s.a.w.wait_for(lambda: not s.busy())
+    assert not game.blue.ato.packages and flight.taken_away
+    assert squadron.owned_aircraft == owned
+    assert squadron.untasked_aircraft == free + 2
+    told = s.told()
+    assert told.count("was not redirected: ") == 1 and "was lost" not in told
+    assert len(s.sent) == 2
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_redirect_not_confirmed(
+    on_station: OnStation, game: Game, there: bool  # noqa: F811
+) -> None:
+    """It may still appear, so it is not sent twice; the next snapshot decides."""
+    s = on_station
+    s.commands.statuses = ["waiting"]
+    s.a.launcher.confirm_cap_s = 0.1
+    s.order()
+    s.answered()
+    [request] = s.sent
+    assert game.blue.ato.packages == [s.package]
+    s.a.send(1510, *([s.group(request["name"])] if there else []))
+    s.a.commander.check()
+    s.a.w.wait_for(lambda: not s.a.remover.removing)
+    assert game.blue.ato.packages == ([s.package] if there else [])
+    assert len(s.sent) == 1
+    asked_to_go = [body["name"] for body, _ in s.commands.despawns]
+    assert asked_to_go == [s.name] + ([] if there else [request["name"]])
+
+
+def test_redirect_whose_spawn_is_not_answered(
+    on_station: OnStation, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The companion has accepted it: it is followed, not sent again."""
+    s = on_station
+    spawn = CompanionCommands.spawn
+
+    def answer_lost(commands: CompanionCommands, request: SpawnRequest) -> str:
+        spawn(commands, request)
+        s.commands.spawns = [
+            SpawnInfo(1, request.name, request.country, "waiting", None, ())
+        ]
+        raise CommandError(None, "the companion went silent")
+
+    monkeypatch.setattr(CompanionCommands, "spawn", answer_lost)
+    launched_at = s.flight.launched_at
+    s.order()
+    s.gate.set()
+    s.a.w.wait_for(lambda: s.flight.launched_at != launched_at)
+    assert len(s.sent) == 1 and s.flight.live_group_name == s.sent[0]["name"]
+
+
+@pytest.mark.parametrize("when", ["removal", "spawn", "second spawn"])
+@pytest.mark.parametrize("then", ["mission", "mission, not seen yet", "game"])
+def test_redirect_ends_with_its_mission(
+    on_station: OnStation,
+    game: Game,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    when: str,
+    then: str,
+) -> None:
+    """Another mission or game comes while the flight is out of the mission: nothing is
+    spawned into it, and the next redirect is not held up."""
+    s = on_station
+    if when == "second spawn":
+        monkeypatch.setattr(redirector, "RETRY_MS", 300)
+        s.commands.refuse = (409, "not now")
+    elif when == "spawn":
+        s.commands.statuses = ["waiting"]
+    s.order()
+    if when != "removal":
+        s.gate.set()
+        s.a.w.wait_for(lambda: len(s.sent) == 1)
+    before = len(s.sent)
+    s.commands.spawns_mission = ("b2", 1, 60.0)
+    if then == "mission":
+        s.a._next(event("state", state(game, 9, boot="b2", own=False)))
+        s.a.w.wait_for(lambda: game.live.current == ("b2", 1))
+    elif then == "game":
+        other = save_and_load(game, tmp_path / "other.retribution")
+        s.a.commander.set_game(GameModel(other, SimController(other)))
+    s.commands.statuses = ["failed"]
+    if then != "mission, not seen yet":
+        assert not s.busy()
+    s.gate.set()
+    s.a.w.wait_for(lambda: not s.busy() and not _redirecting())
+    s.a.w.pump()
+    assert len(s.sent) == before
+    assert not s.busy() and s.package.flights
+
+
+def _redirecting() -> list[str]:
+    return [t.name for t in threading.enumerate() if t.name.startswith("redirect ")]
+
+
+def test_continue_waits_for_a_redirect(
+    on_station: OnStation, game: Game, boxes: Boxes  # noqa: F811
+) -> None:
+    """The flight goes on from where it is, with its new orders: not from its field, nor
+    with the old ones."""
+    s, w = on_station, on_station.a.w
+    w.top_panel()  # the window's side of each game update
+    mission = CampaignMission(
+        w.game_model,
+        w.game_model.sim_controller,
+        w.link,
+        redirecting=s.busy,
+    )
+    s.order()
+    boxes.answer = QMessageBox.StandardButton.Ok
+
+    def go_on() -> None:
+        s.gate.set()
+        if s.sent and s.flight.live_group_name == s.sent[0]["name"]:
+            group = s.group(s.sent[0]["name"])
+            start = game.conditions.start_time - timedelta(minutes=50)
+            now = state(game, 50, start=start + timedelta(seconds=1510), groups=[group])
+            s.a._next(event("state", now))
+            timer.stop()
+
+    timer = QTimer()
+    timer.timeout.connect(go_on)  # type: ignore[attr-defined]
+    timer.start(50)
+    mission.continue_()
+    assert not s.busy()
+    w.wait_for(lambda: len(s.commands.loads) == 1)
+    assert game.blue.ato.packages == [s.package]
+    assert s.package.need is not None and s.package.need != s.need
+    assert s.flight.launched and s.flight.live_group_name is not None
+
+
+def test_no_save_halfway(
+    app: Any,  # noqa: F811
+    serve: Callable[..., FakeCompanion],
+    main_window: Callable[..., QLiberationWindow],  # noqa: F811
+    game: Game,  # noqa: F811
+    commands: FakeCommands,  # noqa: F811
+    boxes: Boxes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Neither by hand nor by itself while the group is out of the mission."""
+    use_commands(monkeypatch, commands)
+    monkeypatch.setattr(dynamicautosave, "QUIT_WAIT_S", 0.2)
+    commands.despawn_gate = gate = threading.Event()
+    commands.groups["LIVE 1"] = 2
+    commands.statuses = ["spawned"]
+    plane = {"type": "F-16C_50", "x": 0, "y": 0, "alt": 7000, "spd": 200, "inAir": True}
+    planes = [{"name": f"LIVE 1-{n}", **plane} for n in (1, 2)]
+    group = {"name": "LIVE 1", "cat": 0, "side": 2, "units": planes}
+    shown = event("state", state(game, 1, groups=[group]))
+    fake = serve([shown, threading.Event()])
+    win = main_window(fake, game)
+    pumped_until(app, lambda: following(game) and game.live.cursor == 0)
+    pumped_until(app, lambda: win.flight_launcher.receiving)
+    flight = launched_flight(game)
+    needs = find_needs(game, BLUE, game.conditions.start_time)
+    caps = [n for n in needs if n.key.kind is NeedKind.CAP]
+    flight.package.need = caps[0].key
+    flight.set_flight_type(FlightType.BARCAP)
+    game.savepath = str(tmp_path / "by-hand.retribution")
+    # No preferences of the user are written.
+    monkeypatch.setattr(liberation_install, "setup_last_save_file", lambda _path: None)
+    monkeypatch.setattr(liberation_install, "save_config", lambda: None)
+    autosave = mtime(persistency.dynamic_autosave_path())
+
+    redirector_ = win.war_commander.redirector
+    assert redirector_.to_cap(flight, caps[1]) is None
+    win.saveGame()
+    assert boxes.shown[-1][:2] == ("warning", "Not saved")
+    assert not Path(game.savepath).exists()
+    win.dynamic_autosave.autosave_now()
+    assert mtime(persistency.dynamic_autosave_path()) == autosave
+
+    gate.set()
+    monkeypatch.setattr(dynamicautosave, "QUIT_WAIT_S", 5)
+    win.saveGame()
+    assert Path(game.savepath).exists() and len(commands.requests) == 1
+    assert flight.live_group_name == commands.requests[0][0]["name"]
 
 
 def test_window_shows_the_general(

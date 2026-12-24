@@ -139,6 +139,7 @@ from game.server import EventStream
 from game.sim.gameupdateevents import GameUpdateEvents
 from game.theater.controlpoint import Airfield
 from game.warcommander.limit import end_standby, may_begin
+from game.warcommander.redirect import Redirect
 from qt_ui import liberation_install
 from qt_ui.companionlinkcontroller import CompanionLinkController
 from qt_ui.useredits import not_the_users
@@ -178,6 +179,13 @@ def flight_locked(flight: Flight, launcher: Optional[FlightLauncher] = None) -> 
         return True
     launcher = launcher or FlightLauncher.current()
     return launcher is not None and launcher.is_busy(flight)
+
+
+def being_redirected(flight: Flight) -> bool:
+    """Whether the flight, launched already, gets new orders just now (by the
+    `Redirector`): then nobody else takes or changes it."""
+    launcher = FlightLauncher.current()
+    return launcher is not None and flight in launcher.redirecting
 
 
 def package_locked(package: Package, launcher: Optional[FlightLauncher] = None) -> bool:
@@ -222,7 +230,9 @@ class FlightLauncher(QObject):
     ) -> None:
         super().__init__(parent)
         FlightLauncher._current = self
-        self._link = link
+        self.link = link
+        #: The flights that get new orders, kept by the `Redirector`.
+        self.redirecting: set[Flight] = set()
         self.confirm_warn_s = CONFIRM_WARN_S
         self.confirm_cap_s = CONFIRM_CAP_S
         self.confirm_poll_s = CONFIRM_POLL_S
@@ -459,11 +469,7 @@ class FlightLauncher(QObject):
         self.launch_started.emit(flight)
 
         mission = (snapshot.boot, snapshot.session)
-        if mission != self._mission:
-            self._forget_mission()
-            self._mission = mission
-            for _, reservation in _reservations(game, mission):
-                self._ids.above(reservation.group_id)
+        self._enter_mission(game, mission)
         held = self._held_names()
         try:
             start_type, plan = self._plan_start(game, flight, snapshot, held)
@@ -534,6 +540,44 @@ class FlightLauncher(QObject):
         )
         worker.start()
 
+    def request_for(
+        self,
+        game: Game,
+        redirect: Redirect,
+        snapshot: LiveSnapshot,
+        now: datetime,
+        model_time: float,
+    ) -> SpawnRequest:
+        """The group of a flight with its new orders, ready to be sent, under an id
+        and a name that nothing in the mission has. The flight is as before
+        afterwards."""
+        flight = redirect.flight
+        self._enter_mission(game, (snapshot.boot, snapshot.session))
+        held = self._held_names()
+        with redirect.in_place():
+            generated = generate_flight_table(
+                game, flight, now, resumed=redirect.resumed
+            )
+            self._reserve(game, flight, generated, snapshot, held)
+            request = prepare_spawn(
+                generated,
+                flight=flight,
+                snapshot=snapshot,
+                ids=self._ids,
+                model_time=model_time,
+            )
+        self._sent_names.add(request.name)
+        return request
+
+    def _enter_mission(self, game: Game, mission: tuple[str, int]) -> None:
+        """Another mission than before starts the ids, names and claims afresh."""
+        if mission == self._mission:
+            return
+        self._forget_mission()
+        self._mission = mission
+        for _, reservation in _reservations(game, mission):
+            self._ids.above(reservation.group_id)
+
     def _reserve(
         self,
         game: Game,
@@ -589,11 +633,7 @@ class FlightLauncher(QObject):
         before the spawn is sent: a plane may still stand on the spot.
 
         Once the companion has accepted the spawn it holds it, so the flight
-        stays busy while the worker follows it, up to `cap_s` in all: through
-        a spawn still waiting (logged after `warn_s`) and through errors that
-        may pass (no answer, 5xx, 404, 408, 429). Only a `failed` or
-        `despawned` spawn fails it plainly; whatever else ends it unconfirmed
-        says the spawn may still appear.
+        stays busy while the worker follows it (`follow_spawn`).
         """
         commands = CompanionCommands(address, token)
         try:
@@ -602,69 +642,10 @@ class FlightLauncher(QObject):
             self._spawn_done.emit(epoch, flight, None, _text(e), False)
             return
         self._spawn_asked.emit(epoch, spawn_id)
-
-        asked = time.monotonic()
-        warned = False
-        last = "waiting"
-        seen: set[str] = set()
-        while True:
-            elapsed = time.monotonic() - asked
-            left = cap_s - elapsed
-            if left <= 0:
-                error = (
-                    f"spawn {spawn_id} was not confirmed within {cap_s:g} s "
-                    f"(last: {last}); it may still appear in the mission"
-                )
-                self._spawn_done.emit(epoch, flight, spawn_id, error, True)
-                return
-            if not warned and elapsed >= warn_s:
-                warned = True
-                log.warning(
-                    "Launch: %r (spawn %s) not spawned after %g s (last: %s); "
-                    "following it up to %g s",
-                    request.name,
-                    spawn_id,
-                    warn_s,
-                    last,
-                    cap_s,
-                )
-            step = left if warned else min(left, warn_s - elapsed)
-            try:
-                commands.wait_spawned(spawn_id, limit=max(step, 0.0), poll=poll_s)
-            except SpawnFailed as e:
-                self._spawn_done.emit(epoch, flight, spawn_id, _text(e), False)
-                return
-            except SpawnPending as e:
-                last = f"still {e.last_status}"
-                continue
-            except CommandError as e:
-                if not _transient(e):
-                    error = (
-                        f"spawn {spawn_id} was not confirmed ({_text(e)}); "
-                        "it may still appear in the mission"
-                    )
-                    self._spawn_done.emit(epoch, flight, spawn_id, error, True)
-                    return
-                last = _text(e)
-                if last not in seen:
-                    seen.add(last)
-                    log.warning(
-                        "Launch: following spawn %s of %r: %s; trying again",
-                        spawn_id,
-                        request.name,
-                        last,
-                    )
-                time.sleep(min(poll_s, max(cap_s - (time.monotonic() - asked), 0)))
-                continue
-            except Exception as e:
-                error = (
-                    f"spawn {spawn_id} was not confirmed ({_text(e)}); "
-                    "it may still appear in the mission"
-                )
-                self._spawn_done.emit(epoch, flight, spawn_id, error, True)
-                return
-            self._spawn_done.emit(epoch, flight, spawn_id, None, False)
-            return
+        error, unconfirmed = follow_spawn(
+            commands, spawn_id, request.name, warn_s, cap_s, poll_s
+        )
+        self._spawn_done.emit(epoch, flight, spawn_id, error, unconfirmed)
 
     @Slot(int, str)
     def _on_spawn_asked(self, epoch: int, spawn_id: str) -> None:
@@ -673,11 +654,7 @@ class FlightLauncher(QObject):
         game = self._game
         if epoch != self._epoch or game is None:
             return
-        match = SPAWN_ID.fullmatch(spawn_id)
-        if match is None:
-            log.warning("Launch: spawn id %r is not s-<n>; not recorded", spawn_id)
-            return
-        game.live.spawn_asked(int(match.group(1)))
+        record_spawn(game, spawn_id)
 
     @Slot(object, object, object, object, object)
     def _on_spawn_done(
@@ -844,6 +821,80 @@ class FlightLauncher(QObject):
         self._status = status
         if self.receiving != was:
             self.receiving_changed.emit(self.receiving)
+
+
+def record_spawn(game: Game, spawn_id: str) -> None:
+    """The companion accepted a spawn for the game: its live record has the id."""
+    match = SPAWN_ID.fullmatch(spawn_id)
+    if match is None:
+        log.warning("Launch: spawn id %r is not s-<n>; not recorded", spawn_id)
+        return
+    game.live.spawn_asked(int(match.group(1)))
+
+
+def follow_spawn(
+    commands: CompanionCommands,
+    spawn_id: str,
+    name: str,
+    warn_s: float,
+    cap_s: float,
+    poll_s: float,
+) -> tuple[Optional[str], bool]:
+    """On a worker thread: follows an accepted spawn of the group `name` to
+    `spawned`, up to `cap_s` in all: through a spawn still waiting (logged after
+    `warn_s`) and through errors that may pass (no answer, 5xx, 404, 408, 429).
+
+    What went wrong, None when it is spawned, and whether the group may still
+    appear in the mission: only a `failed` or `despawned` spawn is sure not to.
+    """
+    asked = time.monotonic()
+    warned = False
+    last = "waiting"
+    seen: set[str] = set()
+    while True:
+        elapsed = time.monotonic() - asked
+        left = cap_s - elapsed
+        if left <= 0:
+            return (
+                f"spawn {spawn_id} was not confirmed within {cap_s:g} s "
+                f"(last: {last}); it may still appear in the mission"
+            ), True
+        if not warned and elapsed >= warn_s:
+            warned = True
+            log.warning(
+                "Launch: %r (spawn %s) not spawned after %g s (last: %s); "
+                "following it up to %g s",
+                name,
+                spawn_id,
+                warn_s,
+                last,
+                cap_s,
+            )
+        step = left if warned else min(left, warn_s - elapsed)
+        try:
+            commands.wait_spawned(spawn_id, limit=max(step, 0.0), poll=poll_s)
+        except SpawnFailed as e:
+            return _text(e), False
+        except SpawnPending as e:
+            last = f"still {e.last_status}"
+        except Exception as e:
+            if not isinstance(e, CommandError) or not _transient(e):
+                return (
+                    f"spawn {spawn_id} was not confirmed ({_text(e)}); "
+                    "it may still appear in the mission"
+                ), True
+            last = _text(e)
+            if last not in seen:
+                seen.add(last)
+                log.warning(
+                    "Launch: following spawn %s of %r: %s; trying again",
+                    spawn_id,
+                    name,
+                    last,
+                )
+            time.sleep(min(poll_s, max(cap_s - (time.monotonic() - asked), 0)))
+        else:
+            return None, False
 
 
 def _reservations(

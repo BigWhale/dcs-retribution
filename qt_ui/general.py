@@ -54,7 +54,13 @@ from game.warcommander.decide import AtoPort
 from game.warcommander.general import Exchange, GeneralEvent, GeneralState
 from game.warcommander.limit import mode_of
 from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
-from game.warcommander.orders import carry_out, intercept, read_answer
+from game.warcommander.orders import (
+    RedirectPort,
+    carry_out,
+    intercept,
+    read_answer,
+    redirect,
+)
 from game.warcommander.planner import Size, side_name
 from game.warcommander.report import answer_schema, system_text, write_report
 from game.warcommander.watch import WarWatch
@@ -122,11 +128,16 @@ class General(QObject):
     _asked = Signal(object, object, str, float)
 
     def __init__(
-        self, ato_port: Callable[[Player], AtoPort], parent: Optional[QObject] = None
+        self,
+        ato_port: Callable[[Player], AtoPort],
+        redirector: RedirectPort,
+        parent: Optional[QObject] = None,
     ) -> None:
-        """`ato_port` gives the way to change a side's ATO."""
+        """`ato_port` gives the way to change a side's ATO, `redirector` gives CAPs in
+        the air new orders."""
         super().__init__(parent)
         self._ato_port = ato_port
+        self._redirector = redirector
         self._game: Optional[Game] = None
         self._sides: dict[Player, _Side] = {}
         # Also those of a game or mission that is gone: one at a time a side.
@@ -221,7 +232,7 @@ class General(QObject):
             except Exception:
                 log.exception(f"Commander: {_name(player)}: the look failed")
         if call is not None:
-            return call.ended and self._end(call, side, now, launching)
+            return call.ended and self._end(call, side, now, snapshot, launching)
         reason = self._why_ask(player, side, state, now)
         if reason is None:
             return False
@@ -261,7 +272,7 @@ class General(QObject):
         started = time.perf_counter()
         try:
             tracker = side.watch.tracker
-            menu = build_menu(game, player, now, launching, tracker.raids)
+            menu = build_menu(game, player, now, launching, tracker.raids, snapshot)
             if not menu.lines:
                 side.not_before = now + ASK_INTERVAL
                 log.info(
@@ -360,6 +371,7 @@ class General(QObject):
         call: _Call,
         side: _Side,
         now: datetime,
+        snapshot: LiveSnapshot,
         launching: Collection[Flight],
     ) -> bool:
         """Carries out the call's answer, or has the fixed order stand in. Whether
@@ -376,9 +388,14 @@ class General(QObject):
         ato = self._ato_port(player)
 
         def act(line: MenuLine, size: Size) -> str:
+            raids = side.watch.tracker.raids
+            if line.verb in (Verb.REDIRECT_RAID, Verb.REDIRECT_CAP):
+                port = self._redirector
+                return redirect(
+                    call.game, player, now, line, snapshot, ato, raids, port
+                )
             if line.verb is not Verb.INTERCEPT or line.raid is None:
                 raise ValueError(f"no order for {line.verb.name}")
-            raids = side.watch.tracker.raids
             return intercept(call.game, player, now, line.raid, size, ato, raids)
 
         started = time.perf_counter()

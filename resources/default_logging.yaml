@@ -68,6 +68,9 @@ loggers:
   qt_ui.general:
     # One line per call of a side's general, and when the fixed order stands in.
     level: INFO
+  qt_ui.redirector:
+    # A few lines per CAP in the air that gets new orders, and its failures.
+    level: INFO
   qt_ui.flightremover:
     # One or two lines per flight removed from the running mission.
     level: INFO

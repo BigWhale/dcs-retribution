@@ -10,7 +10,8 @@ Continue's, while a mission runs that is not followed (another one, a
 mismatch, the campaign's loaded again, one picked up and still checked),
 that everything in it since the save is lost.
 
-Continue writes from everything known: once the user agreed, it takes in what
+Continue writes from everything known: once the user agreed, it waits for a CAP that
+is being redirected (at most `REDIRECT_WAIT_S`), takes in what
 the window has queued (a hello, entries; not the user's input), starts the
 crashed mission's replay when it was deferred (`start_replay`: nothing showed
 whether the save's mission still runs) and waits while it drains
@@ -71,6 +72,7 @@ from game.companionlink.snapshot import LiveSnapshot
 from game.profiling import logged_duration
 from qt_ui import liberation_install
 from qt_ui.companionlinkcontroller import CompanionLinkController
+from qt_ui.dynamicautosave import wait_while
 from qt_ui.models import GameModel
 from qt_ui.simcontroller import SimController
 from qt_ui.windows.GameUpdateSignal import GameUpdateSignal
@@ -86,6 +88,9 @@ LOAD_TIMEOUT_S = 12.0
 WAIT_CHECK_MS = 1_000
 #: How long Continue waits for a crashed mission's replay, in seconds.
 REPLAY_WAIT_S = 10.0
+#: How long Continue waits for a CAP that gets new orders to be back in the mission and
+#: in a snapshot, in seconds.
+REDIRECT_WAIT_S = 20.0
 
 #: The end of every dialog that loads a mission.
 _DROPPED = "The mission running on the server ends; players go back to slot selection."
@@ -108,12 +113,15 @@ class CampaignMission(QObject):
         companion_link: CompanionLinkController,
         parent: Optional[QObject] = None,
         clock: Callable[[], float] = time.monotonic,
+        redirecting: Callable[[], bool] = lambda: False,
     ) -> None:
+        """`redirecting` says whether a CAP in the air gets new orders just now."""
         super().__init__(parent)
         self.game_model = game_model
         self.sim_controller = sim_controller
         self.companion_link = companion_link
         self._clock = clock
+        self._redirecting = redirecting
         self._game: Optional[Game] = None
         # The file asked to load, until its mission comes or the wait ends.
         self._loading: Optional[str] = None
@@ -192,6 +200,12 @@ class CampaignMission(QObject):
         tick = game.live.tick
         if not self._confirm_continue(game, tick):
             return
+        if not wait_while(self._redirecting, REDIRECT_WAIT_S):
+            log.warning(
+                "Continue: a flight is still being redirected after %.0f s; it may "
+                "start again from its field",
+                REDIRECT_WAIT_S,
+            )
         self._wait_for_replay(game)
         path = persistency.dynamic_mission_path(datetime.now())
         with logged_duration("Continuing dynamic campaign"):

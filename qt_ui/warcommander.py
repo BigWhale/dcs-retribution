@@ -15,7 +15,7 @@ its orders in `General` (`qt_ui.general`), at each check before the passes. Whil
 in command the side has only staff passes, at the regular times, none because the war
 changed. While its fixed order stands in (`General.in_command` is False) it has all of
 the fixed order's passes, the first one at once. What the launches and removals below
-come to, the general is told (`General.note`).
+come to, and a redirect that fails, the general is told (`General.note`).
 
 A pass runs only while the campaign's own mission is followed, the link receives,
 the mission's time is known, planning is open (`planning_locked`) and no entry of
@@ -47,9 +47,11 @@ Each new snapshot is searched for commander flights that never got off the groun
 they are removed from the mission (`FlightRemover`), or they would hold their places
 under the limit for good. One that cannot be removed is tried again after
 `RETRY_AFTER`, also when the snapshots do not show it any more: the answer to the
-first try may be all that was lost. Every check also frees the aircraft of both sides
-whose turnaround is over, those of flights planned by hand too, whether or not a
-commander is switched on.
+first try may be all that was lost. A CAP that a redirect may have left without a
+group (`Redirector.unsure`) is removed when the first snapshot read after that does not
+show it. A flight being redirected is left alone. Every check also frees the aircraft of
+both sides whose turnaround is over, those of flights planned by hand too, whether or
+not a commander is switched on.
 
 A commander that is switched off cancels and removes nothing. Its packages go on:
 they are still held to the limit, released when they fit, and a failed launch is
@@ -89,14 +91,13 @@ from game.companionlink.flightstatus import (
     FlightStatus,
     GroundWatch,
     astray,
+    oldest_read,
     status_of,
     stuck,
 )
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.snapshot import LiveSnapshot
-from game.server import EventStream
 from game.settings import CommanderMode
-from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.warcommander.decide import COOLDOWN, run_pass
 from game.warcommander.limit import (
@@ -114,7 +115,9 @@ from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
 from qt_ui.general import General
 from qt_ui.livelosses import LiveLosses, shown_in_dialog
+from qt_ui.modelato import ModelAto, show_moved
 from qt_ui.models import AtoModel, GameModel, PackageModel
+from qt_ui.redirector import Redirector
 
 log = logging.getLogger(__name__)
 
@@ -203,7 +206,12 @@ class WarCommander(QObject):
         super().__init__(parent)
         self._launcher = launcher
         self._remover = remover
-        self.general = General(lambda player: _ModelAto(self._ato_model(player)), self)
+        self.redirector = Redirector(launcher, losses, remover, self)
+        self.redirector.done.connect(self._on_redirected)
+        self.redirector.unsure.connect(self._on_unsure)
+        self.general = General(
+            lambda player: ModelAto(self._ato_model(player)), self.redirector, self
+        )
         self._game_model: Optional[GameModel] = None
         self._game: Optional[Game] = None
         # The mission (boot, session) the times below are for; None before the
@@ -223,6 +231,8 @@ class WarCommander(QObject):
         self._watch = GroundWatch()
         # Those found.
         self._removals: dict[Flight, _Removal] = {}
+        # Those that a redirect may have left without a group: since when, and why.
+        self._unsure: dict[Flight, tuple[datetime, str]] = {}
         remover.removed.connect(self._on_removed)
         remover.refused.connect(self._on_refused)
         losses.war_changed.connect(self._want_passes)
@@ -236,6 +246,7 @@ class WarCommander(QObject):
         Another game starts the times afresh."""
         self._game_model = game_model
         self.general.set_game(game_model)
+        self.redirector.set_game(game_model)
         game = game_model.game
         if game is self._game:
             return
@@ -245,6 +256,7 @@ class WarCommander(QObject):
         self._flights = []
         self._retries = {}
         self._removals = {}
+        self._unsure = {}
         if game is not None and game.dynamic_campaign:
             self._flights = _flights(game)
             self._timer.start()
@@ -254,6 +266,7 @@ class WarCommander(QObject):
     def stop(self) -> None:
         """Stops checking: the window closes."""
         self._timer.stop()
+        self.redirector.stop()
 
     @Slot()
     def check(self) -> None:
@@ -343,7 +356,7 @@ class WarCommander(QObject):
         if game is None or not game.dynamic_campaign:
             return
         side = game.war.side(player)
-        port = _ModelAto(self._ato_model(player))
+        port = ModelAto(self._ato_model(player))
         for package in list(game.coalition_for(player).ato.packages):
             need = package.need
             if need is None or not side.forbids(need):
@@ -391,6 +404,7 @@ class WarCommander(QObject):
             self._mission = game.live.current
             self._retries = {}
             self._removals = {}
+            self._unsure = {}
             self._times = {
                 Player.RED: _Times(now),
                 Player.BLUE: _Times(now + BLUE_AFTER),
@@ -414,6 +428,7 @@ class WarCommander(QObject):
             return
         self._searched = snapshot
         self._watch.follow(game, snapshot)
+        read = oldest_read(snapshot)
         for player in self._times:
             if not switched_on(game, player):
                 continue
@@ -421,6 +436,15 @@ class WarCommander(QObject):
                 if package.need is None or shown_in_dialog(package):
                     continue
                 for flight in package.flights:
+                    if self.redirector.is_busy(flight):
+                        self._removals.pop(flight, None)
+                        continue
+                    if flight in self._unsure:
+                        since, why_unsure = self._unsure[flight]
+                        if read is None or read <= since:
+                            continue
+                        del self._unsure[flight]
+                        self._removals[flight] = _Removal(why_unsure, now)
                     before = self._removals.get(flight)
                     why = _why_remove(game, flight, snapshot, self._watch, before, now)
                     if why is None:
@@ -455,6 +479,18 @@ class WarCommander(QObject):
             self._tell(
                 flight, need, f"{removal.why}, and cannot be removed from the mission"
             )
+
+    @Slot(object, str)
+    def _on_redirected(self, flight: Flight, why_not: str) -> None:
+        need = flight.package.need
+        if why_not and need is not None:
+            self._tell(flight, need, f"was not redirected: {why_not}")
+
+    @Slot(object, str)
+    def _on_unsure(self, flight: Flight, why: str) -> None:
+        now = LiveStateContext.clock().now()
+        if now is not None:
+            self._unsure[flight] = now, why
 
     def _tell(self, flight: Flight, need: NeedKey, what: str) -> None:
         """The flight's general is told what came of it."""
@@ -503,7 +539,7 @@ class WarCommander(QObject):
             left_alone=in_dialog,
             retrying=retrying,
         ):
-            _show_moved(ato_model, tots)
+            show_moved(ato_model, tots)
 
     def _end_long_standby(self, game: Game, player: Player, now: datetime) -> None:
         if not switched_on(game, player):
@@ -592,7 +628,7 @@ class WarCommander(QObject):
         need = package.need
         assert need is not None
         ato_model = self._ato_model(player)
-        port = _ModelAto(ato_model)
+        port = ModelAto(ato_model)
         if not port.may_change(package):
             return
         side = game.war.side(player)
@@ -627,12 +663,12 @@ class WarCommander(QObject):
                 game,
                 player,
                 now,
-                _ModelAto(ato_model),
+                ModelAto(ato_model),
                 self._launcher.busy_flights(),
                 why,
                 staff=self.general.in_command(player),
             )
-            _show_moved(ato_model, tots)
+            show_moved(ato_model, tots)
         except Exception:
             log.exception(f"Commander: the pass of {player.name.lower()} failed")
             return
@@ -675,45 +711,6 @@ def _logged(step: str) -> Iterator[None]:
         yield
     except Exception:
         log.exception(f"Commander: {step} failed")
-
-
-class _ModelAto:
-    """A side's ATO as a pass changes it (`AtoPort`): through its Qt model, the
-    map told."""
-
-    def __init__(self, model: AtoModel) -> None:
-        self._model = model
-
-    def add(self, package: Package) -> None:
-        with EventStream.event_context() as events:
-            for flight in package.flights:
-                events.new_flight(flight)
-        self._model.add_package(package)
-
-    def may_change(self, package: Package) -> bool:
-        return not shown_in_dialog(package)
-
-    def cancel(self, package: Package) -> bool:
-        if not self.may_change(package):
-            return False
-        # Gives back what its flights hold, and sends them to the map as deleted.
-        self._model.cancel_or_abort_package(package)
-        return True
-
-
-def _show_moved(ato_model: AtoModel, tots: list[tuple[Package, datetime]]) -> None:
-    """Redraws the ATO's rows, and those packages a pass gave another time over
-    target (`tots` has the times before it), also on the map."""
-    in_ato = {id(package) for package in ato_model.ato.packages}
-    events = GameUpdateEvents()
-    for package, tot in tots:
-        if id(package) in in_ato and package.time_over_target != tot:
-            package_model: PackageModel = ato_model.package_models.acquire(package)
-            package_model.update_tot()
-            events.update_flights_in_package(package)
-    if not events.empty:
-        EventStream.put_nowait(events)
-    ato_model.on_sim_update(GameUpdateEvents())
 
 
 def switched_on(game: Game, player: Player) -> bool:

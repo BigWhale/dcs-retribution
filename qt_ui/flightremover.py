@@ -27,6 +27,7 @@ from game.ato.flight import Flight
 from game.companionlink.commands import CompanionCommands
 from game.companionlink.flightstatus import launched_as
 from qt_ui import liberation_install
+from qt_ui.flightlauncher import being_redirected
 
 if TYPE_CHECKING:
     # Not at run time: it imports the dialogs, whose flight list imports this.
@@ -73,13 +74,14 @@ class FlightRemover(QObject):
 
     def may_remove(self, flight: Flight) -> bool:
         """Whether the flight is in the ATO and launched into the mission followed
-        now, and not being removed."""
+        now, and neither being removed nor redirected."""
         game = flight.coalition.game
         return (
             game.dynamic_campaign
             and flight.launched
             and flight.live_group_name is not None
             and flight not in self._in_progress
+            and not being_redirected(flight)
             and game.live.following_own_mission
             and any(f is flight for f in flight.package.flights)
         )

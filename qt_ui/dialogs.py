@@ -5,7 +5,7 @@ from typing import Optional
 from game import Game
 from game.ato.flight import Flight
 from game.theater.missiontarget import MissionTarget
-from .flightlauncher import flight_locked
+from .flightlauncher import being_redirected, flight_locked
 from .models import GameModel, PackageModel
 from .useredits import watch
 from .windows.mission.QEditFlightDialog import QEditFlightDialog
@@ -65,9 +65,12 @@ class Dialog:
     def open_edit_package_dialog(cls, package_model: PackageModel):
         """Opens the dialog to edit the given package.
 
-        Not while planning is locked (`planning_locked`).
+        Not while planning is locked (`planning_locked`), nor for the few seconds
+        that a flight of it is redirected.
         """
-        if cls._planning_locked():
+        if cls._planning_locked() or any(
+            being_redirected(flight) for flight in package_model.flights
+        ):
             return
         cls.edit_package_dialog = QEditPackageDialog(cls.game_model, package_model)
         cls.edit_package_dialog.show()

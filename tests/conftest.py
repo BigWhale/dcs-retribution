@@ -381,6 +381,8 @@ class FakeCommands:
         self.groups: dict[str, int] = {}
         #: The status every POST /v1/despawn answers with an error, or None.
         self.despawn_refuse: Optional[int] = None
+        #: POST /v1/despawn answers only once this is set, if there is one.
+        self.despawn_gate: Optional[threading.Event] = None
         #: The bodies and headers of POST /v1/despawn, in order.
         self.despawns: list[tuple[dict[str, Any], dict[str, str]]] = []
         #: The spawns GET /v1/spawns lists.
@@ -568,6 +570,10 @@ class FakeCommands:
             def despawn(self, body: dict[str, Any]) -> None:
                 with fake.lock:
                     fake.despawns.append((body, dict(self.headers)))
+                    gate = fake.despawn_gate
+                if gate is not None:
+                    gate.wait(10)
+                with fake.lock:
                     refuse = fake.despawn_refuse
                     name = str(body.get("name"))
                     units = None if refuse else fake.groups.pop(name, None)

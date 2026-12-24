@@ -5,12 +5,12 @@ While the campaign's own mission is followed (a link runs and
 `game.live.following_own_mission`), the game is autosaved every `AUTOSAVE_S`
 into its rolling autosave (`persistency.autosave`, written whole or not at
 all). The time counts from when the game is set on screen or from the last
-autosave here. While a flight is launching or being removed (`busy`) the
+autosave here. While a flight is launching, being removed or redirected (`busy`) the
 autosave waits `RETRY_S` and tries again. The timer runs on the GUI thread, so
 the game does not change while it is pickled.
 
 A campaign that has begun is also autosaved at once, whatever mission is
-followed: after each launch or removal (`autosave_now`; skipped while another
+followed: after each launch, removal or redirect (`autosave_now`; skipped while another
 flight is on its way in or out, the timer then trying `RETRY_S` later) and when
 the main window closes (`autosave_on_quit`; a launch on its way is waited for
 up to `QUIT_WAIT_S`, then the autosave is written anyway). So an accidental
@@ -44,6 +44,18 @@ CHECK_INTERVAL_MS = 10_000
 QUIT_WAIT_S = 10.0
 #: How often the wait on quit looks again, in seconds.
 QUIT_POLL_S = 0.05
+
+
+def wait_while(busy: Callable[[], bool], limit: float) -> bool:
+    """Waits up to `limit` seconds while `busy`, the Qt events processed meanwhile (but
+    the user's input). Whether it is over."""
+    end = time.monotonic() + limit
+    while busy() and time.monotonic() < end:
+        QCoreApplication.processEvents(
+            QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
+        )
+        time.sleep(min(QUIT_POLL_S, max(end - time.monotonic(), 0.0)))
+    return not busy()
 
 
 class DynamicAutosave(QObject):
@@ -128,13 +140,7 @@ class DynamicAutosave(QObject):
             )
             return False
         limit = QUIT_WAIT_S if wait_s is None else wait_s
-        end = time.monotonic() + limit
-        while self._busy() and time.monotonic() < end:
-            QCoreApplication.processEvents(
-                QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents
-            )
-            time.sleep(min(QUIT_POLL_S, max(end - time.monotonic(), 0.0)))
-        if self._busy():
+        if not wait_while(self._busy, limit):
             log.warning(
                 f"Autosave: a flight is still launching after {limit:g} s; "
                 "saving anyway"

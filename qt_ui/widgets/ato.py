@@ -41,7 +41,12 @@ from game.server import EventStream
 from game.sim import GameUpdateEvents
 from .QLabeledWidget import QLabeledWidget
 from ..delegates import TwoColumnRowDelegate
-from ..flightlauncher import FlightLauncher, flight_locked, package_locked
+from ..flightlauncher import (
+    FlightLauncher,
+    being_redirected,
+    flight_locked,
+    package_locked,
+)
 from ..flightremover import FlightRemover
 from ..models import AtoModel, GameModel, NullListModel, PackageModel
 
@@ -194,6 +199,8 @@ class QFlightList(QListView):
             return
         assert self.package_model is not None
         flight = self.package_model.flight_at_index(index)
+        if being_redirected(flight):
+            return
         try:
             clone = Flight.clone_flight(flight)
         except ValueError as ve:
