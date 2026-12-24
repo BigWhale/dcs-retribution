@@ -850,6 +850,59 @@ def test_redirect_failures_of_the_spawn(
     assert len(s.sent) == 2
 
 
+@pytest.mark.parametrize("log", ["in time", "too late", "mission gone", "game gone"])
+def test_loss_just_before_the_removal(
+    on_station: OnStation,
+    game: Game,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    log: str,
+) -> None:
+    """The mission has one aircraft less than the event log says: it is not brought
+    back, and it is a loss whenever the log has it."""
+    monkeypatch.setattr(redirector, "DEATHS_WITHIN_S", 1 if log == "too late" else 5)
+    s, flight = on_station, on_station.flight
+    squadron = flight.squadron
+    owned, free = squadron.owned_aircraft, squadron.untasked_aircraft
+    _, second = game.live.name_map.flight_units(flight)
+    first_pilot, second_pilot = flight.roster.iter_pilots()
+    assert second_pilot is not None
+    s.commands.groups[s.name] = 1
+    s.order()
+    s.gate.set()
+    s.a.w.wait_for(lambda: not _redirecting())
+    s.a.w.pump()
+    assert s.busy() and not s.sent and flight.live_group_name == s.name
+
+    if log == "mission gone":
+        s.a._next(event("state", state(game, 9, boot="b2", own=False)))
+    elif log == "game gone":
+        other = save_and_load(game, tmp_path / "other.retribution")
+        s.a.commander.set_game(GameModel(other, SimController(other)))
+    if log != "in time":
+        s.a.w.wait_for(lambda: not s.busy())
+        s.a.w.pump()
+        assert not s.sent and not _redirecting()
+    if log.endswith("gone"):
+        assert s.package.flights == [flight] and s.package.need == s.need
+        return
+    if log == "too late":
+        assert not game.blue.ato.packages and squadron.owned_aircraft == owned
+
+    s.a.entries(entry(1, "dead", unit={"name": second, "type": "Plane", "side": 2}))
+    if log == "in time":
+        s.a.w.wait_for(lambda: len(s.sent) == 1)
+        [unit] = units(s.sent[0]["group"])
+        assert unit["alt"] == 7000, "the first one"
+        assert list(flight.roster.iter_pilots()) == [first_pilot]
+        assert squadron.untasked_aircraft == free
+    else:
+        assert squadron.untasked_aircraft == free + 1
+        assert s.told().count("was not redirected: ") == 1
+    assert squadron.owned_aircraft == owned - 1
+    assert not second_pilot.alive and len(s.sent) == (log == "in time")
+
+
 @pytest.mark.parametrize("there", [True, False])
 def test_redirect_not_confirmed(
     on_station: OnStation, game: Game, there: bool  # noqa: F811

@@ -7,7 +7,10 @@ route (`game.warcommander.redirect`). `to_raid` and `to_cap` begin that, or say 
 1. the new plan and the whole spawn request are made, on the GUI thread; the flight is
    as before afterwards;
 2. the group is removed (a worker thread). Unless the companion says that it was, the
-   flight goes on as before;
+   flight goes on as before. When it had fewer aircraft than the flight has, some were
+   lost just before, and the event log, read every second, may not say so yet: that is
+   waited for (`DEATHS_WITHIN_S`), or they would come back to life. In vain, nothing is
+   spawned, and the flight leaves the ATO as in 3;
 3. the flight gets its new orders and names, on the GUI thread, and its group is spawned
    and followed to `spawned` (a worker thread), as the launcher does. A spawn that is
    sure to have failed is tried once more after `RETRY_MS`, then the flight leaves the
@@ -34,6 +37,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -78,6 +82,11 @@ RETRY_MS = 5_000
 #: How long a snapshot with the new group is waited for, in milliseconds.
 SEEN_WITHIN_MS = 60_000
 
+#: How long the event log may take to say which aircraft the removed group had lost, in
+#: seconds, and how often that is looked for, in milliseconds.
+DEATHS_WITHIN_S = 5.0
+DEATHS_POLL_MS = 100
+
 _OTHER_MISSION = "its mission is not followed any more"
 
 
@@ -104,6 +113,10 @@ class _Order:
     plan: Redirect
     request: SpawnRequest
     begun_at: datetime
+    #: How many aircraft the removed group had, and until when the event log may say
+    #: which of the others are dead (`time.monotonic`).
+    removed: int = 0
+    counted_by: float = 0.0
     #: The flight has its new orders and names.
     applied: bool = False
     #: The companion has accepted the spawn.
@@ -122,8 +135,9 @@ class Redirector(QObject):
     #: A Flight that may have no group in the mission, and why.
     unsure = Signal(object, str)
 
-    # From a worker thread: (order, whether the group was removed, why not).
-    _removed = Signal(object, bool, str)
+    # From a worker thread: (order, how many aircraft the removed group had or None
+    # when it was not removed, why not).
+    _removed = Signal(object, object, str)
     # From a worker thread: (order, spawn id), as soon as the companion accepted it.
     _accepted = Signal(object, str)
     # From a worker thread: (order, a _Spawn, what went wrong).
@@ -253,23 +267,47 @@ class Redirector(QObject):
     def _remove(self, order: _Order, commands: CompanionCommands) -> None:
         """On a worker thread: removes the old group."""
         why = ""
+        units: Optional[int] = None
         try:
-            if commands.despawn(order.plan.old_name) is None:
+            units = commands.despawn(order.plan.old_name)
+            if units is None:
                 why = "it was not in the mission any more"
         except Exception as e:
             why = f"it could not be removed: {_text(e)}"
-        self._removed.emit(order, not why, why)
+        self._removed.emit(order, units, why)
 
-    @Slot(object, bool, str)
-    def _on_removed(self, order: _Order, removed: bool, why: str) -> None:
-        """Gives the flight its new orders and has its group spawned."""
+    @Slot(object, object, str)
+    def _on_removed(self, order: _Order, units: Optional[int], why: str) -> None:
         if not self._goes_on(order):
             return
         flight = order.flight
-        if not removed:
+        if units is None:
             self._end(order)
             self.unsure.emit(flight, f"gone when it was to be redirected ({why})")
             self._fail(flight, why)
+            return
+        order.removed = units
+        order.counted_by = time.monotonic() + DEATHS_WITHIN_S
+        self._apply_when_counted(order)
+
+    def _apply_when_counted(self, order: _Order) -> None:
+        """Once the event log has the aircraft that the removed group did not have any
+        more, gives the flight its new orders and has its group spawned."""
+        if not self._goes_on(order):
+            return
+        flight = order.flight
+        dead = order.game.live.dead
+        living = sum(unit.name not in dead for unit in order.plan.resumed.state.units)
+        if living > order.removed:
+            if time.monotonic() < order.counted_by:
+                QTimer.singleShot(
+                    DEATHS_POLL_MS, lambda: self._apply_when_counted(order)
+                )
+            else:
+                missing = living - order.removed
+                self._lose(
+                    order, f"{missing} of its aircraft were lost, not known which"
+                )
             return
         try:
             spawn = self._apply(order)
