@@ -26,10 +26,18 @@ from dcs.unittype import UnitType
 
 from game import Game
 from game.dcs.groundunittype import GroundUnitType
+from game.ground_forces.ai_ground_planner import reserve_armor_for
 from game.theater import ControlPoint, Player
 from game.transfers import submit_transfer
 from qt_ui.models import GameModel
 from qt_ui.widgets.QLabeledWidget import QLabeledWidget
+
+
+def transferable_units(game: Game, cp: ControlPoint) -> dict[GroundUnitType, int]:
+    """What can leave the base: in a dynamic campaign not its battle groups."""
+    if game.dynamic_campaign:
+        return reserve_armor_for(cp)
+    return cp.base.armor
 
 
 class TransferDestinationComboBox(QComboBox):
@@ -171,6 +179,8 @@ class ScrollingUnitTransferGrid(QFrame):
         self.cp = cp
         self.game_model = game_model
         self.transfers: Dict[Type[UnitType, int]] = defaultdict(int)
+        assert game_model.game is not None
+        self.transferable = transferable_units(game_model.game, cp)
 
         main_layout = QVBoxLayout()
 
@@ -180,7 +190,7 @@ class ScrollingUnitTransferGrid(QFrame):
         owner = cp.captured
         unit_types = set(self.game_model.game.faction_for(player=owner).ground_units)
         sorted_units = sorted(
-            {u for u in unit_types if self.cp.base.total_units_of_type(u)},
+            {u for u in unit_types if self.transferable.get(u)},
             key=lambda u: u.display_name,
         )
         for row, unit_type in enumerate(sorted_units):
@@ -211,7 +221,7 @@ class ScrollingUnitTransferGrid(QFrame):
         origin_inventory_layout = QHBoxLayout()
         exist.setLayout(origin_inventory_layout)
 
-        origin_inventory = self.cp.base.total_units_of_type(unit_type)
+        origin_inventory = self.transferable.get(unit_type, 0)
 
         unit_name = QLabel(f"<b>{unit_type.display_name}</b>")
         unit_name.setSizePolicy(
@@ -329,6 +339,15 @@ class NewUnitTransferDialog(QDialog):
         destination = self.dest_panel.current
         if destination is None:
             return
+        if not self.units_still_there():
+            QMessageBox.warning(
+                self,
+                "Transfer rejected",
+                f"{self.origin.name} no longer has all of these units in reserve. "
+                "Open the transfer window again.",
+                QMessageBox.StandardButton.Ok,
+            )
+            return
         self.submit_error = None
         submit_transfer(
             self.game_model,
@@ -343,6 +362,18 @@ class NewUnitTransferDialog(QDialog):
             # screen. Keep the dialog open so the operator can adjust it.
             return
         self.close()
+
+    def units_still_there(self) -> bool:
+        """In a dynamic campaign the reserve can shrink while the dialog is open."""
+        game = self.game_model.game
+        assert game is not None
+        if not game.dynamic_campaign:
+            return True
+        now = transferable_units(game, self.origin)
+        return all(
+            count <= now.get(unit_type, 0)
+            for unit_type, count in self.transfer_panel.transfers.items()
+        )
 
     def on_transfer_quantity_changed(self) -> None:
         has_transfer_items = any(self.transfer_panel.transfers.values())

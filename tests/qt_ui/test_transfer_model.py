@@ -1514,6 +1514,7 @@ def test_transfer_submit_authorization_failure_is_visible(
         current=object(), request_airlift=False
     )
     cast(Any, dialog).game_model = SimpleNamespace(
+        game=SimpleNamespace(dynamic_campaign=False),
         sim_controller=SimpleNamespace(current_time_in_sim=0),
         transfer_model=transfer_model,
     )
@@ -1546,6 +1547,7 @@ def test_transfer_submit_success_closes_dialog(
         current=object(), request_airlift=False
     )
     cast(Any, dialog).game_model = SimpleNamespace(
+        game=SimpleNamespace(dynamic_campaign=False),
         sim_controller=SimpleNamespace(current_time_in_sim=0),
         transfer_model=transfer_model,
     )

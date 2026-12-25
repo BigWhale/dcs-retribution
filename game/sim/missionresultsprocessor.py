@@ -365,8 +365,12 @@ class MissionResultsProcessor:
 
     def redeploy_units(self, cp: ControlPoint) -> None:
         """ "
-        Auto redeploy units to newly captured base
+        Auto redeploy units to newly captured base. Not in a dynamic campaign, where
+        its battle groups go there themselves.
         """
+        if self.game.dynamic_campaign:
+            return
+
         enemy_connected_cps = [
             ocp for ocp in cp.connected_points if cp.captured != ocp.captured
         ]

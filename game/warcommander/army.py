@@ -200,12 +200,17 @@ class Army:
 
     def join_small(self) -> None:
         """Puts the units of each battle group that got too small into the nearest
-        other one of its front, if there is one. They stay in their DCS groups."""
+        other one of its front, if there is one. One on its way joins only another on
+        its way. The units stay in their DCS groups."""
         for group in list(self.groups):
             front = group.front
             if group.support or front is None or group.fighting_units >= SMALLEST_GROUP:
                 continue
-            others = [g for g in self.at_front(front, group.player) if g is not group]
+            others = [
+                g
+                for g in self.at_front(front, group.player)
+                if g is not group and g.arrived == group.arrived
+            ]
             if not others:
                 continue
             nearest = min(others, key=lambda other: _distance(group, other))

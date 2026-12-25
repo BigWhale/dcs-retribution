@@ -7,16 +7,21 @@ from pathlib import Path
 from typing import Iterator
 
 import pytest
+from PySide6.QtWidgets import QApplication, QMessageBox, QPushButton
 from dcs.mapping import Point
 
 from game.data.units import UnitClass
 from game.dcs.groundunittype import GroundUnitType
 from game.game import Game
 from game.ground_forces.ai_ground_planner import reserve_armor_for
+from game.sim.missionresultsprocessor import MissionResultsProcessor
 from game.theater import ControlPoint, FrontLine
 from game.theater.player import Player
 from game.warcommander.army import BattleGroup
 from game.warcommander.tactics import weight
+from qt_ui.models import GameModel
+from qt_ui.simcontroller import SimController
+from qt_ui.windows.basemenu.NewUnitTransferDialog import NewUnitTransferDialog
 from tests.conftest import CAMPAIGN, new_game, save_and_load
 
 #: Bindersleben, red, has two fronts here.
@@ -114,6 +119,43 @@ def test_bought_units_count_towards_the_army(saved_games: Path) -> None:
     assert reserve_armor_for(many) == {tank: 20}
 
 
+def test_battle_groups_do_not_leave_with_the_reserve(
+    saved_games: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = QApplication.instance() or QApplication([])
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "warning", lambda _parent, _title, text, *_: warnings.append(text)
+    )
+    game = a_game(FULDA)
+    bases = {cp.name: cp for cp in game.theater.controlpoints}
+    base = bases["Schweinfurt"]
+    tank = a_tank(game, Player.BLUE)
+    only_has(base, {tank: 50})
+    begin(game)
+    army = game.war.army
+    model = GameModel(game, SimController(game))
+    dialogs = [NewUnitTransferDialog(model, base) for _ in range(2)]
+    for dialog in dialogs:
+        (add,) = [b for b in dialog.findChildren(QPushButton) if b.text() == "->"]
+        for _ in range(25):
+            add.click()
+        assert dialog.transfer_panel.transfers == {tank: 20}
+
+    for dialog in dialogs:
+        dialog.submit_button.click()
+
+    (transfer,) = game.blue.transfers.pending_transfers
+    assert transfer.units == {tank: 20}
+    assert len(warnings) == 1, "the second finds the reserve gone"
+    assert base.base.armor == army.count_at(base)
+
+    # The capture cheat's redeployment.
+    MissionResultsProcessor(game).redeploy_units(bases["Fulda"])
+    assert base.base.armor == army.count_at(base)
+    del app
+
+
 def test_fewer_groups_by_setting(saved_games: Path) -> None:
     game = a_game()
     game.settings.battle_groups_red = 2
@@ -163,6 +205,11 @@ def test_small_group_joins(saved_games: Path) -> None:
 
     survivors = left_with(small, 2, game)
     left_with(support, 1, game)
+    # Neither joins the other while only one of them is at the front.
+    small.arrived = False
+    army.join_small()
+    assert army.at_front(front, Player.BLUE) == [small, far, near]
+    small.arrived = True
     army.join_small()
 
     assert army.at_front(front, Player.BLUE) == [far, near]
