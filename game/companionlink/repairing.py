@@ -25,7 +25,7 @@ from dcs.unittype import StaticType
 
 from game.companionlink.captures import is_deleted
 from game.companionlink.commands import RepairRequest
-from game.companionlink.flightspawn import IdAllocator, plain, walk
+from game.companionlink.flightspawn import IdAllocator, plain, set_group_id
 from game.companionlink.livelosses import REBUILT
 from game.companionlink.snapshot import LiveSnapshot
 from game.missiongenerator.countryassigner import CountryAssigner
@@ -115,19 +115,12 @@ def _group(
     generator = _generator(game, group.ground_object, country, UnitMap())
     table = plain(generator.create_vehicle_group(name, units).dict())
 
-    table["groupId"] = group_id
+    set_group_id(table, group_id)
     for unit in table["units"].values():
         unit_id = snapshot.unit_ids.get(unit["name"])
         if unit_id is None or unit["name"] in revived:
             [unit_id] = ids.take_units(snapshot, 1)
         unit["unitId"] = unit_id
-
-    def reid(_container: Any, key: Any, value: Any) -> None:
-        # Only its own datalink names a group.
-        if key == "params" and isinstance(value, dict) and "groupId" in value:
-            value["groupId"] = group_id
-
-    walk(table, reid)
     return RepairRequest(
         kind="group", country=country.id, name=name, table=table, revived=revived
     )

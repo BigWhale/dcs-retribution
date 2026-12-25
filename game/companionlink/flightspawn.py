@@ -719,6 +719,18 @@ def walk(v: Any, fn: Callable[[Any, Any, Any], None]) -> None:
         fn(v, k, x)
 
 
+def set_group_id(group: dict[str, Any], group_id: int) -> None:
+    """Gives a ground group's table that id, also where a task of its own names it (its
+    datalink); no other group is named there."""
+    group["groupId"] = group_id
+
+    def reid(_container: Any, key: Any, value: Any) -> None:
+        if key == "params" and isinstance(value, dict) and "groupId" in value:
+            value["groupId"] = group_id
+
+    walk(group, reid)
+
+
 def _values(v: Any) -> list[Any]:
     """The values of a pydcs list, which is a dict keyed 1..n or a list."""
     if isinstance(v, dict):

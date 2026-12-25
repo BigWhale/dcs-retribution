@@ -193,6 +193,14 @@ def _fighting(armor: Mapping[GroundUnitType, int]) -> int:
     return sum(count for unit_type, count in armor.items() if weight(unit_type) > 0)
 
 
+def book_units(game: Game, group: BattleGroup) -> None:
+    """The group's home loses its units when they die in the mission from now on."""
+    for unit in group.units:
+        game.live.name_map.front_line_units[unit.name] = FrontLineUnit(
+            unit.unit_type, group.home
+        )
+
+
 def supply(game: Game, snapshot: LiveSnapshot, now: datetime) -> None:
     """Takes in the convoys of both sides that have arrived, and sends those that are
     due."""
@@ -444,10 +452,7 @@ class _Supply:
             in_mission=False,
         )
         group.convoy = SupplyConvoy(group, stops, row.start)
-        for unit in group.units:
-            self.game.live.name_map.front_line_units[unit.name] = FrontLineUnit(
-                unit.unit_type, home
-            )
+        book_units(self.game, group)
         self.army.groups.append(group)
         return group
 

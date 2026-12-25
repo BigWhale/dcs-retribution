@@ -124,7 +124,11 @@ from game.companionlink.liverecord import (
     picked_up_note,
 )
 from game.companionlink.livestate import LiveStateContext
-from game.companionlink.pickup import adopt_spawns, vanished_flights
+from game.companionlink.pickup import (
+    adopt_spawns,
+    convoys_to_spawn_again,
+    vanished_flights,
+)
 from game.companionlink.snapshot import LiveSnapshot
 from game.companionlink.taxiin import follow_landings
 from game.server import EventStream
@@ -776,6 +780,7 @@ class CompanionLinkController(QObject):
                 flight.live_status = None
             self._hold_matching(game, snapshot)
             return
+        convoys_to_spawn_again(game, snapshot)
         overdue = self._delete_overdue(game, check.newest or snapshot)
         self._note = (check.mission, picked_up_note(check.seconds, overdue))
         log.info(

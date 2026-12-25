@@ -252,10 +252,12 @@ def look(
 ) -> LiveSnapshot:
     """The staff's look at that minute, with these groups at a new place and all others
     where they were; the first time blue 40 km from its base, red 60 km from blue's.
-    A convoy that the last look made is in the mission now, if it was `spawned`."""
+    A convoy that the last look made is in the mission now, if it was `spawned`; if not
+    it is not in the snapshot."""
     units = list(others)
     for group in game.war.army.groups:
-        group.in_mission = group.in_mission or spawned
+        if not (group.in_mission or spawned):
+            continue
         told = (places or {}).get(group.name)
         for unit in group.units:
             place = told or unit.place
@@ -401,8 +403,13 @@ def test_convoy_arrives_at_the_base(
     armor = dict(fulda.base.armor)
     end = group.way[-1]
 
-    look(game, 26, {group.name: end}, spawned=False)
+    starts = [u.place for u in group.units]
+    for unit in group.units:
+        unit.place = end
+    look(game, 26, spawned=False)
     assert convoys(game) == [group] and group.wanted is None, "not in the mission yet"
+    for unit, start in zip(group.units, starts):
+        unit.place = start
     look(game, 27, {group.name: end.point_from_heading(0, 2100)})
     assert convoys(game) == [group]
     with caplog.at_level(logging.INFO, "game.warcommander"):

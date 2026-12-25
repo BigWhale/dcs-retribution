@@ -85,10 +85,13 @@ from qt_ui.windows.mission.QPackageDialog import qt_time  # noqa: E402
 from tests.conftest import (  # noqa: E402
     FakeCommands,
     FakeCompanion,
+    convoy_of,
     entry,
     event,
+    group_in_mission,
     plan_by_hand,
     save_and_load,
+    short_of_vehicles,
     squadrons,
 )
 from tests.test_dynamic_campaign_live_gui import (  # noqa: E402,F401
@@ -1358,6 +1361,131 @@ def test_orders_after_continue(
     assert state_of_front.steps
     assert all(at <= clock for _, at in state_of_front.steps.values())
     assert group.wanted_since is not None and now <= group.wanted_since <= clock
+
+
+@pytest.fixture
+def supplied(airborne: Airborne, game: Game) -> Callable[..., None]:
+    """Moves the mission clock on to `seconds`, with these groups in the snapshot, and
+    waits until nothing is on its way."""
+    game.settings.commander_mode_blue = CommanderMode.OFF
+
+    def look(seconds: float, *groups: dict[str, Any]) -> None:
+        airborne.send(seconds, *groups)
+        airborne.check()
+        commander = airborne.commander
+        airborne.w.wait_for(
+            lambda: not (commander.dispatcher.busy or commander.marshal.busy)
+        )
+
+    return look
+
+
+def asked_for(commands: FakeCommands) -> list[str]:
+    """The groups whose spawn was asked for, in order."""
+    return [body["name"] for body, _ in commands.requests]
+
+
+def test_convoy_is_spawned(
+    supplied: Callable[..., None], game: Game, commands: FakeCommands
+) -> None:
+    short_of_vehicles(game, BLUE)
+    commands.spawn_id = "s-7"
+    unit = {"name": "x-1", "id": 90_000, "type": "x", "x": 0.0, "y": 0.0}
+    other = {"name": "x", "cat": 2, "id": 7000, "side": 0, "units": [unit]}
+
+    supplied(230, other)
+
+    group = convoy_of(game, BLUE)
+    [(body, _)] = commands.requests
+    assert body["name"] == body["group"]["name"] == group.name == "Blue Supply 1"
+    assert (body["category"], "at" in body) == ("ground", False)
+    assert body["country"] == game.blue.faction.country.id
+    units = list(body["group"]["units"].values())
+    places = [(u.name, u.place.x, u.place.y) for u in group.units if u.place]
+    assert len(places) == 10
+    assert [(u["name"], u["x"], u["y"]) for u in units] == places
+    assert body["group"]["groupId"] > 7000
+    ids = {u["unitId"] for u in units}
+    assert len(ids) == 10 and min(ids) > 90_000
+    assert not {u["skill"] for u in units} & {"Client", "Player"}
+    assert game.live.last_spawn == 7
+    assert not group.in_mission and commands.orders == []
+
+    supplied(295, group_in_mission(group))
+    [order] = commands.orders
+    assert (order["name"], order["kind"], order["road"]) == (group.name, "move", True)
+    supplied(430, group_in_mission(group))
+    assert len(commands.requests) == 1
+
+
+def test_convoys_are_spawned_one_at_a_time(
+    supplied: Callable[..., None],
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+) -> None:
+    short_of_vehicles(game, BLUE)
+    short_of_vehicles(game, RED)
+    commands.statuses = ["waiting"]
+    airborne.send(230)
+    airborne.check()
+    airborne.w.wait_for(lambda: game.live.last_spawn == 1)
+    airborne.w.pump()
+    names = {convoy_of(game, player).name for player in (BLUE, RED)}
+    assert len(names) == 2 and len(commands.requests) == 1
+
+    commands.statuses = ["spawned"]
+    airborne.w.wait_for(lambda: not airborne.commander.dispatcher.busy)
+    assert len(commands.requests) == 2 and set(asked_for(commands)) == names
+
+
+@pytest.mark.parametrize("then", ["refused again", "in the mission", "dead"])
+def test_unanswered_spawn_of_a_convoy(
+    supplied: Callable[..., None],
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+    then: str,
+) -> None:
+    base = short_of_vehicles(game, BLUE)
+    commands.refuse = (503, "no mission yet")
+    supplied(230)
+    supplied(295)
+    group = convoy_of(game, BLUE)
+    assert asked_for(commands) == [group.name]
+    if then != "refused again":
+        commands.refuse = (0, "no answer")
+        # As when a mission is followed that was written before the convoy was made.
+        for unit in group.units:
+            del game.live.name_map.front_line_units[unit.name]
+    supplied(360)
+    assert asked_for(commands) == [group.name] * 2
+    assert game.live.last_spawn is None
+
+    if then == "refused again":
+        told = [r.getMessage() for r in caplog.records if "503" in r.getMessage()]
+        assert told == [
+            f"Army: {group.name} is not in the mission yet: the companion answered "
+            "503: no mission yet"
+        ]
+        commands.refuse = None
+        supplied(490)
+        assert len(commands.requests) == 3
+    elif then == "in the mission":
+        for seconds in (425, 490, 555):
+            supplied(seconds, group_in_mission(group))
+        assert group.in_mission and len(commands.requests) == 2
+    else:
+        armor = base.base.total_armor
+        names = [u.name for u in group.units]
+        dead = [{"name": n, "type": "Tank", "side": 2} for n in [*names, *names]]
+        airborne.entries(*(entry(i, "dead", unit=u) for i, u in enumerate(dead, 1)))
+        assert group not in game.war.army.groups
+        assert base.base.total_armor == armor - 10
+        for seconds in (425, 490, 555):
+            supplied(seconds)
+        assert len(commands.requests) == 2
 
 
 def choose(

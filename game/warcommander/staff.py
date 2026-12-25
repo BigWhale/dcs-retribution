@@ -150,6 +150,7 @@ def _note_places(game: Game, snapshot: LiveSnapshot) -> None:
         for unit in group.units:
             if (live := seen.get(unit.name)) is not None:
                 unit.place = Point(live.x, live.y, game.theater.terrain)
+                group.in_mission = True
         if group.convoy is not None and (place := group.place) is not None:
             group.convoy.position = place
 

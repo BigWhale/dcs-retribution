@@ -39,7 +39,11 @@ from game.migrator import Migrator
 from game.settings import Settings
 from game.sim.missionsimulation import MissionSimulation
 from game.squadrons import Squadron
+from game.theater import ControlPoint, Player
 from game.theater.start_generator import GameGenerator, GeneratorSettings, ModSettings
+from game.warcommander.army import BattleGroup
+from game.warcommander.convoys import Production
+from game.warcommander.tactics import weight
 from pydcs_extensions import load_mods
 
 # Games.
@@ -136,6 +140,56 @@ def generate_starting_mission(game: Game, folder: Path) -> MissionSimulation:
     sim.begin_simulation()
     sim.generate_miz(folder / "start.miz")
     return sim
+
+
+# The supply of a dynamic campaign's armies.
+
+
+def short_of_vehicles(game: Game, player: Player) -> ControlPoint:
+    """One of the side's bases at the front misses 12 vehicles, and 10 are made: a
+    convoy for it is due at the next look, and no other, as the bases in the rear have
+    nothing in reserve. The base."""
+    bases = list(game.theater.control_points_for(player))
+    for cp in bases:
+        if not cp.has_frontline:
+            cp.base.armor = {}
+    base = next(cp for cp in bases if cp.has_frontline)
+    base.base.armor = game.war.army.count_at(base)
+    fighting = next(t for t in base.base.armor if weight(t) > 0)
+    base.base.commission_units({fighting: 18})
+    game.war.army.production[player] = Production(progress=10.0)
+    return base
+
+
+def convoy_of(game: Game, player: Player) -> BattleGroup:
+    [group] = [
+        g for g in game.war.army.groups if g.convoy is not None and g.player is player
+    ]
+    return group
+
+
+def group_in_mission(group: BattleGroup, group_id: int = 700) -> dict[str, Any]:
+    """The snapshot's group of a battle group, its units at their places."""
+    units = []
+    for i, unit in enumerate(group.units, start=1):
+        assert unit.place is not None
+        units.append(
+            {
+                "name": unit.name,
+                "id": 10 * group_id + i,
+                "type": unit.unit_type.dcs_unit_type.id,
+                "x": unit.place.x,
+                "y": unit.place.y,
+            }
+        )
+    side = 2 if group.player.is_blue else 1
+    return {
+        "name": group.name,
+        "cat": 2,
+        "id": group_id,
+        "side": side,
+        "units": units,
+    }
 
 
 # The link: the companion's data port.
@@ -369,7 +423,8 @@ class FakeCommands:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.requests: list[tuple[dict[str, Any], dict[str, str]]] = []
-        #: The answer to the next POST /v1/spawn, or None for 202 `spawn_id`.
+        #: The answer to the next POST /v1/spawn, or None for 202 `spawn_id`. With the
+        #: status 0 the connection closes without an answer.
         self.refuse: Optional[tuple[int, str]] = None
         #: The id every spawn is given.
         self.spawn_id = "s-1"
@@ -469,7 +524,8 @@ class FakeCommands:
                     fake.requests.append((json.loads(raw), dict(self.headers)))
                     refuse = fake.refuse
                 if refuse is not None:
-                    self.answer(refuse[0], {"error": refuse[1]})
+                    if refuse[0]:
+                        self.answer(refuse[0], {"error": refuse[1]})
                     return
                 self.answer(202, {"id": fake.spawn_id})
 

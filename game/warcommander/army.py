@@ -491,8 +491,10 @@ class Army:
         return odds_of(ours, theirs), -theirs, ours
 
     def written(self) -> None:
-        """A mission was written from the army: each group is one DCS group in it."""
+        """A mission was written from the army: each group is one DCS group in it, also
+        a convoy that was not in the last mission yet."""
         for group in self.groups:
+            group.in_mission = True
             for unit in group.units:
                 unit.dcs_group = group.name
 

@@ -47,7 +47,9 @@ from game.companionlink.liverecord import (  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
 from game.companionlink.snapshot import parse_snapshot  # noqa: E402
 from game.game import Game  # noqa: E402
+from game.theater import Player  # noqa: E402
 from game.theater.theatergroundobject import SamGroundObject  # noqa: E402
+from game.warcommander.convoys import supply  # noqa: E402
 from qt_ui import flightlauncher  # noqa: E402
 from qt_ui.campaignmission import CampaignMission  # noqa: E402
 from qt_ui.dynamicautosave import DynamicAutosave  # noqa: E402
@@ -56,8 +58,11 @@ from tests.conftest import (  # noqa: E402
     FakeCommands,
     FakeCompanion,
     Item,
+    convoy_of,
     entry,
     event,
+    group_in_mission,
+    short_of_vehicles,
     wait_until,
 )
 from tests.test_dynamic_campaign_begin_continue import (  # noqa: E402,F401
@@ -1147,3 +1152,84 @@ def test_first_cursor_not_autosaved_when_nothing_followed(
         "Autosave: skipped at the first cursor, this load followed no mission "
         "of the campaign"
     ) in messages(caplog)
+
+
+def supply_at(save: FollowedSave, minute: int, player: Player) -> None:
+    """A convoy of the side is made at that minute of the save's mission."""
+    short_of_vehicles(save.game, player)
+    shot = parse_snapshot(state(save.game, minute, start=save.start))
+    assert shot.abs_time is not None
+    supply(save.game, shot, shot.abs_time)
+
+
+def test_pick_up_with_an_unknown_convoy(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+) -> None:
+    """Two convoys were spawned after the save, one of which the save's army has."""
+    loaded = followed_save.game
+    loaded.war.army.convoys_made = 7
+    supply_at(followed_save, 2, Player.BLUE)
+    known = convoy_of(loaded, Player.BLUE)
+    unknown = group_in_mission(known, 800) | {"name": "Blue Supply 9"}
+    names = [f"Blue Supply 9-{i}" for i in range(1, 11)]
+    for unit, name in zip(unknown["units"], names):
+        unit["name"] = name
+    commands.spawns = [
+        SpawnInfo(4, "LIVE 1", 2, "spawned", None, ()),
+        SpawnInfo(5, known.name, 2, "spawned", None, ()),
+        SpawnInfo(6, "Blue Supply 9", 2, "spawned", None, tuple(names)),
+    ]
+    commands.spawns_mission = ("b1", 1, 1180.0)
+    commands.groups = {known.name: 10, "Blue Supply 9": 10}
+    live = {"name": "LIVE 1", "cat": 0, "id": 1, "units": []}
+    groups = [live, group_in_mission(known), unknown]
+
+    def shot(minute: int, model_time: float) -> str:
+        text = state(
+            loaded,
+            minute,
+            start=followed_save.start,
+            model_time=model_time,
+            groups=groups,
+        )
+        return event("state", text)
+
+    fake = serve([shot(3, 1180.0), shot(4, 1240.0)])
+    with fake.lock:
+        fake.entries.append(later(1, 1200.0))
+
+    w = opened(fake, loaded)
+    w.wait_for(lambda: following(loaded) and bool(commands.despawns))
+
+    assert [body["name"] for body, _ in commands.despawns] == ["Blue Supply 9"]
+    assert loaded.live.deleted_units == set(names)
+    assert known in loaded.war.army.groups and known.in_mission is False
+    supply_at(followed_save, 5, Player.RED)
+    assert convoy_of(loaded, Player.RED).name == "Red Supply 10"
+
+
+def test_pick_up_with_a_convoy_that_arrived(
+    serve: Callable[..., FakeCompanion],
+    opened: Callable[[FakeCompanion, Game], Window],
+    followed_save: FollowedSave,
+    commands: FakeCommands,
+) -> None:
+    """After the save it reached its base and left the mission. The save has it still on
+    its way, so it is to be spawned again."""
+    loaded = followed_save.game
+    supply_at(followed_save, 2, Player.BLUE)
+    convoy = convoy_of(loaded, Player.BLUE)
+    convoy.in_mission = True
+    commands.spawns = [SpawnInfo(4, "LIVE 1", 2, "spawned", None, ())]
+    commands.spawns_mission = ("b1", 1, 1180.0)
+    fake = serve([running(followed_save, 3, 1180.0, groups=("LIVE 1",))])
+    with fake.lock:
+        fake.entries.append(later(1, 1200.0))
+
+    w = opened(fake, loaded)
+    w.wait_for(lambda: following(loaded))
+
+    assert convoy in loaded.war.army.groups and not convoy.in_mission
