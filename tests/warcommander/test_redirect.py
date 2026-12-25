@@ -50,6 +50,7 @@ from game.warcommander.redirect import (
     plan_against_incursion,
     plan_to_base,
 )
+from game.warcommander.report import write_report
 from game.warcommander.watch import WarWatch
 from tests.conftest import save_and_load
 from tests.companionlink.test_flightspawn import points, tasks, units
@@ -66,6 +67,7 @@ from tests.warcommander.test_decide import (
     only,
     side,
 )
+from tests.warcommander.test_report import part
 from tests.warcommander.test_watch import launch
 
 BLUE = Player.BLUE
@@ -349,15 +351,13 @@ def no_other_fighters(patrol: Patrol) -> None:
     patrol.fighters.untasked_aircraft = 1
 
 
-CAP, ON_IT, SCRAMBLE = "by F1 (CAP {cap})", "F1 (CAP {cap}) is on it", "by fighters"
+CAP, SCRAMBLE = "by F1 (CAP {cap})", "by fighters"
 
 
 @pytest.mark.parametrize(
     "change, miles, who",
     [
         pytest.param(as_it_is, 60, CAP, id="in reach"),
-        pytest.param(as_it_is, 39, ON_IT, id="fights it"),
-        pytest.param(by_hand, 39, ON_IT, id="the user's fights it"),
         pytest.param(by_hand, 60, SCRAMBLE, id="the user's"),
         pytest.param(fuel(0.3), 60, SCRAMBLE, id="low on fuel"),
         pytest.param(not_there_yet, 60, SCRAMBLE, id="not on station yet"),
@@ -381,13 +381,43 @@ def test_who_intercepts(
     )
 
     [became] = patrol.order([incursion], line)
-    ended = {CAP: "done, by F1", ON_IT: "done, F1 is on it"}
-    assert became.split(": ")[1].startswith(ended.get(who, "NORMAL, no aircraft"))
+    ended = "done, by F1" if who == CAP else "NORMAL, no aircraft"
+    assert became.split(": ")[1].startswith(ended)
     sent = ("incursion", patrol.flight, incursion)
     assert patrol.ports == ([sent] if who == CAP else [])
     assert len(game.blue.ato.packages) == (2 if who == SCRAMBLE else 1)
     assert list(side(game).general.intercepted) == [4]
     assert Verb.INTERCEPT not in [ln.verb for ln in patrol.menu(incursion)]
+
+
+@pytest.mark.parametrize("change", [as_it_is, by_hand])
+def test_cap_that_fights_it_already(
+    patrol: Patrol, change: Callable[[Patrol], None]
+) -> None:
+    """Nobody else goes meanwhile. It is no interception, so one can be ordered later."""
+    game, cap = patrol.game, patrol.package.target.name  # noqa: F811
+    incursion = patrol.incursion(60)
+    [line] = [ln for ln in patrol.menu(incursion) if ln.verb is Verb.INTERCEPT]
+    change(patrol)
+    near = patrol.incursion(39)
+    assert Verb.INTERCEPT not in [ln.verb for ln in patrol.menu(near)]
+    [result] = patrol.order([near], line)
+    assert result == "INTERCEPT X4 HEAVY: refused, F1 is on it already"
+    assert side(game).general.intercepted == {} and patrol.ports == []
+    report = write_report(
+        game, BLUE, patrol.now, Menu([], 0), patrol.snapshot(), (), [near]
+    )
+    [told] = part(report, "INCURSIONS")
+    assert told.endswith(f"| F1 (CAP {cap}) is on it")
+
+    game.live.dead.update({"A-1", "A-2"})
+    [line] = [ln for ln in patrol.menu(near) if ln.verb is Verb.INTERCEPT]
+    assert "by fighters" in line.text
+
+
+def test_drone_keeps_no_cap_from_new_orders(patrol: Patrol) -> None:
+    patrol.add("JTAC Alpha", "MQ-9 Reaper", 1, 5, group="JTAC Alpha")
+    assert patrol.may()
 
 
 @pytest.mark.parametrize(

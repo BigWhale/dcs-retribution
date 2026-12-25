@@ -35,10 +35,12 @@ from game.theater.theatergroundobject import (
 )
 from game.transfers import MultiGroupTransport
 from game.warcommander.contacts import Incursion, types_of
+from game.warcommander.intercept import cap_on_it
 from game.warcommander.limit import aircraft_committed, has_begun, limit_of
-from game.warcommander.menu import package_label, target_names
+from game.warcommander.menu import cap_label, package_label, target_names
 from game.warcommander.needs import (
     CAP_SIZE,
+    SCRAMBLED,
     STATIONS,
     Need,
     NeedKind,
@@ -79,8 +81,11 @@ _SEAD_TASKS = frozenset(
     }
 )
 
+#: The attackers that cannot fly DEAD, in the report.
+_NO_DEAD = "strike but not DEAD"
+
 #: The kinds whose packages stay for a time.
-_STAYING = STATIONS | {NeedKind.CAS, NeedKind.INTERCEPT}
+_STAYING = STATIONS | SCRAMBLED | {NeedKind.CAS}
 
 
 def system_text() -> str:
@@ -154,6 +159,7 @@ class _Report:
         self.player = player
         self.now = now
         self.menu = menu
+        self.snapshot = snapshot
         self.launching = launching
         self.incursions = incursions
         self.coalition = game.coalition_for(player)
@@ -227,7 +233,15 @@ class _Report:
         elif not incursion.here:
             parts.append("on the enemy's side now")
         who = self.general.intercepted.get(incursion.number)
-        parts.append(f"intercepted by {who}" if who else "not intercepted")
+        fighting = cap_on_it(
+            self.game, self.player, incursion, self.snapshot, self.now, self.launching
+        )
+        if who:
+            parts.append(f"intercepted by {who}")
+        elif fighting is not None:
+            parts.append(f"{cap_label(self.game, self.player, fighting)} is on it")
+        else:
+            parts.append("not intercepted")
         return " | ".join(parts)
 
     def _base(self, cp: ControlPoint) -> str:
@@ -264,7 +278,7 @@ class _Report:
 
     def _ready(self) -> list[str]:
         """The aircraft that can fly now, and those that landed, by base."""
-        roles = ("fighter", "strike", "SEAD")
+        roles = ("fighter", "strike", _NO_DEAD, "SEAD", "helicopter")
         counts: dict[str, dict[str, list[int]]] = {}
         for squadron in self.coalition.air_wing.iter_squadrons():
             role = _role(squadron)
@@ -429,13 +443,18 @@ def _part(heading: str, lines: list[str]) -> list[str]:
 
 def _role(squadron: Squadron) -> Optional[str]:
     """What the squadron counts as, by its own primary task: many can fly them all.
-    None for one that neither fights nor attacks."""
+    None for one that neither fights nor attacks. Attackers that no DEAD can be planned
+    with are apart: a general without other targets would wait for them in vain."""
     task = squadron.primary_task
     if task.is_air_to_air:
         return "fighter"
+    if not (task in _SEAD_TASKS or task.is_air_to_ground):
+        return None
+    if squadron.aircraft.helicopter:
+        return "helicopter"
     if task in _SEAD_TASKS:
         return "SEAD"
-    return "strike" if task.is_air_to_ground else None
+    return "strike" if squadron.can_auto_assign(FlightType.DEAD) else _NO_DEAD
 
 
 def _weapon(site: _AirDefence) -> str:

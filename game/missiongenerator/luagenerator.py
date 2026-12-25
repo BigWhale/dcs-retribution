@@ -109,6 +109,11 @@ class LuaGenerator:
             jtac_item.add_key_value("radio", str(jtac.freq.mhz))
             jtac_item.add_key_value("modulation", jtac.freq.modulation.name)
 
+        if self.mission_data.drones:
+            drones_object = lua_data.add_item("Drones")
+            for group_name in self.mission_data.drones:
+                drones_object.add_item().add_key_value("dcsGroupName", group_name)
+
         logistics_object = lua_data.add_item("Logistics")
         logistics_flights = logistics_object.add_item("flights")
         crates_object = logistics_object.add_item("crates")

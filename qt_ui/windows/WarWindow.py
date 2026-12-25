@@ -66,6 +66,7 @@ _KINDS = {
     NeedKind.AWACS: "AWACS",
     NeedKind.CAP: "CAP",
     NeedKind.INTERCEPT: "Intercept",
+    NeedKind.DRONE: "Drone",
     NeedKind.CAS: "CAS",
     NeedKind.CONVOY: "Convoy",
     NeedKind.SHIPPING: "Shipping",

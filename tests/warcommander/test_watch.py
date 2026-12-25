@@ -8,7 +8,7 @@ their target (`lay_out`).
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
@@ -62,13 +62,29 @@ class Watching:
     game: Game
     watch: WarWatch
     seq: int = 0
+    #: What the aircraft of these names carry.
+    ammo: dict[str, tuple[tuple[str, int], ...]] = field(default_factory=dict)
 
     def look(self, now: datetime, **places: tuple[float, float]) -> list[str]:
         """The texts of the events at `now`, the aircraft of these groups being in the
         air, each at its place."""
         names = self.game.live.name_map.aircraft
         units = tuple(
-            LiveUnit(name, group, "plane", "F", 2, x, y, 0, 0, 200, True, None)
+            LiveUnit(
+                name,
+                group,
+                "plane",
+                "F",
+                2,
+                x,
+                y,
+                0,
+                0,
+                200,
+                True,
+                None,
+                ammo=self.ammo.get(name),
+            )
             for group, (x, y) in places.items()
             for name in names
             if name.startswith(f"{group}-") and name not in self.game.live.dead
@@ -280,6 +296,45 @@ def test_attack_destroyed_its_target(war: Watching) -> None:
     ]
     kept = f"{clock(game, 90):%H:%M}: destroyed, none lost"
     assert side(game).general.attempts[need.key] == ["second", kept]
+
+
+def test_attack_missed_says_how(war: Watching) -> None:
+    """What was hit, how far the site still reaches, and who fired nothing."""
+    game = war.game  # noqa: F811
+    war.look(clock(game, 0))
+    need, package = attack(war, "A", "B")
+    lay_out(package)
+    site = cast(TheaterGroundObject, need.target)
+    before = site.max_threat_range()
+    war.ammo = {name: (("weapons.missiles.AGM_65B", 2),) for name in ("A-1", "A-2")}
+    war.ammo["B-1"] = war.ammo["B-2"] = (
+        ("weapons.shells.M61_20_HE", 500),
+        ("weapons.bombs.Mk_82", 4),
+    )
+    there = at(package, -30, 0)
+    assert war.look(clock(game, 56), A=there, B=there) == []
+
+    count = len(list(site.units))
+    [*_, farthest] = sorted(
+        (u for u in site.units if u.is_anti_air), key=lambda u: u.threat_range
+    )
+    hit = [u for u in site.units if u.threat_range == farthest.threat_range]
+    for unit in hit:
+        unit.alive = False
+    assert not site.is_dead and site.max_threat_range() < before
+    war.ammo["A-1"] = ()
+    war.ammo["B-1"] = (("weapons.shells.M61_20_HE", 9), ("weapons.bombs.Mk_82", 4))
+    away = at(package, 0, 40)
+    war.look(clock(game, 63), A=away, B=away)
+    now = clock(game, 65)
+    [text] = war.look(now, A=at(package, 0, 50), B=at(package, 0, 50))
+    reach = site.max_threat_range().nautical_miles
+    assert text == (
+        f"F1 DEAD {site.name}: not destroyed, {len(hit)} of its {count} units "
+        f"destroyed, it reaches {reach:.0f} NM and no longer "
+        f"{before.nautical_miles:.0f}, 3 of the 4 that came away fired nothing, "
+        "none lost"
+    )
 
 
 def test_late_flight_is_not_over(war: Watching) -> None:

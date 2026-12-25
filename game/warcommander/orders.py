@@ -8,7 +8,7 @@ it may have changed what can be done. An order that fails leaves the others alon
 A package that cannot be had in the size ordered is planned in the next smaller one.
 Who intercepts an incursion is picked again when the order is carried out
 (`game.warcommander.intercept`). When a CAP's redirect cannot begin, the next in question
-goes. The interception is remembered from then on, whatever becomes of it
+goes; while one fights the incursion already, nobody does. The interception is remembered from then on, whatever becomes of it
 (`GeneralState.intercepted`).
 
 Then the side's needs are as after a staff pass (`SideWar.statuses`), so the War window
@@ -27,13 +27,27 @@ from game.theater import Player
 from game.warcommander.contacts import Incursion
 from game.warcommander.decide import AtoPort, add_package, cancel_package, in_order
 from game.warcommander.general import Answer
-from game.warcommander.intercept import FIGHTERS, find_cap, plan_scramble
+from game.warcommander.intercept import (
+    FIGHTERS,
+    Prey,
+    cap_on_it,
+    find_cap,
+    plan_scramble,
+)
 from game.warcommander.limit import has_begun, room_for, room_now
-from game.warcommander.menu import Menu, MenuLine, Verb, package_label, target_names
+from game.warcommander.menu import (
+    Menu,
+    MenuLine,
+    Verb,
+    open_drones,
+    package_label,
+    target_names,
+)
 from game.warcommander.needs import (
     Need,
     NeedKey,
     NeedKind,
+    drone_need,
     find_needs,
     interception_need,
 )
@@ -210,6 +224,8 @@ class _Orders:
                 return self.intercept(line, size)
             case Verb.REDIRECT:
                 return self.redirect(line)
+            case Verb.DRONE:
+                return self.shoot_down(line)
 
     def plan(self, line: MenuLine, size: Size) -> str:
         need, needs, why_not = self._open_need(line)
@@ -262,35 +278,61 @@ class _Orders:
         if side.forbids(need.key):
             return _said("your superior forbids it")
 
+        fighting = cap_on_it(
+            game, player, incursion, self.snapshot, self.now, self.launching
+        )
+        if fighting is not None:
+            return _said(f"{package_label(game, player, fighting)} is on it already")
         package, became = self._send_cap(incursion)
         if package is None:
-            room = room_now(game, player, self.now, self.launching)
-
-            def plan(smaller: Size) -> Planned:
-                if FIGHTERS[smaller] > room:
-                    return Planned(None, Reason.TOO_BIG)
-                return plan_scramble(game, player, incursion, smaller, self.now)
-
-            # LIGHT has as many fighters as NORMAL.
-            sizes = (Size.HEAVY, Size.NORMAL) if size is Size.HEAVY else (Size.NORMAL,)
-            package, became = _first_size(size, sizes, plan)
+            package, became = self._scramble(incursion, need, size)
             if package is None:
                 return became
-            add_package(game, player, self.ato, package, need)
         side.general.intercepted[number] = package_label(game, player, package)
         return became
+
+    def shoot_down(self, line: MenuLine) -> str:
+        assert line.drone is not None
+        needs = find_needs(self.game, self.player, self.now, reattack=True)
+        drone = next(
+            (
+                d
+                for d in open_drones(self.game, self.player, needs, self.snapshot)
+                if d.label == line.drone.label
+            ),
+            None,
+        )
+        if drone is None:
+            return _said("it is gone or out of reach")
+        return self._scramble(drone, drone_need(drone), Size.NORMAL)[1]
+
+    def _scramble(
+        self, prey: Prey, need: Need, size: Size
+    ) -> tuple[Optional[Package], str]:
+        """The package of fighters from the ground sent against the prey, if any, and
+        what became of the order."""
+        room = room_now(self.game, self.player, self.now, self.launching)
+
+        def plan(smaller: Size) -> Planned:
+            if FIGHTERS[smaller] > room:
+                return Planned(None, Reason.TOO_BIG)
+            return plan_scramble(self.game, self.player, prey, smaller, self.now)
+
+        # LIGHT has as many fighters as NORMAL.
+        sizes = (Size.HEAVY, Size.NORMAL) if size is Size.HEAVY else (Size.NORMAL,)
+        package, became = _first_size(size, sizes, plan)
+        if package is not None:
+            add_package(self.game, self.player, self.ato, package, need)
+        return package, became
 
     def _send_cap(self, incursion: Incursion) -> tuple[Optional[Package], str]:
         """The CAP that intercepts, if any, and what became of the order then. One whose
         redirect cannot begin is passed over."""
         not_these = set(self.launching)
-        while found := find_cap(
+        while package := find_cap(
             self.game, self.player, incursion, self.snapshot, self.now, not_these
         ):
-            package, redirected = found
             label = package_label(self.game, self.player, package)
-            if not redirected:
-                return package, f"done, {label} is on it"
             [flight] = package.flights
             why_not = self._redirect(
                 package, lambda: self.port.to_incursion(flight, incursion)

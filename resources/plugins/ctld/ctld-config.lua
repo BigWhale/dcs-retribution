@@ -158,6 +158,19 @@ if dcsRetribution then
                 fc3LaserCode = dcsRetribution.plugins.ctld.fc3LaserCode
                 env.info(string.format("DCSRetribution|CTLD plugin - JTACAutolase fc3LaserCode = %s", tostring(fc3LaserCode)))
 
+                local function startAutolase(jtac)
+                    ctld.JTACAutoLase(jtac.dcsGroupName, jtac.laserCode, smoke, 'vehicle', nil, { freq = jtac.radio, mod = jtac.modulation, name = jtac.dcsGroupName })
+                end
+
+                -- CTLD forgets a dead JTAC: the base plugin's drones.lua calls this for one that is back
+                function dcsRetribution.restartAutolase(groupName)
+                    for _, jtac in pairs(dcsRetribution.JTACs) do
+                        if jtac.dcsGroupName == groupName then
+                            startAutolase(jtac)
+                        end
+                    end
+                end
+
                 -- JTAC Autolase configuration code
                 for _, jtac in pairs(dcsRetribution.JTACs) do
                     env.info(string.format("DCSRetribution|JTACAutolase - setting up %s", jtac.dcsGroupName))
@@ -166,7 +179,7 @@ if dcsRetribution then
                         -- laser code to 1113 to allow lasing for Su-25 Frogfoots and A-10A Warthogs.
                         jtac.laserCode = 1113
                     end
-                    ctld.JTACAutoLase(jtac.dcsGroupName, jtac.laserCode, smoke, 'vehicle', nil, { freq = jtac.radio, mod = jtac.modulation, name = jtac.dcsGroupName })
+                    startAutolase(jtac)
                 end
             end
             if dcsRetribution.plugins.ctld.airliftcrates then

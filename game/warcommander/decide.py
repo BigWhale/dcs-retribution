@@ -73,6 +73,7 @@ from game.warcommander.limit import (
 )
 from game.warcommander.needs import (
     CAP_SIZE,
+    SCRAMBLED,
     STATIONS,
     Need,
     NeedKey,
@@ -322,8 +323,7 @@ class _Pass:
         keys = {need.key for need in self.needs}
         for package in self._waiting():
             assert package.need is not None
-            # An incursion is none a pass finds.
-            if package.need not in keys and package.need.kind is not NeedKind.INTERCEPT:
+            if package.need not in keys and package.need.kind not in SCRAMBLED:
                 self._cancel(package, "its need is gone")
         self.side.statuses = [self._decide(need) for need in self.needs]
 

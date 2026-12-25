@@ -21,6 +21,7 @@ from game.companionlink.snapshot import LiveSnapshot
 from game.game import Game
 from game.squadrons import Squadron
 from game.theater import Airfield, Player
+from game.theater.theatergroundobject import SamGroundObject
 from game.warcommander import menu as menu_module
 from game.warcommander.contacts import Incursion
 from game.warcommander.decide import run_pass
@@ -40,6 +41,7 @@ from tests.warcommander.test_decide import (
     game,  # noqa: F401
     only,
     side,
+    unblock_all,
 )
 from tests.warcommander.test_report import part
 
@@ -151,21 +153,77 @@ def test_scramble(scene: Scene, size: Size, count: int, tmp_path: Path) -> None:
     assert base.position.distance_to_point(track) < 60 * NM
     assert plan.patrol_end_time - plan.patrol_start_time == timedelta(minutes=20)
 
-    # Once, whatever becomes of it, after a load too, and nobody who joins it.
+    # Once, whatever becomes of it, after a load too. Who comes near it now is new.
     game.blue.ato.remove_package(package)
     scene.sky.units["J-1"] = replace(
         scene.sky.units["R-1"], name="J-1", group="J", type="MiG-29S"
     )
     scene.sky.fly(1 / 6)
-    assert scene.incursions[0].groups == ("J", "R")
-    assert scene.menu().lines == []
+    assert [(i.label, i.groups) for i in scene.incursions] == [
+        ("X1", ("R",)),
+        ("X2", ("J",)),
+    ]
+    assert [ln.text.split(" | ")[0] for ln in scene.menu().lines] == ["INTERCEPT X2"]
     loaded = save_and_load(game, tmp_path / "scramble.retribution")
     sky = Sky(loaded, *scene.sky.units.values(), player=BLUE)
     sky.awacs = scene.sky.awacs
     sky.fly(1 / 6)
     after = Scene(loaded, scene.fighters, sky)
-    assert [i.label for i in after.incursions] == ["X1"]
-    assert after.menu().lines == []
+    assert [i.label for i in after.incursions] == ["X1", "X2"]
+    assert [ln.text.split(" | ")[0] for ln in after.menu().lines] == ["INTERCEPT X2"]
+
+
+def test_drone(scene: Scene) -> None:
+    """No incursion, but an order of its own, the last on the menu."""
+    game, base = scene.game, scene.fighters.location  # noqa: F811
+    side(game).forbidden_kinds.discard(NeedKind.DRONE)
+    drone = replace(
+        aircraft("D-1", "WingLoong-I", base, 0, 30, 0, side=1), group="JTAC Red Alpha"
+    )
+    scene.sky.units["D-1"] = drone
+    assert scene.sky.look() == []
+    assert [i.groups for i in scene.incursions] == [("R",)]
+    unblock_all(game)
+    incursion, line = scene.menu().lines
+    assert incursion.verb is Verb.INTERCEPT
+    assert line.text == (
+        f"DRONE JTAC Red Alpha | 1 WingLoong-I, 30 NM from {base.name} | "
+        f"by 2 fighters from {base.name}"
+    )
+
+    assert scene.order(line, Size.HEAVY) == ["DRONE JTAC Red Alpha: done"]
+    [package] = game.blue.ato.packages
+    assert package.need == NeedKey(NeedKind.DRONE, "JTAC Red Alpha")
+    [flight] = package.flights
+    assert (flight.count, flight.intercepts) == (2, ("JTAC Red Alpha",))
+    assert [ln.verb for ln in scene.menu().lines] == [Verb.INTERCEPT, Verb.CANCEL]
+    assert side(game).general.intercepted == {}
+    # A pass of the staff leaves it.
+    now = clock(game, scene.sky.minutes)
+    run_pass(game, BLUE, now, PlainAto(game, BLUE), (), staff=True)
+    assert package in game.blue.ato.packages
+
+    # Its replacement has the same name; the package is over by then.
+    game.blue.ato.remove_package(package)
+    assert [ln.verb for ln in scene.menu().lines] == [Verb.INTERCEPT, Verb.DRONE]
+    scene.sky.units.clear()
+    assert scene.order(line, Size.LIGHT) == [
+        "DRONE JTAC Red Alpha: refused, it is gone or out of reach"
+    ]
+
+
+def test_drone_under_air_defences(scene: Scene) -> None:
+    game = scene.game  # noqa: F811
+    side(game).forbidden_kinds.discard(NeedKind.DRONE)
+    site = next(
+        s
+        for cp in game.theater.control_points_for(Player.RED)
+        for s in cp.ground_objects
+        if isinstance(s, SamGroundObject) and s.max_threat_range().nautical_miles > 10
+    )
+    drone = aircraft("D-1", "WingLoong-I", site, 0, 0, 0, side=1)
+    scene.sky.units["D-1"] = replace(drone, group="JTAC Red Alpha")
+    assert [ln.verb for ln in scene.menu().lines] == [Verb.INTERCEPT]
 
 
 def test_scramble_comes_first(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:

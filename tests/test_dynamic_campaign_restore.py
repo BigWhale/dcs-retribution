@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence, cast
 
 import pytest
+from dcs.action import DoScript
 from dcs.mission import Mission
 from dcs.unitgroup import FlyingGroup
 
@@ -48,7 +49,9 @@ from game.companionlink.restore import (
 )
 from game.companionlink.snapshot import LiveSnapshot, parse_snapshot
 from game.data.units import UnitClass
+from game.dcs.aircrafttype import AircraftType
 from game.game import Game
+from game.naming import is_drone_name
 from game.missiongenerator import MissionGenerator
 from game.sim.missionsimulation import MissionSimulation
 from game.squadrons import Squadron
@@ -90,6 +93,8 @@ def begun(saved_games: Path, start_miz: Path) -> Game:
     game = new_game(dynamic=True, squadrons_start_full=True, campaign_file=CAMPAIGN)
     game.pass_turn(no_action=True)
     game.live.new_marker()
+    game.red.faction.has_jtac = True
+    game.red.faction.jtac_unit = AircraftType.named("WingLoong-I")
     sim = generate_starting_mission(game, start_miz.parent)
     assert sim.unit_map is not None
     game.live.written(LiveUnitMap.from_generation(sim.unit_map, game))
@@ -489,6 +494,40 @@ def aircraft_groups(mission: Mission) -> list[FlyingGroup[Any]]:
         for country in coalition.countries.values()
         for group in [*country.plane_group, *country.helicopter_group]
     ]
+
+
+def test_drones_can_be_shot_down(begun: Game, start_miz: Path) -> None:
+    """One of each side with a JTAC over each front, and the mission's data name them."""
+    mission = read_miz(start_miz)
+    drones = {
+        str(g.name): g for g in aircraft_groups(mission) if is_drone_name(str(g.name))
+    }
+    fronts = len(list(begun.theater.conflicts()))
+    assert begun.blue.faction.has_jtac and fronts and len(drones) == 2 * fronts
+    red = [g for name, g in drones.items() if "Red" in name]
+    assert len(red) == fronts
+    for drone in red:
+        ours, theirs = (
+            min(drone.position.distance_to_point(cp.position) for cp in points)
+            for points in (begun.theater.player_points(), begun.theater.enemy_points())
+        )
+        assert theirs < ours, "on its own side"
+    for drone in drones.values():
+        actions = [
+            task.params["action"]["id"]
+            for task in drone.points[0].tasks
+            if "action" in task.params
+        ]
+        assert not {"SetInvisible", "SetImmortal"} & set(actions)
+    [data] = [
+        action.text.id
+        for trigger in mission.triggerrules.triggers
+        if trigger.comment == "Set DCS Retribution data"
+        for action in trigger.actions
+        if isinstance(action, DoScript)
+    ]
+    listed = data[data.index("Drones") :]
+    assert all(f'dcsGroupName = "{name}"' in listed for name in drones), listed[:300]
 
 
 def markers(mission: Mission) -> list[str]:

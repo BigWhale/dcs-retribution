@@ -42,7 +42,7 @@ from game.naming import namegen
 from game.radio.radios import RadioRegistry
 from game.theater.controlpoint import ControlPoint, Player
 from game.unitmap import UnitMap
-from game.utils import Heading
+from game.utils import Heading, nautical_miles
 from .aircraft.aircraftpainter import AircraftPainterJtac
 from .frontlineconflictdescription import FrontLineConflictDescription
 from .groundforcepainter import GroundForcePainter
@@ -69,6 +69,9 @@ FIGHT_DISTANCE = 3500
 RANDOM_OFFSET_ATTACK = 250
 
 INFANTRY_GROUP_SIZE = 5
+
+#: How far behind the front red's drone circles.
+RED_DRONE_BEHIND = nautical_miles(10)
 
 
 class FlotGenerator:
@@ -183,8 +186,12 @@ class FlotGenerator:
                     modulation=freq.modulation,
                 )
             )
-            jtac.points[0].tasks.append(SetInvisibleCommand(True))
-            jtac.points[0].tasks.append(SetImmortalCommand(True))
+            if self.game.dynamic_campaign:
+                # It can be shot down, and comes back (`drones.lua`).
+                self.mission_data.drones.append(jtac.name)
+            else:
+                jtac.points[0].tasks.append(SetInvisibleCommand(True))
+                jtac.points[0].tasks.append(SetImmortalCommand(True))
             jtac.points[0].tasks.append(
                 OrbitAction(5000, 300, OrbitAction.OrbitPattern.Circle)
             )
@@ -218,6 +225,33 @@ class FlotGenerator:
                         group_name=vehicle_group.name, unit_type=combat_group.unit_type
                     )
                 )
+
+        if self.game.dynamic_campaign:
+            self._add_red_drone(position[0])
+
+    def _add_red_drone(self, front: Point) -> None:
+        """Red's drone behind the front. It marks nothing for anyone."""
+        faction = self.game.red.faction
+        utype = faction.jtac_unit
+        if not faction.has_jtac or utype is None:
+            return
+        assert self.conflict.heading is not None
+        drone = self.mission.flight_group(
+            country=self.mission.country(faction.country.name),
+            name=namegen.next_red_jtac_name(),
+            aircraft_type=utype.dcs_unit_type,
+            position=front.point_from_heading(
+                self.conflict.heading.right.degrees, RED_DRONE_BEHIND.meters
+            ),
+            airport=None,
+            altitude=5000,
+            maintask=AFAC,
+        )
+        AircraftPainterJtac(faction, utype, drone).apply_livery()
+        drone.points[0].tasks.append(
+            OrbitAction(5000, 300, OrbitAction.OrbitPattern.Circle)
+        )
+        self.mission_data.drones.append(drone.name)
 
     def gen_infantry_group_for_group(
         self,

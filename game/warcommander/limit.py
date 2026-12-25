@@ -33,7 +33,7 @@ from game.ato.packageschedule import package_start_time
 from game.companionlink.launching import OVERDUE_S
 from game.settings import CommanderMode
 from game.theater.player import Player
-from game.warcommander.needs import NeedKind, describe_package
+from game.warcommander.needs import SCRAMBLED, NeedKind, describe_package
 
 if TYPE_CHECKING:
     from game import Game
@@ -180,17 +180,14 @@ def _up_or_due(
 
 def expired(game: Game, player: Player, now: datetime) -> list[Package]:
     """The side's packages of the commander that have been on standby for
-    `STANDBY`, and its interceptions on standby."""
+    `STANDBY`, and those of `SCRAMBLED` kinds on standby."""
     return [
         package
         for package in game.coalition_for(player).ato.packages
         if package.standby_since is not None
         and package.need is not None
         and not has_begun(package, ())
-        and (
-            package.need.kind is NeedKind.INTERCEPT
-            or package.standby_since + STANDBY <= now
-        )
+        and (package.need.kind in SCRAMBLED or package.standby_since + STANDBY <= now)
     ]
 
 
@@ -261,7 +258,7 @@ def share_of(kind: NeedKind) -> Optional[Share]:
     """The share the kind's packages count towards; None for `AWACS`."""
     if kind is NeedKind.AWACS:
         return None
-    if kind in (NeedKind.CAP, NeedKind.INTERCEPT, NeedKind.CAS):
+    if kind in SCRAMBLED or kind in (NeedKind.CAP, NeedKind.CAS):
         return Share.DEFENCE
     return Share.OFFENCE
 

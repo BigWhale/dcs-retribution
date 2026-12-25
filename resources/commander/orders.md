@@ -12,8 +12,12 @@ HOW THE WAR WORKS
 - A CAP protects one base and attacks what comes near, until it goes home. An
   incursion is enemy aircraft near us or on our side. INTERCEPT sends the
   nearest CAP against it, or fighters from the ground when no CAP can go; your
-  staff picks. REDIRECT sends a CAP to another base. The base a CAP leaves is
+  staff picks. While a CAP is on it already, nobody else can be sent. REDIRECT sends a CAP to another base. The base a CAP leaves is
   uncovered.
+- A DRONE circles over a front and may mark targets for its side. It does
+  no harm itself, and a new one comes 30 minutes after it was shot down. Send
+  fighters only when you can spare them; interceptions, CAPs and escorts come
+  first.
 - An attack takes about half an hour from your order to the target. Aircraft
   that landed need 30 minutes before they fly again. Lost ones do not come back.
 - RUNWAY closes an airfield. STRIKE hits supply: it helps later, not now.

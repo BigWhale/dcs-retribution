@@ -97,7 +97,7 @@ class GeneralState:
     incursions: dict[str, int] = field(default_factory=dict)
     #: The highest number given.
     last_incursion: int = 0
-    #: The incursions an interception was ordered of, which get no other however it
+    #: The incursions that fighters were sent against, which get no others however it
     #: ends, each with who was sent, such as "F5".
     intercepted: dict[int, str] = field(default_factory=dict)
     asked_at: Optional[datetime] = None

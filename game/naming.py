@@ -446,6 +446,16 @@ ANIMALS: tuple[str, ...] = (
 )
 
 
+#: What the names of the groups of the fronts' drones begin with. A flight's group
+#: name has bars in it.
+_JTAC = "JTAC "
+
+
+def is_drone_name(group: str) -> bool:
+    """Whether the group of that name in the mission is a front's drone."""
+    return group.startswith(_JTAC) and "|" not in group
+
+
 class NameGenerator:
     number = 0
     infantry_number = 0
@@ -453,6 +463,7 @@ class NameGenerator:
     convoy_number = 0
     cargo_ship_number = 0
     jtac_number = 0
+    red_jtac_number = 0
 
     animals: list[str] = list(ANIMALS)
     existing_alphas: List[str] = []
@@ -464,6 +475,7 @@ class NameGenerator:
         cls.convoy_number = 0
         cls.cargo_ship_number = 0
         cls.jtac_number = 0
+        cls.red_jtac_number = 0
         cls.animals = list(ANIMALS)
         cls.existing_alphas = []
 
@@ -532,13 +544,21 @@ class NameGenerator:
 
     @classmethod
     def next_jtac_name(cls) -> str:
-        name = (
-            ALPHA_MILITARY[cls.jtac_number]
-            if cls.jtac_number < len(ALPHA_MILITARY)
-            else str(cls.jtac_number + 1)
-        )
         cls.jtac_number += 1
-        return f"JTAC {name}"
+        return f"{_JTAC}{cls._alpha(cls.jtac_number)}"
+
+    @classmethod
+    def next_red_jtac_name(cls) -> str:
+        """Counted apart: scripts know blue's by their names."""
+        cls.red_jtac_number += 1
+        return f"{_JTAC}Red {cls._alpha(cls.red_jtac_number)}"
+
+    @staticmethod
+    def _alpha(number: int) -> str:
+        """1 is Alpha."""
+        if number <= len(ALPHA_MILITARY):
+            return ALPHA_MILITARY[number - 1]
+        return str(number)
 
     @classmethod
     def random_objective_name(cls) -> str:

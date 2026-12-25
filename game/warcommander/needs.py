@@ -74,7 +74,7 @@ if TYPE_CHECKING:
     from game import Game
     from game.ato.flight import Flight
     from game.ato.package import Package
-    from game.warcommander.contacts import Incursion
+    from game.warcommander.contacts import Drone, Incursion
 
 #: The aircraft of a commander's CAP.
 CAP_SIZE = 2
@@ -90,6 +90,8 @@ class NeedKind(Enum):
     #: Only a general orders it, and `find_needs` finds none (`interception_need`): its
     #: packages are no pass's to cancel.
     INTERCEPT = auto()
+    #: Shooting down a drone over a front; as `INTERCEPT` otherwise.
+    DRONE = auto()
     CAS = auto()
     CONVOY = auto()
     SHIPPING = auto()
@@ -105,6 +107,7 @@ _TASKS: dict[NeedKind, frozenset[FlightType]] = {
     NeedKind.AWACS: frozenset({FlightType.AEWC}),
     NeedKind.CAP: frozenset({FlightType.BARCAP}),
     NeedKind.INTERCEPT: frozenset({FlightType.INTERCEPTION}),
+    NeedKind.DRONE: frozenset({FlightType.INTERCEPTION}),
     NeedKind.CAS: frozenset({FlightType.CAS}),
     NeedKind.CONVOY: frozenset({FlightType.BAI}),
     NeedKind.SHIPPING: frozenset({FlightType.ANTISHIP}),
@@ -117,6 +120,10 @@ _TASKS: dict[NeedKind, frozenset[FlightType]] = {
 
 #: The kinds whose packages keep a station and hand it over.
 STATIONS = frozenset({NeedKind.AWACS, NeedKind.CAP})
+
+#: The kinds that fighters from the ground fly at once: a pass finds no need of them,
+#: and their packages never wait on standby.
+SCRAMBLED = frozenset({NeedKind.INTERCEPT, NeedKind.DRONE})
 
 #: The kinds no air defence blocks.
 _NEVER_BLOCKED = STATIONS | {NeedKind.DEAD, NeedKind.ANTISHIP}
@@ -144,7 +151,8 @@ class NeedKey:
 
     kind: NeedKind
     #: The id of the base, ground object or front line, the name of the convoy
-    #: or cargo ship, "" for AWACS, the incursion's label ("X4") for INTERCEPT.
+    #: or cargo ship, "" for AWACS, the incursion's label ("X4") for INTERCEPT, the
+    #: name of the drone's group for DRONE.
     target: str
 
 
@@ -229,8 +237,17 @@ def reaches(
 
 def interception_need(incursion: Incursion) -> Need:
     """What a package against the incursion is for; no pass finds it."""
-    key = NeedKey(NeedKind.INTERCEPT, incursion.label)
-    return Need(key, incursion.base, (), (), cover=None, on_station_until=None)
+    return _scrambled_need(NeedKind.INTERCEPT, incursion)
+
+
+def drone_need(drone: Drone) -> Need:
+    """What a package against the drone is for; no pass finds it."""
+    return _scrambled_need(NeedKind.DRONE, drone)
+
+
+def _scrambled_need(kind: NeedKind, prey: Union[Incursion, Drone]) -> Need:
+    key = NeedKey(kind, prey.label)
+    return Need(key, prey.base, (), (), cover=None, on_station_until=None)
 
 
 def propose(need: Need) -> list[ProposedFlight]:
@@ -404,7 +421,7 @@ def relief_due(end: datetime, duration: timedelta) -> datetime:
 def describe_package(package: Package, key: NeedKey) -> str:
     """What the package for the need is there for, such as "DEAD Hawk Gori" or
     "INTERCEPT X4"."""
-    if key.kind is NeedKind.INTERCEPT:
+    if key.kind in SCRAMBLED:
         return f"{key.kind.name} {key.target}"
     return f"{key.kind.name} {package.target.name}"
 
@@ -452,7 +469,7 @@ def _planner_task(need: Need) -> PackagePlanningTask[Any]:
             return PlanAewc(target)
         case NeedKind.CAP:
             return PlanBarcap(target, max_orders=1)
-        case NeedKind.INTERCEPT:
+        case NeedKind.INTERCEPT | NeedKind.DRONE:
             raise ValueError("Retribution's planner has no interceptions")
         case NeedKind.CAS:
             return PlanCas(target)

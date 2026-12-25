@@ -131,6 +131,8 @@ class MissionData:
     packages: dict[int, list[FlightData]] = field(default_factory=dict)
     tankers: list[TankerInfo] = field(default_factory=list)
     jtacs: list[JtacInfo] = field(default_factory=list)
+    #: A dynamic campaign's: the groups of both sides' drones over the fronts.
+    drones: list[str] = field(default_factory=list)
     logistics: list[LogisticsInfo] = field(default_factory=list)
     escorts: list[EscortInfo] = field(default_factory=list)
     cp_stack: dict[UUID, Distance] = field(default_factory=dict)

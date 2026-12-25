@@ -195,6 +195,21 @@ def test_report_counts_sead_squadrons(game: Game, task: FlightType) -> None:
     assert ready == [f"  {squadron.location.name}: SEAD 5 (+0)"]
 
 
+def test_report_counts_who_cannot_fly_dead(game: Game) -> None:
+    disband_all(game)
+    squadron = blue_squadron(game, FlightType.STRIKE)
+    for tasks, role in (
+        ([FlightType.STRIKE, FlightType.DEAD], "strike"),
+        ([FlightType.STRIKE], "strike but not DEAD"),
+    ):
+        equip(game, squadron, 5, *tasks)
+        report = write_report(
+            game, Player.BLUE, clock(game, 0), Menu([], 0), in_the_air(game), ()
+        )
+        ready = part(report, "READY AIRCRAFT")
+        assert ready == [f"  {squadron.location.name}: {role} 5 (+0)"]
+
+
 def test_report_has_no_empty_parts(game: Game) -> None:
     menu = Menu([MenuLine("N1", Verb.PLAN, "CAP X")], left_out=0)
 

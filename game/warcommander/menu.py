@@ -2,13 +2,15 @@
 
 `INTERCEPT` is for the incursions seen on the side's side now that were not intercepted
 before (`GeneralState.intercepted`), when a CAP or fighters on the ground can go
-(`game.warcommander.intercept`). `REDIRECT` sends a CAP that is in the air and
+(`game.warcommander.intercept`), but not while a CAP fights them already. `DRONE` sends
+fighters from the ground against a drone over a front that the side sees, that no air
+defence covers and that no package is out for. `REDIRECT` sends a CAP that is in the air and
 `may_redirect` to a base whose `CAP` is open, `REDIRECT_LINES` at most, each base's
 nearest first. `CANCEL` is for the commander's packages that wait. `PLAN` is for the
 needs that are open: not covered, forbidden or blocked. `AWACS` is the staff's and stands
 in none.
 
-Each `PLAN` line, and each `INTERCEPT` by fighters on the ground, was tried: its package
+Each `PLAN` line, each `DRONE` and each `INTERCEPT` by fighters on the ground, was tried: its package
 was planned within the limit (`room_for`, for fighters `room_now`) and taken apart again.
 A `PLAN` that can be had only in size `LIGHT` says so. The new plan of each `REDIRECT` was
 made too. The incursions are tried first, all of them, and the CAPs for other bases. Then
@@ -19,8 +21,8 @@ Those not tried by then are only counted (`Menu.left_out`). A target attacked be
 has no line is told all the same, with the reason (`Menu.missing`).
 
 The lines stand in this order: incursions, pinned needs, packages to cancel, CAPs to other
-bases, the other needs; the needs in the fixed order (`in_order`), whatever the order of
-trying.
+bases, the other needs, drones; the needs in the fixed order (`in_order`), whatever the
+order of trying.
 """
 
 from __future__ import annotations
@@ -37,15 +39,22 @@ from typing import Optional, TYPE_CHECKING
 
 from game.theater import Player
 from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
-from game.warcommander.contacts import Incursion
+from game.warcommander.contacts import Drone, Incursion, known_drones, types_of_units
 from game.warcommander.decide import in_order
-from game.warcommander.intercept import FIGHTERS, find_cap, plan_scramble
+from game.warcommander.intercept import (
+    FIGHTERS,
+    Prey,
+    cap_on_it,
+    find_cap,
+    plan_scramble,
+)
 from game.warcommander.limit import has_begun, room_for, room_now
 from game.warcommander.needs import (
     Need,
     NeedKey,
     NeedKind,
     describe_package,
+    drone_need,
     find_needs,
     interception_need,
     reaches,
@@ -83,6 +92,7 @@ class Verb(Enum):
     CANCEL = auto()
     INTERCEPT = auto()
     REDIRECT = auto()
+    DRONE = auto()
 
 
 @dataclass(frozen=True)
@@ -103,6 +113,8 @@ class MenuLine:
     pinned: bool = False
     #: What an `INTERCEPT` is against, as the report had it.
     incursion: Optional[Incursion] = None
+    #: What a `DRONE` is against, as the report had it.
+    drone: Optional[Drone] = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +160,11 @@ def build_menu(
             and not side.forbids(interception_need(incursion).key)
             and (text := _intercept(game, player, now, incursion, snapshot, launching))
         ]
+        drones = [
+            MenuLine("", Verb.DRONE, text, drone=drone)
+            for drone in open_drones(game, player, needs, snapshot)
+            if (text := _shoot_down(game, player, now, drone, launching))
+        ]
     cancels = [
         MenuLine("", Verb.CANCEL, _cancel_text(game, player, package), package=package)
         for package in game.coalition_for(player).ato.packages
@@ -155,8 +172,8 @@ def build_menu(
         and package.need.kind is not NeedKind.AWACS
         and package.flights
         and not has_begun(package, launching)
-    ][: max(0, MENU_LINES - len(interceptions))]
-    lines = MENU_LINES - len(interceptions) - len(cancels)
+    ][: max(0, MENU_LINES - len(interceptions) - len(drones))]
+    lines = MENU_LINES - len(interceptions) - len(drones) - len(cancels)
     to_bases = _redirects(
         game,
         player,
@@ -192,12 +209,42 @@ def build_menu(
         [
             dataclasses.replace(line, id=f"N{number}")
             for number, line in enumerate(
-                [*interceptions, *pinned, *cancels, *to_bases, *others], start=1
+                [*interceptions, *pinned, *cancels, *to_bases, *others, *drones],
+                start=1,
             )
         ],
         left_out=len(open_needs) - len(trials.tried),
         missing=_missing(game, player, needs, trials),
     )
+
+
+def open_drones(
+    game: Game,
+    player: Player,
+    needs: Collection[Need],
+    snapshot: Optional[LiveSnapshot],
+) -> list[Drone]:
+    """The enemy's drones that fighters may be sent against now, `needs` being all the
+    side has."""
+    if snapshot is None:
+        return []
+    sites = [
+        need.target
+        for need in needs
+        if isinstance(need.target, (IadsGroundObject, NavalGroundObject))
+    ]
+    out = {p.need for p in game.coalition_for(player).ato.packages if p.flights}
+    drones = []
+    for drone in known_drones(game, player, snapshot):
+        key = drone_need(drone).key
+        place = drone.base.position.new_in_same_map(drone.unit.x, drone.unit.y)
+        if (
+            key not in out
+            and not game.war.side(player).forbids(key)
+            and not any(reaches(game, player, site, place) for site in sites)
+        ):
+            drones.append(drone)
+    return drones
 
 
 def package_label(game: Game, player: Player, package: Package) -> str:
@@ -302,19 +349,51 @@ def _intercept(
     as a trial."""
     order = f"INTERCEPT {incursion.label} | "
     if snapshot is not None:
-        found = find_cap(game, player, incursion, snapshot, now, launching)
-        if found is not None:
-            cap, redirected = found
-            label = cap_label(game, player, cap)
-            return order + (f"by {label}" if redirected else f"{label} is on it")
+        if cap_on_it(game, player, incursion, snapshot, now, launching):
+            return None
+        cap = find_cap(game, player, incursion, snapshot, now, launching)
+        if cap is not None:
+            return f"{order}by {cap_label(game, player, cap)}"
+    field = _scrambles_from(game, player, now, incursion, launching)
+    return f"{order}by fighters from {field}" if field else None
+
+
+def _shoot_down(
+    game: Game,
+    player: Player,
+    now: datetime,
+    drone: Drone,
+    launching: Collection[Flight],
+) -> Optional[str]:
+    """The line to shoot the drone down, None when nobody can."""
+    field = _scrambles_from(game, player, now, drone, launching)
+    if field is None:
+        return None
+    unit, base = drone.unit, drone.base
+    miles = drone.distance_to(base.position.x, base.position.y).nautical_miles
+    return (
+        f"DRONE {drone.label} | {types_of_units(game, player, [unit])}, {miles:.0f} NM "
+        f"from {base.name} | by {FIGHTERS[Size.NORMAL]} fighters from {field}"
+    )
+
+
+def _scrambles_from(
+    game: Game,
+    player: Player,
+    now: datetime,
+    prey: Prey,
+    launching: Collection[Flight],
+) -> Optional[str]:
+    """The field that fighters scramble from against the prey, None when none can;
+    planned as a trial."""
     if room_now(game, player, now, launching) < FIGHTERS[Size.NORMAL]:
         return None
-    package = plan_scramble(game, player, incursion, Size.NORMAL, now).package
+    package = plan_scramble(game, player, prey, Size.NORMAL, now).package
     if package is None:
         return None
     field = package.flights[0].departure.name
     take_apart(package)
-    return f"{order}by fighters from {field}"
+    return field
 
 
 def _redirects(

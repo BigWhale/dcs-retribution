@@ -3,11 +3,15 @@
 `known_aircraft` is all a side sees: the enemy aircraft in the air within range of a
 living sensor of its own. Terrain, altitude and jamming play no part.
 
+The drones over the fronts are apart from all that: `known_drones` has those a side
+sees, `known_aircraft` leaves them out, and they are no incursion.
+
 An incursion is enemy aircraft that the side sees nearer to one of its bases than to any
 base of the enemy, or within `CLOSE` of one of its bases, air defences, warships or
 fronts, whatever their type and wherever they fly. `IncursionTracker` finds
 them at each snapshot. Groups of the mission within `GROUP_WITHIN` of each other are one
-incursion, also one that comes near later. From then on a group belongs to it by its
+incursion, also one that comes near later, until fighters were sent against it: who comes
+then is new (`GeneralState.intercepted`). From then on a group belongs to it by its
 name (`GeneralState.incursions`), so one that flies apart, out or back is nothing new: an
 incursion is told once.
 
@@ -31,6 +35,7 @@ from dcs.planes import plane_map
 
 from game.ato.flighttype import FlightType
 from game.dcs.aircrafttype import AircraftType
+from game.naming import is_drone_name
 from game.theater import ControlPoint, MissionTarget, NavalControlPoint, OffMapSpawn
 from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
 from game.utils import Distance, meters, nautical_miles
@@ -98,6 +103,26 @@ class Incursion:
         return meters(min(math.hypot(u.x - x, u.y - y) for u in newest))
 
 
+@dataclass(frozen=True)
+class Drone:
+    """An enemy drone over a front, as a snapshot has it."""
+
+    unit: LiveUnit
+    #: The nearest of the side's bases.
+    base: ControlPoint
+
+    @property
+    def label(self) -> str:
+        return self.unit.group
+
+    @property
+    def groups(self) -> tuple[str, ...]:
+        return (self.unit.group,)
+
+    def distance_to(self, x: float, y: float) -> Distance:
+        return meters(math.hypot(self.unit.x - x, self.unit.y - y))
+
+
 class IncursionTracker:
     """One side's, not saved."""
 
@@ -147,7 +172,9 @@ class IncursionTracker:
                     (name, numbers[other])
                     for name in new
                     for other in groups
-                    if other in numbers and _together(groups[name], groups[other])
+                    if other in numbers
+                    and numbers[other] not in general.intercepted
+                    and _together(groups[name], groups[other])
                 ),
                 (new[0], 0),
             )
@@ -192,7 +219,23 @@ class IncursionTracker:
 def known_aircraft(
     game: Game, player: Player, snapshot: LiveSnapshot
 ) -> list[LiveUnit]:
-    """The enemy's aircraft in the air that the player's side sees now."""
+    """The enemy's aircraft in the air that the player's side sees now, but for its
+    drones over the fronts."""
+    return [u for u in _seen(game, player, snapshot) if not is_drone_name(u.group)]
+
+
+def known_drones(game: Game, player: Player, snapshot: LiveSnapshot) -> list[Drone]:
+    """The enemy's drones over the fronts that the player's side sees now."""
+    bases = _bases(game, player)
+    drones = []
+    for unit in _seen(game, player, snapshot):
+        _, base = _nearest(bases, unit)
+        if base is not None and is_drone_name(unit.group):
+            drones.append(Drone(unit, base))
+    return drones
+
+
+def _seen(game: Game, player: Player, snapshot: LiveSnapshot) -> list[LiveUnit]:
     dead = game.live.dead
     ours = _side_number(player)
     theirs = _side_number(player.opponent)
@@ -224,14 +267,19 @@ def known_aircraft(
 
 def types_of(game: Game, player: Player, contacts: Iterable[Contact]) -> str:
     """How many aircraft of each type, for the player's report."""
+    return types_of_units(game, player, [contact.unit for contact in contacts])
+
+
+def types_of_units(game: Game, player: Player, units: Iterable[LiveUnit]) -> str:
+    """As `types_of`."""
     # A DCS type may have several names: the one its squadrons have.
     air_wing = game.coalition_for(player.opponent).air_wing
     flown = {squadron.aircraft for squadron in air_wing.iter_squadrons()}
     counts: Counter[str] = Counter()
-    for contact in contacts:
-        types = _aircraft_types(contact.unit.type)
+    for unit in units:
+        types = _aircraft_types(unit.type)
         known = next((t for t in types if t in flown), types[0] if types else None)
-        counts[known.display_name if known else contact.unit.type] += 1
+        counts[known.display_name if known else unit.type] += 1
     return ", ".join(f"{count} {name}" for name, count in counts.most_common())
 
 

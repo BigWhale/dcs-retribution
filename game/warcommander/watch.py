@@ -24,6 +24,12 @@ patrol time has ended. From then on the package covers its need no more
 (`Package.attack_over`), and how the attack ended is kept for the menu
 (`GeneralState.attempts`).
 
+Of a target that was not destroyed it is told what was hit of it since the package left,
+and how far a site still reaches; and how many of the main flights' aircraft came away
+without having fired anything (`_Watched.weapons`). A shot at a fighter counts as fired.
+Neither is told of a package that had begun before the first look: what it did until then
+is not known.
+
 Losses are those of the whole package, escorts too: its launched aircraft that died
 without having landed. They are read from the live record, so those from before the
 mission was restored are not among them.
@@ -31,6 +37,7 @@ mission was restored are not among them.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -41,14 +48,19 @@ from game.ato.flightwaypointtype import FlightWaypointType
 from game.companionlink.flightstatus import runway_destroyed
 from game.companionlink.resume import flown_to_index
 from game.theater import ControlPoint, FrontLine, Player
-from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
+from game.theater.theatergroundobject import (
+    IadsGroundObject,
+    NavalGroundObject,
+    TheaterGroundObject,
+)
 from game.transfers import MultiGroupTransport
-from game.utils import meters, nautical_miles
+from game.utils import Distance, meters, nautical_miles
 from game.warcommander.contacts import IncursionTracker
 from game.warcommander.general import GeneralEvent
 from game.warcommander.limit import has_begun
 from game.warcommander.menu import package_label
 from game.warcommander.needs import (
+    SCRAMBLED,
     STATIONS,
     NeedKey,
     NeedKind,
@@ -107,6 +119,15 @@ class _Watched:
     #: When a station's last flight leaves it; `datetime.max` when that is not known.
     end: datetime = datetime.max
     relief_told: bool = False
+    #: It was watched from its first launch on.
+    from_start: bool = True
+    #: When the watch began, how many units of a ground object lived, and how far it
+    #: reached.
+    living: int = 0
+    reach: Distance = meters(0)
+    #: By the names of an attack's main aircraft: the weapons but guns each had when it
+    #: was first seen in the air, and when it was last.
+    weapons: dict[str, tuple[Counter[str], Counter[str]]] = field(default_factory=dict)
 
 
 class WarWatch:
@@ -258,10 +279,13 @@ class WarWatch:
                 ),
                 None,
             )
-        if key is not None and key.kind is NeedKind.INTERCEPT:
+        if key is not None and key.kind in SCRAMBLED:
             key = None
-        watched = _Watched(package, package.need, key)
+        watched = _Watched(package, package.need, key, from_start=not self._first)
         self._watched[id(package)] = watched
+        if isinstance(package.target, TheaterGroundObject):
+            watched.living = _living(package.target)
+            watched.reach = package.target.max_threat_range()
         if key is not None and key.kind in STATIONS:
             station = station_of(key.kind, package)
             if station is None:
@@ -274,6 +298,9 @@ class WarWatch:
     ) -> list[str]:
         units = {u.name: u for u in snapshot.units if u.in_air}
         at = snapshot.abs_time or now
+        for watched in self._watched.values():
+            if watched.key is not None and watched.key.kind not in STATIONS:
+                _note_weapons(game, watched, watched.key.kind, units)
         over = [
             watched
             for watched in self._watched.values()
@@ -295,7 +322,9 @@ class WarWatch:
             if not _has_flown(game, package, key.kind):
                 package.attackers_gone = True
                 continue
-            outcome = self._outcome(game, package, key.kind, key in needs)
+            outcome = self._outcome(game, watched, key.kind, key in needs)
+            if watched.from_start and outcome != "destroyed":
+                outcome += _not_fired(game, watched)
             aircraft, lost = _losses(game, package)
             outcome += f", {_count_lost(len(lost), len(aircraft))}"
             kept = attempts.setdefault(key, [])
@@ -334,16 +363,16 @@ class WarWatch:
         return all(watched.runs[id(flight)].past for flight in flights)
 
     def _outcome(
-        self, game: Game, package: Package, kind: NeedKind, still_needed: bool
+        self, game: Game, watched: _Watched, kind: NeedKind, still_needed: bool
     ) -> str:
-        target = package.target
+        target = watched.package.target
         if isinstance(target, FrontLine):
             if not any(target is front for front in game.theater.conflicts()):
                 return "the front has moved"
             enemy = target.control_point_hostile_to(self.player)
             return f"{enemy.deployable_front_line_units} enemy units left at the front"
         if still_needed:
-            return "not destroyed"
+            return "not destroyed" + _damage(watched)
         if isinstance(target, MultiGroupTransport) and target.size:
             return "not destroyed, it has arrived"
         if target.is_friendly(self.player):
@@ -359,6 +388,57 @@ class WarWatch:
 
     def _label(self, game: Game, package: Package) -> str:
         return package_label(game, self.player, package)
+
+
+def _living(target: TheaterGroundObject) -> int:
+    return sum(unit.alive for unit in target.units)
+
+
+def _damage(watched: _Watched) -> str:
+    """What was done to the ground object since the package left."""
+    target = watched.package.target
+    if not isinstance(target, TheaterGroundObject) or not watched.from_start:
+        return ""
+    hit = watched.living - _living(target)
+    if hit <= 0:
+        return ", nothing of it hit"
+    text = f", {hit} of its {watched.living} units destroyed"
+    reach = target.max_threat_range()
+    if reach < watched.reach:
+        now, before = reach.nautical_miles, watched.reach.nautical_miles
+        text += f", it reaches {now:.0f} NM and no longer {before:.0f}"
+    return text
+
+
+def _note_weapons(
+    game: Game, watched: _Watched, kind: NeedKind, units: dict[str, LiveUnit]
+) -> None:
+    """`units` are those in the air."""
+    for flight in watched.package.flights:
+        if not is_main_flight(flight, kind):
+            continue
+        for name in game.live.name_map.flight_units(flight):
+            if name not in units:
+                continue
+            has = Counter(
+                {
+                    weapon: count
+                    for weapon, count in units[name].ammo or ()
+                    if not weapon.startswith("weapons.shells.")
+                }
+            )
+            first, _ = watched.weapons.get(name, (has, has))
+            watched.weapons[name] = first, has
+
+
+def _not_fired(game: Game, watched: _Watched) -> str:
+    """How many of the main aircraft that came away have all their weapons left."""
+    dead = _not_back(game, watched.weapons)
+    away = [has for name, has in watched.weapons.items() if has[0] and name not in dead]
+    kept = sum(first == last for first, last in away)
+    if not kept:
+        return ""
+    return f", {kept} of the {len(away)} that came away fired nothing"
 
 
 def _follow(run: _Run, flight: Flight, lead: LiveUnit, at: datetime) -> None:
