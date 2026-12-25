@@ -9,7 +9,8 @@ overdue instead: it is never launched, and the campaign deletes it. A flight
 held at a runway the running mission destroyed (`flightstatus.held`) is
 neither due nor overdue: it stays in the ATO, not launched. So are the flights
 of a commander's package on standby (`game.warcommander.limit`). A flight that had to
-wait for a landed plane to park (`Flight.waited`, `game.companionlink.taxiin`) stays
+wait for a landed plane to park (`Flight.waited`, `game.companionlink.taxiin`), or
+was held past its start until DCS had repaired the runway, stays
 due from its start on, however late, and is never overdue.
 """
 

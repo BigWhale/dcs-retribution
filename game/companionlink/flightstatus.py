@@ -6,9 +6,9 @@ A plane leaving an airfield whose runway the running mission destroyed
 whatever its start type (In flight included: its aircraft are based at the
 closed field), it is never due nor overdue, and from its start time on its
 status is `UNABLE_TO_TAKE_OFF`. Helicopters are never held. DCS repairs the runway
-after an hour (`livelosses.RUNWAY_REPAIR`), and a new mission of the campaign
-(Continue) empties `cratered`: the flight is no longer held then, and due or overdue
-like any other.
+after an hour (`livelosses.RUNWAY_REPAIR`), and the flight launches then, however late.
+A new mission of the campaign (Continue) empties `cratered`: the flight is no longer
+held, and overdue like any other.
 
 A flight that is to start on stands of an airfield waits while a landed plane still
 taxies in there (`game.companionlink.taxiin`): `WAITING_FOR_LANDED`, from its start on.

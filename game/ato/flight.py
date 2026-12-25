@@ -108,7 +108,8 @@ class Flight(
         # When its landed aircraft are free again, once it has finished.
         self.turned_around_at: Optional[datetime] = None
         # It was due and had to wait for a landed plane to park
-        # (`game.companionlink.taxiin`): it is never overdue.
+        # (`game.companionlink.taxiin`) or for its runway to be repaired: it is never
+        # overdue.
         self.waited = False
         # It was removed from the live mission to let a landed plane pass, and is to
         # be launched again.

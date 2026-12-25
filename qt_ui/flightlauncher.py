@@ -55,8 +55,10 @@ there all on the field's point in the air, where they collided). Each tick
 logs a held flight whose start has passed, once per flight and mission, and
 hands it over (`held`) for the ATO to show it unable to take off. Launch now
 refuses a held flight with the reason (`launch_failed`), without failing it:
-once DCS has repaired the runway, or after Continue, it is due or overdue like any
-other.
+after Continue the runway is whole again, and it is overdue like any other. When DCS
+has repaired the runway in the same mission, each flight held past its start is noted
+(`Flight.waited`): it is due, however late, and its package's time over target moves as
+for one that waited for a landed plane (below).
 
 A flight that is to start on stands waits while a landed plane still taxies in at its
 field (`taxiin.waits`). It is noted (`Flight.waited`), so it is due as soon as the field
@@ -453,16 +455,17 @@ class FlightLauncher(QObject):
 
     @Slot()
     def check(self) -> None:
-        """Hands over the flights overdue at the mission clock's time and
-        those held past their start, has a flight in a landed plane's way removed,
-        then launches the first flight that is due, does not wait for a landed plane
-        and that the limit lets begin."""
+        """Notes the flights whose runway is repaired, hands over those overdue at the
+        mission clock's time and those held past their start, has a flight in a landed
+        plane's way removed, then launches the first flight that is due, does not wait
+        for a landed plane and that the limit lets begin."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
         receiving = self._status is LinkStatus.RECEIVING
         now = LiveStateContext.clock().now()
         if game.live.following_own_mission:
+            self._release_held(game)
             overdue = overdue_flights(game, now, self._in_progress, self._failed)
             if overdue:
                 self.overdue.emit(overdue)
@@ -584,6 +587,23 @@ class FlightLauncher(QObject):
         flight.package.begun = True
         EventStream.put_nowait(GameUpdateEvents().update_flight(flight))
         self.made_way.emit(flight)
+
+    def _release_held(self, game: Game) -> None:
+        """Notes each flight held past its start in this mission whose runway is
+        repaired now: it is due, not overdue."""
+        for told in list(self._told_held):
+            mission, flight = told
+            if mission != game.live.current or flightstatus.held(game, flight):
+                continue
+            self._told_held.discard(told)
+            if flight.launched or flight.waited:
+                continue
+            flight.waited = True
+            log.info(
+                "Launch: %s goes now: the runway at %s is repaired",
+                flight,
+                flight.departure.name,
+            )
 
     def _hand_over_held(self, game: Game, now: Optional[datetime]) -> None:
         """Logs and hands over (`held`) each held flight whose start is at or
@@ -720,8 +740,9 @@ class FlightLauncher(QObject):
         worker.start()
 
     def _go_together(self, flight: Flight, now: datetime) -> None:
-        """The package of a flight that waited for a landed plane goes as early as it
-        can from `now` on, unless a flight of it is launched or on its way."""
+        """The package of a flight that waited for a landed plane or a runway goes as
+        early as it can from `now` on, unless a flight of it is launched or on its way.
+        """
         package = flight.package
         if (
             not flight.waited

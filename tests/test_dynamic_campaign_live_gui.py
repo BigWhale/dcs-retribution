@@ -650,6 +650,43 @@ def test_flight_held_at_destroyed_runway(
     assert ato_text(w, flight) == "Unable to take off"
 
 
+def test_held_flight_launches_when_the_runway_is_repaired(
+    at_destroyed_runway: Callable[..., tuple[Window, FlightLauncher]],
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """DCS repairs the runway an hour after its destruction, in minute 1: the flight
+    goes then, its package's time over target moved, though its start in minute 10 is
+    long past."""
+    caplog.set_level(logging.INFO)
+    flight = plan_by_hand(game, 4)
+    start = before_start(flight)
+    later, repaired = threading.Event(), threading.Event()
+    w, launcher = at_destroyed_runway(
+        flight,
+        [
+            later,
+            event("state", state(game, 60, start=start)),
+            repaired,
+            event("state", state(game, 63, start=start)),
+        ],
+    )
+    overdue: list[list[Flight]] = []
+    launcher.overdue.connect(overdue.append)
+    later.set()
+    w.wait_for(lambda: held_line(flight) in messages(caplog))
+    launcher.check()
+    assert commands.requests == []
+
+    repaired.set()
+    w.wait_for(lambda: len(commands.requests) == 1)
+
+    assert overdue == []
+    assert flight in ato_flights(game)
+    assert flight.flight_plan.startup_time() >= start + timedelta(minutes=63)
+
+
 def test_launch_now_refuses_held_flight(
     at_destroyed_runway: Callable[..., tuple[Window, FlightLauncher]],
     game: Game,
