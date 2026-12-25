@@ -37,6 +37,7 @@ def _motorpool_cp(
     cp.captured = Player.BLUE if friendly else Player.RED
     cp.base = SimpleNamespace(armor=dict(reserve), total_armor=sum(reserve.values()))
     cp.connected_points = []  # rear CP: reserve == full pool
+    cp.coalition.game.dynamic_campaign = False
     cp.name = name
     loc = PresetLocation(
         "G", Point(0.0, 0.0, MagicMock(spec=Terrain)), Heading.from_degrees(0.0)
@@ -53,6 +54,7 @@ def _game(
     return SimpleNamespace(
         theater=SimpleNamespace(controlpoints=controlpoints),
         settings=SimpleNamespace(motorpool_enabled=enabled, motorpool_spawn_cap=cap),
+        dynamic_campaign=False,
     )
 
 
