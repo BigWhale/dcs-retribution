@@ -30,10 +30,11 @@ not count, only its own. A vehicle that was dead when the running mission was wr
 is not in the name map; its repair adds it. Repairs of what Retribution does not have,
 or what a capture deleted from it, change nothing.
 
-After a capture the ground war is planned again (`plan_ground_war`): each
-launch generates the whole mission, front lines too, and the capture made new
-ones; the running mission has nothing of it. The units it deleted are noted for removal
-from the mission (`game.companionlink.captures`). A launched flight whose every
+The dead leave their battle groups, and a group that got too small joins another
+(`game.warcommander.army`).
+
+The units a capture deleted are noted for removal from the mission
+(`game.companionlink.captures`). A launched flight whose every
 unit is dead or landed is finished, and a flight not launched whose base was
 captured is stranded (its package notes it, `Package.stranded_at`, when no main
 flight is left); both are returned for the caller to remove (the GUI
@@ -61,7 +62,6 @@ from game.companionlink.livestate import LiveStateContext
 from game.companionlink.liveunitmap import LiveUnitMap
 from game.companionlink.taxiin import landed
 from game.debriefing import Debriefing
-from game.ground_forces.ai_ground_planner import plan_ground_war
 from game.sim.gameupdateevents import GameUpdateEvents
 from game.sim.missionresultsprocessor import MissionResultsProcessor
 from game.squadrons import Squadron
@@ -253,10 +253,13 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
     squadrons = {loss.flight.squadron for loss in debriefing.air_losses.losses}
 
     at_captured = units_at(name_map, captured) if captured else {}
+    # Before the losses: what of a base's armor is its reserve is counted without the
+    # battle groups, so both have to go down together.
+    game.war.army.forget(dead)
     MissionResultsProcessor(game).commit_live(debriefing, events)
+    game.war.army.join_small()
     record.deleted_units.update(n for n, u in at_captured.items() if is_deleted(u))
     if captured:
-        game.ground_planners = plan_ground_war(game)
         for coalition in (game.blue, game.red):
             squadrons.update(coalition.air_wing.iter_squadrons())
     _lose_in_turnaround(record, dead)

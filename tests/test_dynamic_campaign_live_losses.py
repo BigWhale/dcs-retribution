@@ -22,6 +22,7 @@ import pickletools
 import subprocess
 import sys
 import uuid as uuidlib
+from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -84,7 +85,7 @@ from game.theater import (
     TheaterUnit,
 )
 from game.transfers import CargoShip, Convoy, TransferOrder
-from game.unitmap import SceneryObjectMapping
+from game.unitmap import FrontLineUnit, SceneryObjectMapping
 from game.warcommander.industry import note_start
 from game.warcommander.limit import ai_aircraft
 from qt_ui.dialogs import planning_locked
@@ -2007,14 +2008,62 @@ def test_motorpool_loss_reconciles_the_depot(saved_games: Path, tmp_path: Path) 
     sim = generate_starting_mission(game, tmp_path)
     assert sim.unit_map is not None
     game.live.name_map = LiveUnitMap.from_generation(sim.unit_map, game)
-    name = next(n for n, u in sim.unit_map.motorpool_units.items() if u.origin is base)
+    parked_types = {
+        n: u.unit_type
+        for n, u in sim.unit_map.motorpool_units.items()
+        if u.origin is base
+    }
+    [(unit_type, _)] = Counter(parked_types.values()).most_common(1)
+    name, *others = [n for n, t in parked_types.items() if t is unit_type]
     armor = base.base.total_armor
 
     batch = apply_entries(game, [log(1, "dead", name)])
 
     assert base.base.total_armor == armor - 1
-    # Not one less than before: the front takes its share of what is left.
     parked = [unit for tgo in motorpools_at(base) for unit in tgo.units]
     assert all(unit.alive for unit in parked)
     assert len(parked) == sum(reserve_armor_for(base).values())
     assert depots[0] in batch.events.updated_tgos
+
+    # With one of a battle group in the same batch, down to the last of the reserve.
+    army = game.war.army
+    in_group = next(g for g in army.groups if g.home is base).units[0]
+    in_group.unit_type = unit_type
+    game.live.name_map.front_line_units[in_group.name] = FrontLineUnit(unit_type, base)
+    grouped = army.count_at(base)[unit_type]
+    base.base.armor[unit_type] = grouped + 1  # the others were transferred away
+    apply_entries(game, [log(2, "dead", in_group.name), log(3, "dead", others[0])])
+    assert base.base.armor[unit_type] == grouped - 1
+    assert not reserve_armor_for(base).get(unit_type)
+
+    # A parked one of the transferred is no loss of the battle groups.
+    apply_entries(game, [log(4, "dead", others[1])])
+    assert base.base.armor[unit_type] == grouped - 1
+    assert army.count_at(base).get(unit_type, 0) == grouped - 1
+
+
+def test_army_losses(live: Live) -> None:
+    game = live.game
+    army = game.war.army
+    front = next(game.theater.conflicts())
+    group = army.at_front(front, Player.BLUE)[0]
+    armor = group.home.base.armor
+    names = [u.name for u in group.units]
+    third = group.units[2]
+    before = dict(armor)
+
+    for seq in (1, 2):
+        apply_entries(game, [log(seq, "dead", third.name)])
+        assert [u.name for u in group.units] == names[:2] + names[3:]
+        assert armor == {**before, third.unit_type: before[third.unit_type] - 1}
+
+    apply_entries(game, [log(3 + i, "dead", n) for i, n in enumerate(names[3:9])])
+    assert group in army.groups and len(group.units) == 3
+    apply_entries(game, [log(9, "dead", names[9])])
+    assert group not in army.groups
+    [joined] = [g for g in army.at_front(front, Player.BLUE) if len(g.units) == 12]
+    assert [u.name for u in joined.units[-2:]] == names[:2]
+    assert sum(armor.values()) == sum(before.values()) - 8
+    # All that is in a group is in the armor still.
+    for unit_type, count in army.count_at(group.home).items():
+        assert armor[unit_type] >= count

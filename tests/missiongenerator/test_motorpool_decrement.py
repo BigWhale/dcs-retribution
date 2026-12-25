@@ -24,6 +24,7 @@ def test_killed_motorpool_unit_decrements_base_armor_by_one() -> None:
     )
     cp = MagicMock()
     cp.base = base
+    cp.coalition.game.dynamic_campaign = False
 
     # Register one motorpool vehicle exactly as MotorpoolGenerator does.
     unit_map = UnitMap()

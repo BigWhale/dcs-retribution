@@ -36,6 +36,7 @@ from game.runways import RunwayData
 from game.theater import Airfield, NavalControlPoint
 from game.theater.bullseye import Bullseye
 from game.unitmap import UnitMap
+from .armygenerator import ArmyGenerator
 from .briefinggenerator import BriefingGenerator, MissionInfoGenerator
 from .cargoshipgenerator import CargoShipGenerator
 from .companionmarker import add_mission_marker
@@ -313,7 +314,8 @@ class MissionGenerator:
             # Generate frontline ops
             player_gp: list[CombatGroup] = []
             enemy_gp: list[CombatGroup] = []
-            # A dynamic campaign has battle groups instead (`game.war.army`).
+            # A dynamic campaign has battle groups instead (`ArmyGenerator`), so only
+            # the drones are made here.
             if not self.game.dynamic_campaign:
                 planners = self.game.ground_planners
                 player_gp = planners[player_cp.id].units_per_cp[enemy_cp.id]
@@ -329,9 +331,16 @@ class MissionGenerator:
                 self.unit_map,
                 self.radio_registry,
                 self.mission_data,
-                restore=self.restore,
             )
             ground_conflict_gen.generate()
+        if self.game.dynamic_campaign:
+            ArmyGenerator(
+                self.mission,
+                self.game,
+                self.unit_map,
+                self.mission_data,
+                self.restore,
+            ).generate()
 
     def generate_air_units(self, tgo_generator: TgoGenerator) -> None:
         """Generate the air units for the Operation"""

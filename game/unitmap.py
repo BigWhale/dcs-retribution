@@ -14,7 +14,7 @@ from dcs.unitgroup import FlyingGroup, VehicleGroup, ShipGroup
 from game.ato.flight import Flight
 from game.dcs.groundunittype import GroundUnitType
 from game.squadrons import Pilot
-from game.theater import Airfield, ControlPoint, TheaterUnit
+from game.theater import Airfield, ControlPoint, Player, TheaterUnit
 from game.theater.theatergroup import SceneryUnit
 
 if TYPE_CHECKING:
@@ -57,6 +57,17 @@ class AirliftUnits:
     transfer: TransferOrder
 
 
+@dataclass(frozen=True)
+class DroneInfo:
+    """A drone over a front of a dynamic campaign."""
+
+    player: Player
+    blue_cp: ControlPoint
+    red_cp: ControlPoint
+    #: The params of its FAC task, None for red's.
+    fac: Optional[dict[str, Any]]
+
+
 class UnitMap:
     def __init__(self) -> None:
         self.aircraft: Dict[str, FlyingUnit] = {}
@@ -68,6 +79,8 @@ class UnitMap:
         self.convoys: Dict[str, ConvoyUnit] = {}
         self.cargo_ships: Dict[str, CargoShip] = {}
         self.airlifts: Dict[str, AirliftUnits] = {}
+        #: By group name.
+        self.drones: dict[str, DroneInfo] = {}
 
     def add_aircraft(self, group: FlyingGroup[Any], flight: Flight) -> None:
         for pilot, unit in zip(flight.roster.iter_pilots(), group.units):
@@ -97,10 +110,14 @@ class UnitMap:
         for unit in group.units:
             # The actual name is a String (the pydcs translatable string), which
             # doesn't define __eq__.
-            name = str(unit.name)
-            if name in self.front_line_units:
-                raise RuntimeError(f"Duplicate front line unit: {name}")
-            self.front_line_units[name] = FrontLineUnit(unit_type, origin)
+            self.add_front_line_unit(str(unit.name), origin, unit_type)
+
+    def add_front_line_unit(
+        self, name: str, origin: ControlPoint, unit_type: GroundUnitType
+    ) -> None:
+        if name in self.front_line_units:
+            raise RuntimeError(f"Duplicate front line unit: {name}")
+        self.front_line_units[name] = FrontLineUnit(unit_type, origin)
 
     def front_line_unit(self, name: str) -> Optional[FrontLineUnit]:
         return self.front_line_units.get(name, None)

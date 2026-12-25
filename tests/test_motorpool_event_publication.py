@@ -80,7 +80,9 @@ def _cp(
         base=Base(),
         ground_objects=ground_objects,
         position=Point(0, 0, None),  # type: ignore[arg-type]
-        coalition=SimpleNamespace(transfers=[]),
+        coalition=SimpleNamespace(
+            transfers=[], game=SimpleNamespace(dynamic_campaign=False)
+        ),
     )
     if with_motorpool:
         tgo = _motorpool_tgo(cp)

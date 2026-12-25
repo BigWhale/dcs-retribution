@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import random
 from collections import Counter
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from statistics import median
@@ -108,12 +108,7 @@ class BattleGroup:
     @property
     def place(self) -> Optional[Point]:
         """The median of its units' places; None when none was seen yet."""
-        places = [u.place for u in self.units if u.place is not None]
-        if not places:
-            return None
-        return places[0].new_in_same_map(
-            median(p.x for p in places), median(p.y for p in places)
-        )
+        return middle_of([u.place for u in self.units if u.place is not None])
 
 
 @dataclass
@@ -217,6 +212,21 @@ class Army:
             nearest.units += group.units
             self.groups.remove(group)
             log.info(f"Army: {group.name} joined {nearest.name}")
+
+    def written(self) -> None:
+        """A mission was written from the army: each group is one DCS group in it."""
+        for group in self.groups:
+            for unit in group.units:
+                unit.dcs_group = group.name
+
+
+def middle_of(places: Sequence[Point]) -> Optional[Point]:
+    """The median of the places; None without any."""
+    if not places:
+        return None
+    return places[0].new_in_same_map(
+        median(p.x for p in places), median(p.y for p in places)
+    )
 
 
 class _Pool:

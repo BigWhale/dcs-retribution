@@ -4,6 +4,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from game.debriefing import Debriefing
+from game.ground_forces.ai_ground_planner import reserve_armor_for
 from game.ground_forces.combat_stance import CombatStance
 from game.profiling import logged_duration
 from game.theater import ControlPoint
@@ -139,6 +140,10 @@ class MissionResultsProcessor:
             unit_type = loss.unit_type
             control_point = loss.origin
             available = control_point.base.total_units_of_type(unit_type)
+            if control_point.coalition.game.dynamic_campaign:
+                # The reserve it was parked with may have left since the mission was
+                # written; the battle groups' vehicles are none of it.
+                available = reserve_armor_for(control_point).get(unit_type, 0)
             if available <= 0:
                 logging.error(
                     f"Found killed motorpool {unit_type} from {control_point} but "

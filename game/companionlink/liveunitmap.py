@@ -88,6 +88,7 @@ class LiveUnitMap(UnitMap):
         m.convoys = {str(k): v for k, v in unit_map.convoys.items()}
         m.cargo_ships = {str(k): v for k, v in unit_map.cargo_ships.items()}
         m.airlifts = {str(k): v for k, v in unit_map.airlifts.items()}
+        m.drones = {str(k): v for k, v in unit_map.drones.items()}
         return m
 
     def add_launched(self, flight: Flight, unit_names: Sequence[str]) -> None:

@@ -41,7 +41,7 @@ from game.ground_forces.combat_stance import CombatStance
 from game.naming import namegen
 from game.radio.radios import RadioRegistry
 from game.theater.controlpoint import ControlPoint, Player
-from game.unitmap import UnitMap
+from game.unitmap import DroneInfo, UnitMap
 from game.utils import Heading, nautical_miles
 from .aircraft.aircraftpainter import AircraftPainterJtac
 from .frontlineconflictdescription import FrontLineConflictDescription
@@ -51,7 +51,6 @@ from ..ato import FlightType
 
 if TYPE_CHECKING:
     from game import Game
-    from game.companionlink.restore import RestorePlacement
 
 SPREAD_DISTANCE_FACTOR = 0.1, 0.3
 SPREAD_DISTANCE_SIZE_FACTOR = 0.1
@@ -87,7 +86,6 @@ class FlotGenerator:
         unit_map: UnitMap,
         radio_registry: RadioRegistry,
         mission_data: MissionData,
-        restore: Optional[RestorePlacement] = None,
     ) -> None:
         self.mission = mission
         self.conflict = conflict
@@ -99,9 +97,6 @@ class FlotGenerator:
         self.unit_map = unit_map
         self.radio_registry = radio_registry
         self.mission_data = mission_data
-        #: A dynamic campaign's restored mission: each group placed where the
-        #: tick saw its units, before its infantry and its orders.
-        self.restore = restore
 
     def generate(self) -> None:
         position = FrontLineConflictDescription.frontline_position(
@@ -178,17 +173,16 @@ class FlotGenerator:
             cs = jtac.units[0].callsign_dict
             assert type(cs[1]) == int
             assert type(cs[2]) == int
-            jtac.points[0].tasks.append(
-                FAC(
-                    callsign=cs[1],
-                    number=cs[2],
-                    frequency=int(freq.mhz),
-                    modulation=freq.modulation,
-                )
+            fac = FAC(
+                callsign=cs[1],
+                number=cs[2],
+                frequency=int(freq.mhz),
+                modulation=freq.modulation,
             )
+            jtac.points[0].tasks.append(fac)
             if self.game.dynamic_campaign:
                 # It can be shot down, and comes back (`drones.lua`).
-                self.mission_data.drones.append(jtac.name)
+                self._note_drone(jtac.name, Player.BLUE, fac)
             else:
                 jtac.points[0].tasks.append(SetInvisibleCommand(True))
                 jtac.points[0].tasks.append(SetImmortalCommand(True))
@@ -251,27 +245,38 @@ class FlotGenerator:
         drone.points[0].tasks.append(
             OrbitAction(5000, 300, OrbitAction.OrbitPattern.Circle)
         )
-        self.mission_data.drones.append(drone.name)
+        self._note_drone(drone.name, Player.RED, None)
 
+    def _note_drone(self, name: str, player: Player, fac: Optional[FAC]) -> None:
+        self.mission_data.drones.append(name)
+        self.unit_map.drones[str(name)] = DroneInfo(
+            player,
+            self.conflict.blue_cp,
+            self.conflict.red_cp,
+            None if fac is None else dict(fac.params),
+        )
+
+    @staticmethod
     def gen_infantry_group_for_group(
-        self,
+        mission: Mission,
+        game: Game,
         group: VehicleGroup,
         is_player: Player,
         side: Country,
         forward_heading: Heading,
     ) -> None:
-        infantry_position = self.conflict.find_ground_position(
+        infantry_position = FrontLineConflictDescription.find_ground_position(
             group.points[0].position.random_point_within(250, 50),
             500,
             forward_heading,
-            self.conflict.theater,
+            game.theater,
         )
 
-        faction = self.game.faction_for(is_player)
+        faction = game.faction_for(is_player)
 
         # Disable infantry unit gen if disabled
-        if not self.game.settings.perf_infantry:
-            if self.game.settings.manpads:
+        if not game.settings.perf_infantry:
+            if game.settings.manpads:
                 # 50% of armored units protected by manpad
                 if random.choice([True, False]):
                     manpads = list(faction.infantry_with_class(UnitClass.MANPAD))
@@ -279,7 +284,7 @@ class FlotGenerator:
                         u = random.choices(
                             manpads, weights=[m.spawn_weight for m in manpads]
                         )[0]
-                        vg = self.mission.vehicle_group(
+                        vg = mission.vehicle_group(
                             side,
                             namegen.next_infantry_name(side, u),
                             u.dcs_unit_type,
@@ -294,7 +299,7 @@ class FlotGenerator:
             return
 
         possible_infantry_units = set(faction.infantry_with_class(UnitClass.INFANTRY))
-        if self.game.settings.manpads:
+        if game.settings.manpads:
             possible_infantry_units |= set(
                 faction.infantry_with_class(UnitClass.MANPAD)
             )
@@ -307,7 +312,7 @@ class FlotGenerator:
             weights=[u.spawn_weight for u in infantry_choices],
             k=INFANTRY_GROUP_SIZE,
         )
-        vg = self.mission.vehicle_group(
+        vg = mission.vehicle_group(
             side,
             namegen.next_infantry_name(side, units[0]),
             units[0].dcs_unit_type,
@@ -322,7 +327,7 @@ class FlotGenerator:
 
         for unit in units[1:]:
             position = infantry_position.random_point_within(55, 5)
-            vg = self.mission.vehicle_group(
+            vg = mission.vehicle_group(
                 side,
                 namegen.next_infantry_name(side, unit),
                 unit.dcs_unit_type,
@@ -838,12 +843,6 @@ class FlotGenerator:
                 final_position,
                 heading=spawn_heading.opposite,
             )
-            if self.restore is not None:
-                self.restore.place_front_line(
-                    g,
-                    self.conflict.front_line.control_point_friendly_to(is_player),
-                    group.unit_type,
-                )
             if is_player == Player.BLUE:
                 g.set_skill(Skill(self.game.settings.player_skill))
             else:
@@ -852,6 +851,8 @@ class FlotGenerator:
 
             if group.role in [CombatGroupRole.APC, CombatGroupRole.IFV]:
                 self.gen_infantry_group_for_group(
+                    self.mission,
+                    self.game,
                     g,
                     is_player,
                     country,

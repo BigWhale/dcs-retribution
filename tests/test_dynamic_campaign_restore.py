@@ -27,13 +27,19 @@ from collections import Counter
 from dataclasses import replace
 from datetime import datetime, timedelta
 from functools import lru_cache
+from itertools import combinations
 from pathlib import Path
+from statistics import median
 from typing import Any, Mapping, Optional, Sequence, cast
 
 import pytest
 from dcs.action import DoScript
+from dcs.mapping import Point
 from dcs.mission import Mission
-from dcs.unitgroup import FlyingGroup
+from dcs.task import FAC, OptAlarmState
+from dcs.unit import Skill
+from dcs.unitgroup import FlyingGroup, VehicleGroup
+from shapely.geometry import LineString, Point as ShapelyPoint
 
 from game import persistency
 from game.ato.flight import Flight
@@ -48,16 +54,17 @@ from game.companionlink.restore import (
     write_restore,
 )
 from game.companionlink.snapshot import LiveSnapshot, parse_snapshot
-from game.data.units import UnitClass
 from game.dcs.aircrafttype import AircraftType
 from game.game import Game
 from game.naming import is_drone_name
 from game.missiongenerator import MissionGenerator
 from game.sim.missionsimulation import MissionSimulation
 from game.squadrons import Squadron
-from game.theater import Airfield, ControlPoint, Fob, Player
+from game.theater import Airfield, ControlPoint, Fob, FrontLine, Player
 from game.theater.theatergroundobject import ShipGroundObject
 from game.transfers import TransferOrder
+from game.unitmap import FrontLineUnit
+from game.warcommander.army import Tactic
 from game.warcommander.limit import ai_aircraft
 from qt_ui.dialogs import planning_locked
 from tests.conftest import (
@@ -530,6 +537,15 @@ def test_drones_can_be_shot_down(begun: Game, start_miz: Path) -> None:
     listed = data[data.index("Drones") :]
     assert all(f'dcsGroupName = "{name}"' in listed for name in drones), listed[:300]
 
+    assert begun.live.written_map is not None
+    noted = begun.live.written_map.drones
+    assert set(noted) == set(drones)
+    for name, info in noted.items():
+        assert info.blue_cp.front_lines[info.red_cp]
+        orders = [t.params for t in drones[name].points[0].tasks if isinstance(t, FAC)]
+        assert info.player is (Player.RED if "Red" in name else Player.BLUE)
+        assert orders == ([] if info.fac is None else [info.fac])
+
 
 def markers(mission: Mission) -> list[str]:
     return [
@@ -747,7 +763,9 @@ def test_failed_restore_changes_nothing(
     flights = ato_flights(own)
     untasked = {s: s.untasked_aircraft for s in squadrons(own)}
     start_time = own.conditions.start_time
-    planners = own.ground_planners
+    small, other = own.war.army.at_front(next(own.theater.conflicts()), Player.BLUE)[:2]
+    small.units[0].dcs_group = other.name  # as one that joined
+    dcs_groups = {u.name: u.dcs_group for g in own.war.army.groups for u in g.units}
     blocker = tmp_path / "file"
     blocker.write_text("")
 
@@ -763,7 +781,9 @@ def test_failed_restore_changes_nothing(
     assert landed.launched
     assert {s: s.untasked_aircraft for s in squadrons(own)} == untasked
     assert own.conditions.start_time == start_time
-    assert own.ground_planners is planners
+    assert dcs_groups == {
+        u.name: u.dcs_group for g in own.war.army.groups for u in g.units
+    }
 
 
 def test_failed_write_keeps_the_previous_mission(
@@ -1023,136 +1043,163 @@ def test_ground_units_stand_where_the_tick_saw_them(
     assert result.unplaced == 0
 
 
-#: Front-line unit classes whose every stance's orders start with a reform
-#: point 50 m ahead of the group (artillery's depend on a target in range).
-MANOEUVRING = {UnitClass.TANK, UnitClass.IFV, UnitClass.APC, UnitClass.ATGM}
-
-
-def test_front_line_from_the_tick(own: Game, start_miz: Path, tmp_path: Path) -> None:
-    name_map = own.live.name_map
-    enemy = {
-        cp.id: other
-        for front in own.theater.conflicts()
-        for cp, other in ((front.blue_cp, front.red_cp), (front.red_cp, front.blue_cp))
+def army_groups(game: Game, mission: Mission) -> dict[str, VehicleGroup]:
+    """The mission's battle groups by name: each group of the army one group, with
+    its units and nothing to drive to."""
+    mapped = {n for g in game.war.army.groups for n in (u.name for u in g.units)}
+    groups = {
+        str(group.name): group
+        for coalition in mission.coalition.values()
+        for country in coalition.countries.values()
+        for group in country.vehicle_group
+        if any(str(u.name) in mapped for u in group.units)
     }
-    groups, _ = miz_objects(start_miz)
-    moved: dict[str, tuple[float, float, float]] = {}
-    #: The tick's positions per key: (x, y) and the old group's name.
-    seen: dict[tuple[str, Any], list[tuple[tuple[float, float], str]]] = {}
-    old_size: Counter[str] = Counter()
-    for g in groups:
-        for u in g["units"]:
-            unit = name_map.front_line_units.get(u["name"])
-            if unit is None:
-                continue
-            to = enemy[unit.origin.id].position
-            d = math.dist((u["x"], u["y"]), at(to))
-            x = u["x"] + 300.0 * (to.x - u["x"]) / d
-            y = u["y"] + 300.0 * (to.y - u["y"]) / d
-            moved[u["name"]] = (x, y, u["hdg"])
-            key = (unit.unit_type.variant_id, unit.origin.id)
-            seen.setdefault(key, []).append(((x, y), g["name"]))
-            old_size[g["name"]] += 1
-    assert moved, "the campaign has a front line"
-    tick_of(own, start_miz, moved=moved)
-
-    result = write_restore(own, tmp_path / "retribution_dynamic.miz")
-
-    written = own.live.written_map
-    assert written is not None
-    mission = read_miz(result.path)
-    placed_from: Counter[str] = Counter()
-    new_groups = ordered = 0
-    for coalition in mission.coalition.values():
-        for country in coalition.countries.values():
-            for group in country.vehicle_group:
-                front = [written.front_line_units.get(str(u.name)) for u in group.units]
-                if front[0] is None:
-                    continue
-                new_groups += 1
-                previous: Optional[str] = None
-                for vehicle, mapped in zip(group.units, front):
-                    assert mapped is not None
-                    key = (mapped.unit_type.variant_id, mapped.origin.id)
-                    old = next(
-                        (o for xy, o in seen[key] if near(xy, at(vehicle.position))),
-                        None,
-                    )
-                    assert old is not None, f"{vehicle.name} not on a tick position"
-                    if previous is not None and old != previous:
-                        assert (
-                            placed_from[previous] == old_size[previous]
-                        ), "an old group split while the new one had room"
-                    placed_from[old] += 1
-                    previous = old
-                first = group.units[0].position
-                assert near(at(group.points[0].position), at(first))
-                if front[0].unit_type.unit_class not in MANOEUVRING:
-                    continue
-                ordered += 1
-                assert len(group.points) >= 2, "the stance's orders"
-                assert math.dist(
-                    at(group.points[0].position), at(group.points[1].position)
-                ) == pytest.approx(50.0, abs=1.0), "the reform point ahead of it"
-    assert new_groups and ordered
-    assert sum(placed_from.values()) == len(moved)
+    assert {n: [str(u.name) for u in g.units] for n, g in groups.items()} == {
+        g.name: [u.name for u in g.units] for g in game.war.army.groups
+    }
+    assert all(len(g.points) == 1 for g in groups.values())
+    return groups
 
 
-def test_front_line_dead_in_the_tick(
-    own: Game, start_miz: Path, tmp_path: Path
-) -> None:
-    """A front-line unit counted dead that the tick still has (read before
-    it died) gives no spot: its type's survivors stand on their own."""
-    name_map = own.live.name_map
-    groups, _ = miz_objects(start_miz)
-    by_key: dict[tuple[str, Any], list[dict[str, Any]]] = {}
-    for g in groups:
-        for u in g["units"]:
-            unit = name_map.front_line_units.get(u["name"])
-            if unit is not None:
-                key = (unit.unit_type.variant_id, unit.origin.id)
-                by_key.setdefault(key, []).append(u)
-    key, units = next((k, us) for k, us in by_key.items() if len(us) >= 3)
-    dead = units[0]
-    origin = name_map.front_line_units[dead["name"]].origin
-    unit_type = name_map.front_line_units[dead["name"]].unit_type
-    before = origin.base.armor[unit_type]
-    apply_entries(
-        own,
-        [
-            LogEntry(
-                1,
-                "dead",
-                "b1",
-                1,
-                unit=LogRef(dead["name"], dead["type"], 1, "ground"),
-                pos=LogPos(dead["x"], dead["y"], 0.0),
-            )
-        ],
+def middle(units: Sequence[Any]) -> tuple[float, float]:
+    return (
+        median(u.position.x for u in units),
+        median(u.position.y for u in units),
     )
-    assert dead["name"] in own.live.dead
-    assert origin.base.armor[unit_type] == before - 1
-    # Every unit of the type somewhere of its own, the dead one first.
-    moved = {
-        u["name"]: (u["x"] + 400.0 + 25.0 * i, u["y"] - 300.0, 0.0)
+
+
+def behind_the_line(
+    front: FrontLine, player: Player, place: tuple[float, float]
+) -> float:
+    """How far from the line on the side's side of it, in metres."""
+    road = LineString([at(p) for p in front.points])
+    beyond = road.project(ShapelyPoint(place)) - front.blue_route_progress
+    assert (beyond < 0) is player.is_blue, "on its own side"
+    return math.dist(place, at(front.position))
+
+
+def test_army_is_in_the_mission(saved_games: Path, tmp_path: Path) -> None:
+    # Woods and towns beside the roads, and a base with two fronts.
+    game = new_game(
+        dynamic=True,
+        squadrons_start_full=True,
+        campaign_file=Path("resources/campaigns/fulda_gap_1985.yaml"),
+    )
+    game.pass_turn(no_action=True)
+    game.settings.perf_red_alert_state = True
+    game.settings.player_skill = "Excellent"
+    game.settings.enemy_vehicle_skill = "Good"
+    unit_map = generate_starting_mission(game, tmp_path).unit_map
+    assert unit_map is not None
+    army = game.war.army
+
+    written = army_groups(game, read_miz(tmp_path / "start.miz"))
+
+    assert unit_map.front_line_units == {
+        u.name: FrontLineUnit(u.unit_type, g.home) for g in army.groups for u in g.units
+    }
+    for front in game.theater.conflicts():
+        for player in (Player.BLUE, Player.RED):
+            for group in army.at_front(front, player):
+                place = middle(written[group.name].units)
+                assert behind_the_line(front, player, place) == pytest.approx(
+                    5000, abs=1500
+                )
+            support = army.support_at(front, player)
+            assert support is not None
+            place = middle(written[support.name].units)
+            assert behind_the_line(front, player, place) == pytest.approx(
+                10000, abs=1500
+            )
+    for a, b in combinations(army.groups, 2):
+        if a.player is b.player:
+            apart = math.dist(*(middle(written[g.name].units) for g in (a, b)))
+            assert apart >= 1500, f"{a.name} and {b.name}"
+    for group in army.groups:
+        assert group.front is not None
+        dcs_group = written[group.name]
+        assert dcs_group.hidden_on_mfd
+        assert OptAlarmState(2).params in [t.params for t in dcs_group.points[0].tasks]
+        first, second = dcs_group.units[:2]
+        assert math.dist(at(first.position), at(second.position)) == pytest.approx(40)
+        skill = Skill.Excellent if group.player.is_blue else Skill.Good
+        for vehicle in dcs_group.units:
+            assert vehicle.player_can_drive and vehicle.skill is skill
+            to_line = vehicle.position.heading_between_point(group.front.position)
+            assert abs((vehicle.heading - to_line + 180) % 360 - 180) < 10
+
+
+def shifted(units: Sequence[dict[str, Any]]) -> dict[str, tuple[float, float, float]]:
+    """Every unit somewhere of its own, not where the mission put it."""
+    return {
+        u["name"]: (u["x"] + 400.0 + 25.0 * i, u["y"] - 300.0, 45.0)
         for i, u in enumerate(units)
     }
-    tick_of(own, start_miz, moved=moved)
+
+
+def test_army_after_continue(own: Game, start_miz: Path, tmp_path: Path) -> None:
+    army = own.war.army
+    small, other = army.at_front(next(own.theater.conflicts()), Player.BLUE)[:2]
+    dead = [u.name for u in small.units[2:]]
+    apply_entries(
+        own, [LogEntry(i, "dead", "b1", 1, unit=LogRef(n)) for i, n in enumerate(dead)]
+    )
+    [joined] = [g for g in army.groups if len({u.dcs_group for u in g.units}) == 2]
+    joined.tactic, joined.target = Tactic.ATTACK, "Convoy 1"
+    other.arrived = False
+    before = {
+        g.name: (g.tactic, g.arrived, g.target, [u.name for u in g.units])
+        for g in army.groups
+    }
+    start = miz_units(start_miz)
+    moved = shifted([start[u.name] for g in army.groups for u in g.units])
+    tick_of(own, start_miz, moved=moved, gone=set(dead))
 
     result = write_restore(own, tmp_path / "retribution_dynamic.miz")
 
-    written = own.live.written_map
-    assert written is not None
-    restored = [
-        at(unit.position)
-        for name, (unit, _) in restored_units(read_miz(result.path)).items()
-        if (mapped := written.front_line_units.get(name)) is not None
-        and (mapped.unit_type.variant_id, mapped.origin.id) == key
-    ]
-    assert not any(near(xy, moved[dead["name"]][:2]) for xy in restored)
-    survivors = [moved[u["name"]][:2] for u in units[1:]]
-    for xy in survivors[: len(restored)]:
-        assert any(near(xy, r) for r in restored), "a survivor's spot left unused"
+    written = army_groups(own, read_miz(result.path))
+    for group in written.values():
+        for unit in group.units:
+            assert near(at(unit.position), moved[str(unit.name)][:2])
+            assert unit.heading == pytest.approx(45.0)
+        assert near(at(group.points[0].position), at(group.units[0].position))
+    assert before == {
+        g.name: (g.tactic, g.arrived, g.target, [u.name for u in g.units])
+        for g in army.groups
+    }
+    assert all(u.dcs_group == g.name for g in army.groups for u in g.units)
+    written_map = own.live.written_map
+    assert written_map is not None
+    assert set(written_map.front_line_units) == set(moved)
+    assert result.unplaced == 0
+
+
+def test_army_unit_missing_in_the_tick(
+    own: Game, start_miz: Path, tmp_path: Path
+) -> None:
+    group = own.war.army.groups[0]
+    dead, placed, lost, *seen = group.units
+    apply_entries(own, [LogEntry(1, "dead", "b1", 1, unit=LogRef(dead.name))])
+    start = miz_units(start_miz)
+    x, y = start[placed.name]["x"], start[placed.name]["y"]
+    placed.place = Point(x + 900.0, y, own.theater.terrain)
+    moved = shifted([start[u.name] for u in [dead, *seen]])
+    # The dead one was read before it died.
+    tick_of(own, start_miz, moved=moved, gone={placed.name, lost.name})
+
+    result = write_restore(own, tmp_path / "retribution_dynamic.miz")
+
+    units = {
+        str(u.name): u
+        for u in army_groups(own, read_miz(result.path))[group.name].units
+    }
+    assert dead.name not in units
+    assert near(at(units[placed.name].position), (x + 900.0, y))
+    others = [u for name, u in units.items() if name != lost.name]
+    assert near(at(units[lost.name].position), middle(others), within=400)
+    assert all(
+        math.dist(at(units[lost.name].position), at(u.position)) > 10 for u in others
+    )
 
 
 def test_convoy_rejoins_its_route(sea: Game, sea_miz: Path, tmp_path: Path) -> None:

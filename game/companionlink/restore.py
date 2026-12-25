@@ -13,31 +13,32 @@ marker:
    restored mission's first tick. Of a flight in the air, the aircraft the
    tick has flying (`game.companionlink.resume`) resume; one with none (only
    a player's, or the dead's) or no route leg to fly on is launched again.
-3. The ground war is planned again from the bases' armor, as a turn does.
-4. The mission is written under a new marker, with the flights in the air
+3. The mission is written under a new marker, with the flights in the air
    only: each resumes with its flying aircraft, its roster shrunk to them and
    its state `Resumed` for the generation; no other flight is in the file.
    Each squadron parks its aircraft but the resumed ones. Ground units,
    ships, convoys and cargo ships stand where the tick saw them, by their
-   names in the name map; a convoy or cargo ship rejoins its route at the
-   point nearest to it. A unit the game has alive that the tick does not
-   stays where it is generated; the dead are not generated. Each ground unit
-   and static placed keeps its restored name and the tick's life when it is
-   to be damaged again (`game.companionlink.damage`). It is written
-   beside the path and moved onto it once whole. The flights' states and
-   group ids are put back afterwards, written or failed.
-5. Only once the file is written: the resumed flights keep their shrunk
+   names in the name map, and so do the battle groups' vehicles, whose names
+   never change (`game.missiongenerator.armygenerator`); a convoy or cargo
+   ship rejoins its route at the point nearest to it. A unit the game has
+   alive that the tick does not stays where it is generated; the dead are not
+   generated. Each ground unit and static placed keeps its restored name and
+   the tick's life when it is to be damaged again
+   (`game.companionlink.damage`). It is written beside the path and moved onto
+   it once whole. The flights' states and group ids are put back afterwards,
+   written or failed.
+4. Only once the file is written: the resumed flights keep their shrunk
    rosters and fly as the generated groups (`live_group_name`), the finished
    flights leave the ATO, the launched-again ones are not launched any more,
-   the squadrons hold what the ATO holds, the new name map is kept, the
-   campaign's time is the start, and the campaign's earlier missions are
-   retired, so the mission replaced, if it still runs, is another mission:
-   not followed, nothing launched into it, its entries dropped. The damage
-   list is kept on the record (`damage`, memory only), sent once the
-   restored mission is followed.
-6. A failure before 5 puts the marker, the written name map, the planning
-   latch, the damage list, the ground war and the rosters back and raises;
-   the campaign is as before.
+   the squadrons hold what the ATO holds, each battle group is one DCS group
+   (`Army.written`), the new name map is kept, the campaign's time is the
+   start, and the campaign's earlier missions are retired, so the mission
+   replaced, if it still runs, is another mission: not followed, nothing
+   launched into it, its entries dropped. The damage list is kept on the
+   record (`damage`, memory only), sent once the restored mission is followed.
+5. A failure before 4 puts the marker, the written name map, the planning
+   latch, the damage list and the rosters back and raises; the campaign is as
+   before.
 """
 
 from __future__ import annotations
@@ -50,7 +51,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple, Optional, Sequence, TYPE_CHECKING
-from uuid import UUID
 
 from dcs import Mission
 from dcs.mapping import Point
@@ -63,7 +63,6 @@ from game.companionlink.liveunitmap import LiveUnitMap
 from game.companionlink.resume import ResumePlan, plan_resume
 from game.companionlink.snapshot import LiveSnapshot
 from game.naming import is_drone_name
-from game.ground_forces.ai_ground_planner import plan_ground_war
 from game.missiongenerator import MissionGenerator
 
 if TYPE_CHECKING:
@@ -71,8 +70,6 @@ if TYPE_CHECKING:
     from game.ato.flight import Flight
     from game.ato.flightmember import FlightMember
     from game.ato.flightstate import FlightState
-    from game.dcs.groundunittype import GroundUnitType
-    from game.theater import ControlPoint
     from game.unitmap import UnitMap
 
 log = logging.getLogger("game.companionlink")
@@ -159,12 +156,12 @@ class RestorePlacement:
     aircraft each squadron parks.
 
     Each tick unit the name map knows gives its counterpart's spot: a theater
-    unit (TGO unit, static or ship) and a cargo ship their own; a front-line
-    unit the next of its unit type's and base's, an old group at a time; a
-    convoy unit the next of its convoy's and unit type's. A tick unit the map
-    does not know is ignored, and so is one counted dead: a ground unit is
-    read once a minute, so the tick can still have one that died after its
-    read, and its spot would go to one of its type that lives.
+    unit (TGO unit, static or ship) and a cargo ship their own; a battle
+    group's unit its own, by its name; a convoy unit the next of its convoy's
+    and unit type's. A tick unit the map does not know is ignored, and so is
+    one counted dead: a ground unit is read once a minute, so the tick can
+    still have one that died after its read, and its spot would go to one of
+    its type that lives.
 
     Each unit placed whose tick unit is to be damaged again keeps its name
     and the tick's life in `damage`.
@@ -194,29 +191,23 @@ class RestorePlacement:
         self._theater: dict[int, Spot] = {}
         self._cargo: dict[int, Spot] = {}
         self._convoy: dict[tuple[int, str], deque[Spot]] = {}
-        front: dict[tuple[str, UUID], dict[str, list[Spot]]] = {}
+        self._front: dict[str, Spot] = {}
         for u in tick.units:
             if u.name in game.live.dead:
                 continue
             spot = Spot(u.x, u.y, u.heading, life_to_restore(u))
             theater = name_map.theater_objects.get(u.name)
-            front_unit = name_map.front_line_units.get(u.name)
             convoy = name_map.convoys.get(u.name)
             cargo = name_map.cargo_ships.get(u.name)
             if theater is not None:
                 self._theater[id(theater.theater_unit)] = spot
-            elif front_unit is not None:
-                key = (front_unit.unit_type.variant_id, front_unit.origin.id)
-                front.setdefault(key, {}).setdefault(u.group, []).append(spot)
+            elif u.name in name_map.front_line_units:
+                self._front[u.name] = spot
             elif convoy is not None:
                 ckey = (id(convoy.convoy), convoy.unit_type.variant_id)
                 self._convoy.setdefault(ckey, deque()).append(spot)
             elif cargo is not None:
                 self._cargo[id(cargo)] = spot
-        self._front: dict[tuple[str, UUID], deque[Spot]] = {
-            key: deque(s for spots in groups.values() for s in spots)
-            for key, groups in front.items()
-        }
 
     def place_ground(self, mission: Mission, unit_map: UnitMap) -> None:
         """Places the generated theater units, ships, convoys and cargo ships
@@ -238,13 +229,16 @@ class RestorePlacement:
                     continue  # a dead static, generated dead where it stood
                 self._place(group, [self._theater.get(id(u)) for u in units])
 
-    def place_front_line(
-        self, group: VehicleGroup, origin: ControlPoint, unit_type: GroundUnitType
-    ) -> None:
-        """Places a front-line group's units on the next spots the tick has
-        for its unit type and base."""
-        spots = self._front.get((unit_type.variant_id, origin.id), deque())
-        self._place(group, [spots.popleft() if spots else None for _ in group.units])
+    def seen_at(self, name: str) -> Optional[Point]:
+        """Where the tick saw the battle group's unit; None when it did not."""
+        spot = self._front.get(name)
+        if spot is None:
+            return None
+        return Point(spot.x, spot.y, self.game.theater.terrain)
+
+    def place_front_line(self, group: VehicleGroup) -> None:
+        """Places a battle group's units where the tick saw them."""
+        self._place(group, [self._front.get(str(u.name)) for u in group.units])
 
     def _next_convoy_spot(self, unit_map: UnitMap, name: str) -> Optional[Spot]:
         unit = unit_map.convoys[name]
@@ -313,7 +307,6 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
     placement = RestorePlacement(game, snapshot, launched, plans)
 
     record = game.live
-    planners = game.ground_planners
     flights = [
         f
         for coalition in (game.blue, game.red)
@@ -336,7 +329,6 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
         # A failure puts the record back as it was.
         with record.writing():
             try:
-                game.ground_planners = plan_ground_war(game)
                 # No flight carries a group id from an earlier generation: a
                 # task or trigger naming one would name a group the file may
                 # not have.
@@ -360,7 +352,6 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
                     f.set_state(state)
                     f.group_id = group_id
     except BaseException:
-        game.ground_planners = planners
         for f, members in rosters:
             f.roster.members = members
         with contextlib.suppress(OSError):
@@ -405,6 +396,7 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
         held = [f for package in coalition.ato.packages for f in package.flights]
         for squadron in coalition.air_wing.iter_squadrons():
             squadron.return_all_but_held_by(held)
+    game.war.army.written()
     record.written(name_map)
     record.damage = list(placement.damage)
     game.conditions.start_time = start

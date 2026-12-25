@@ -178,6 +178,11 @@ class FrontLine(MissionTarget):
         )
 
     @property
+    def blue_route_progress(self) -> float:
+        """How far along the route from blue's base the front line is."""
+        return self._blue_route_progress
+
+    @property
     def _blue_route_progress(self) -> float:
         """
         The distance from point "a" where the conflict should occur

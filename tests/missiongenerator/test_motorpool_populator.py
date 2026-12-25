@@ -39,6 +39,7 @@ def _motorpool(
     cp = MagicMock(spec=ControlPoint)
     cp.captured = object()
     cp.base = SimpleNamespace(armor=dict(reserve), total_armor=sum(reserve.values()))
+    cp.coalition.game.dynamic_campaign = False
     cp.connected_points = []  # rear CP -> reserve == full pool
     cp.name = "CP"
     loc = PresetLocation(
@@ -221,6 +222,7 @@ def _two_motorpools(
     cp = MagicMock(spec=ControlPoint)
     cp.captured = object()
     cp.base = SimpleNamespace(armor=dict(reserve), total_armor=sum(reserve.values()))
+    cp.coalition.game.dynamic_campaign = False
     cp.connected_points = []
     cp.name = "CP"
 
