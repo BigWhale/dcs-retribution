@@ -69,7 +69,61 @@ if dcsRetribution and SkynetIADS then
     env.info(string.format("DCSRetribution|Skynet-IADS plugin - debugBLUE=%s", tostring(debugBLUE)))
 
     -- actual configuration code
-    local function initializeIADSElement(iads, iads_unit, element)
+
+    -- The networks. Each remembers what it was given, so that a building or a SAM group that is
+    -- respawned in the running mission can take the place of the old one, whose DCS object is gone
+    -- for good:
+    --   statics: DCS object by the name in the Lua data
+    --   sites: SAM sites and point defences by group name: { name, data, actAsEW, owner, element }
+    --     owner: the site a point defence defends; element: Skynet's, nil when it can not handle the group
+    local networks = {}
+
+    -- The options which depend on the type of the SAM site
+    local mobileShorad = { ["SA-8"] = true, ["SA-9"] = true, ["SA-13"] = true, ["SA-15"] = not actMobile_exclude_SA15, ["SA-19"] = true }
+    local mobileMerad = { ["SA-6"] = true, ["SA-11"] = true, ["SA-17"] = true }
+    local goLiveRanges = {
+        ["SA-5"] = adjustGoLiveRange_SA5,
+        ["SA-10"] = adjustGoLiveRange_SA10,
+        ["SA-17"] = adjustGoLiveRange_SA17,
+        ["SA-20"] = adjustGoLiveRange_SA20,
+        ["SA-23"] = adjustGoLiveRange_SA23,
+    }
+
+    local function setTypeOptions(iads_unit)
+        local natoName = iads_unit:getNatoName()
+        if actMobile and mobileShorad[natoName] then
+            iads_unit:setActMobile(true,actMobileMaxEmissionTime,actMobileMinimumScootDistance,actMobileMaximumScootDistance,nil)    --ActMobile SHORAD
+        end
+        if actMobile_merad and mobileMerad[natoName] then
+            iads_unit:setActMobile(true,actMobileMaxEmissionTime_merad,actMobileMinimumScootDistance_merad,actMobileMaximumScootDistance_merad,nil)    --ActMobile MERAD
+        end
+        if adjustGoLiveRange and goLiveRanges[natoName] then
+            iads_unit:setGoLiveRangeInPercent(goLiveRanges[natoName])
+        end
+    end
+
+    -- The DCS objects of the named buildings. A destroyed building has one too, and it has to be given
+    -- to Skynet: an element without any power source or connection node counts as one that needs none.
+    local function getStatics(network, names)
+        local objects = {}
+        for _, name in pairs(names or {}) do
+            if not network.statics[name] then
+                network.statics[name] = StaticObject.getByName(name .. " object") -- pydcs adds ' object' to the unit name for static elements
+            end
+            if network.statics[name] then
+                table.insert(objects, network.statics[name])
+            end
+        end
+        return objects
+    end
+
+    local addSite
+
+    -- site is only given for a SAM site or an EWR: the one that point defences defend
+    local function initializeIADSElement(network, iads_unit, element, site)
+        -- also for a unit skynet can not handle: it may be able to when launchers are repaired
+        local connectionNodes = getStatics(network, element.ConnectionNode)
+        local powerSources = getStatics(network, element.PowerSource)
         if iads_unit == nil then
             -- skip processing of units which can not be handled by skynet
             return
@@ -92,37 +146,42 @@ if dcsRetribution and SkynetIADS then
         if element.autonomous_behaviour then
             iads_unit:setAutonomousBehaviour(element.autonomous_behaviour)
         end
-        if element.ConnectionNode then
-            for i, cn in pairs(element.ConnectionNode) do
-                env.info(string.format("DCSRetribution|Skynet-IADS plugin - adding IADS ConnectionNode %s", cn))
-                local connection_node = StaticObject.getByName(cn .. " object") -- pydcs adds ' object' to the unit name for static elements
-                if connection_node then
-                    iads_unit:addConnectionNode(connection_node)
-                end
-            end
+        for _, connection_node in ipairs(connectionNodes) do
+            env.info(string.format("DCSRetribution|Skynet-IADS plugin - adding IADS ConnectionNode %s", connection_node:getName()))
+            iads_unit:addConnectionNode(connection_node)
         end
-        if element.PowerSource then
-            for i, ps in pairs(element.PowerSource) do
-                env.info(string.format("DCSRetribution|Skynet-IADS plugin - adding IADS PowerSource %s", ps))
-                local power_source = StaticObject.getByName(ps .. " object") -- pydcs adds ' object' to the unit name for static elements
-                if power_source then
-                    iads_unit:addPowerSource(power_source)
-                end
-            end
+        for _, power_source in ipairs(powerSources) do
+            env.info(string.format("DCSRetribution|Skynet-IADS plugin - adding IADS PowerSource %s", power_source:getName()))
+            iads_unit:addPowerSource(power_source)
         end
-        if element.PD then
-            for i, pd in pairs(element.PD) do
-                env.info(string.format("DCSRetribution|Skynet-IADS plugin - adding IADS Point Defence %s", pd))
-                local point_defence = iads:addSAMSite(pd)
-                if point_defence ~= nil then
-                    -- only add as point defence if skynet can handle the PD unit
-                    iads_unit:addPointDefence(point_defence)
-                end
+        for _, pd in pairs(element.PD or {}) do
+            env.info(string.format("DCSRetribution|Skynet-IADS plugin - adding IADS Point Defence %s", pd))
+            local defence = network.sites[pd]
+            if defence == nil then
+                addSite(network, { name = pd, data = {}, owner = site })
+            elseif defence.element then
+                -- the defended site was respawned, not its point defence
+                iads_unit:addPointDefence(defence.element)
             end
         end
     end
 
+    -- Adds a SAM site or a point defence to the network, at the start and after its group was respawned
+    function addSite(network, site)
+        network.sites[site.name] = site
+        site.element = network.iads:addSAMSite(site.name)
+        if site.element and site.actAsEW then
+            site.element:setActAsEW(true)
+        end
+        initializeIADSElement(network, site.element, site.data, site)
+        if site.element and site.owner and site.owner.element then
+            site.owner.element:addPointDefence(site.element)
+        end
+    end
+
     local function initializeIADS(iads, coalition, inRadio, debug)
+        local network = { iads = iads, coalition = coalition, statics = {}, sites = {} }
+        table.insert(networks, network)
 
         local coalitionPrefix = "BLUE"
         if coalition == 1 then
@@ -173,34 +232,28 @@ if dcsRetribution and SkynetIADS then
                 for _, unit in pairs(coalition_iads.Ewr) do
                     env.info(string.format("DCSRetribution|Skynet-IADS plugin - processing IADS EWR %s", unit.dcsGroupName))
                     local iads_unit = iads:addEarlyWarningRadar(unit.dcsGroupName)
-                    initializeIADSElement(iads, iads_unit, unit)
+                    initializeIADSElement(network, iads_unit, unit, { element = iads_unit })
                 end
             end
             if coalition_iads.Sam then
                 for _, unit in pairs(coalition_iads.Sam) do
                     env.info(string.format("DCSRetribution|Skynet-IADS plugin - processing IADS SAM %s", unit.dcsGroupName))
-                    local iads_unit = iads:addSAMSite(unit.dcsGroupName)
-                    initializeIADSElement(iads, iads_unit, unit)
+                    addSite(network, { name = unit.dcsGroupName, data = unit })
                 end
             end
             if coalition_iads.SamAsEwr then
                 for _, unit in pairs(coalition_iads.SamAsEwr) do
                     env.info(string.format("DCSRetribution|Skynet-IADS plugin - processing IADS SAM as EWR %s", unit.dcsGroupName))
-                    local iads_unit = iads:addSAMSite(unit.dcsGroupName)
-                    if iads_unit ~= nil then
-                        -- only process if its a valid skynet group
-                        iads_unit:setActAsEW(true)
-                        initializeIADSElement(iads, iads_unit, unit)
-                    end
+                    addSite(network, { name = unit.dcsGroupName, data = unit, actAsEW = true })
                 end
             end
             if coalition_iads.CommandCenter then
                 for _, unit in pairs(coalition_iads.CommandCenter) do
                     env.info(string.format("DCSRetribution|Skynet-IADS plugin - processing IADS Command Center %s", unit.dcsGroupName))
-                    local commandCenter = StaticObject.getByName(unit.dcsGroupName .. " object") -- pydcs adds ' object' to the unit name for static elements
+                    local commandCenter = getStatics(network, { unit.dcsGroupName })[1]
                     if commandCenter then
                         local iads_unit = iads:addCommandCenter(commandCenter)
-                        initializeIADSElement(iads, iads_unit, unit)
+                        initializeIADSElement(network, iads_unit, unit)
                     end
                 end
             end
@@ -214,31 +267,12 @@ if dcsRetribution and SkynetIADS then
 
         --activate the IADS
         iads:activate()
-    end
 
-    local function initializeMobileSams_shorad(iads)
-        local sams = {"SA-8", "SA-9", "SA-13", "SA-15", "SA-19"}
-        if actMobile_exclude_SA15 then
-            local sams = {"SA-8", "SA-9", "SA-13", "SA-19"}
+        for _, site in pairs(network.sites) do
+            if site.element then
+                setTypeOptions(site.element)
+            end
         end
-        for _, sam in ipairs(sams) do
-            iads:getSAMSitesByNatoName(sam):setActMobile(true,actMobileMaxEmissionTime,actMobileMinimumScootDistance,actMobileMaximumScootDistance,nil)    --ActMobile SHORAD
-        end
-    end
-
-    local function initializeMobileSams_merad(iads)
-        local sams = {"SA-6", "SA-11", "SA-17"}
-        for _, sam in ipairs(sams) do
-            iads:getSAMSitesByNatoName(sam):setActMobile(true,actMobileMaxEmissionTime_merad,actMobileMinimumScootDistance_merad,actMobileMaximumScootDistance_merad,nil)    --ActMobile MERAD
-        end
-    end
-
-    local function setGoLiveRange(iads)
-        iads:getSAMSitesByNatoName('SA-5'):setGoLiveRangeInPercent(adjustGoLiveRange_SA5)
-        iads:getSAMSitesByNatoName('SA-10'):setGoLiveRangeInPercent(adjustGoLiveRange_SA10)
-        iads:getSAMSitesByNatoName('SA-17'):setGoLiveRangeInPercent(adjustGoLiveRange_SA17)
-        iads:getSAMSitesByNatoName('SA-20'):setGoLiveRangeInPercent(adjustGoLiveRange_SA20)
-        iads:getSAMSitesByNatoName('SA-23'):setGoLiveRangeInPercent(adjustGoLiveRange_SA23)
     end
 
 
@@ -249,30 +283,99 @@ if dcsRetribution and SkynetIADS then
         env.info("DCSRetribution|Skynet-IADS plugin - creating red IADS")
         local redIADS = SkynetIADS:create("IADS")
         initializeIADS(redIADS, 1, includeRedInRadio, debugRED) -- RED
-        if actMobile then
-            initializeMobileSams_shorad(redIADS)
-        end
-        if actMobile_merad then
-            initializeMobileSams_merad(redIADS)
-        end
-        if adjustGoLiveRange then
-            setGoLiveRange(redIADS)
-        end
     end
 
     if createBlueIADS then
         env.info("DCSRetribution|Skynet-IADS plugin - creating blue IADS")
         local blueIADS = SkynetIADS:create("IADS")
         initializeIADS(blueIADS, 2, includeBlueInRadio, debugBLUE) -- BLUE
-        if actMobile then
-            initializeMobileSams_shorad(blueIADS)
+    end
+
+
+    ------------------------------------------------------------------------------------------------------------------------------------------------------------
+    -- repairs in the running mission, called by DCS Companion's hook after it spawned the new object
+    -------------------------------------------------------------------------------------------------------------------------------------------------------------
+    local function replaceObject(objects, old, new)
+        local replaced = false
+        for i = 1, #objects do
+            if objects[i] == old then
+                objects[i] = new
+                replaced = true
+            end
         end
-        if actMobile_merad then
-            initializeMobileSams_merad(blueIADS)
+        return replaced
+    end
+
+    local function removeElement(elements, element)
+        for i = #elements, 1, -1 do
+            if elements[i] == element then
+                table.remove(elements, i)
+            end
         end
-        if adjustGoLiveRange then
-            setGoLiveRange(blueIADS)
+    end
+
+    local function replaceStatic(network, old, new)
+        for _, elements in ipairs({ network.iads.commandCenters, network.iads.earlyWarningRadars, network.iads.samSites }) do
+            for _, element in ipairs(elements) do
+                local power = replaceObject(element:getPowerSources(), old, new)
+                local connection = replaceObject(element:getConnectionNodes(), old, new)
+                local centre = element:getDCSRepresentation() == old
+                if centre then
+                    element:setDCSRepresentation(new)
+                end
+                if power or connection or centre then
+                    -- as Skynet does when a power source is added: the sites it matters to go live, or leave autonomy
+                    element:informChildrenOfStateChange()
+                end
+            end
         end
+    end
+
+    dcsRetribution.Skynet = {}
+
+    -- A building was respawned. skynetName: its name in the Lua data; staticName: the full DCS name of the
+    -- new static. Returns true when a network knows the building and is of the new one's side.
+    function dcsRetribution.Skynet.static(skynetName, staticName)
+        local new = StaticObject.getByName(staticName)
+        for _, network in ipairs(networks) do
+            local old = network.statics[skynetName]
+            if new and old and new:getCoalition() == network.coalition then
+                env.info(string.format("DCSRetribution|Skynet-IADS plugin - %s was repaired: %s", skynetName, staticName))
+                network.statics[skynetName] = new
+                replaceStatic(network, old, new)
+                return true
+            end
+        end
+        return false
+    end
+
+    -- A SAM group or a point defence was respawned whole under its name. Returns true when a network knows
+    -- the group and is of its side.
+    function dcsRetribution.Skynet.group(groupName)
+        local group = Group.getByName(groupName)
+        for _, network in ipairs(networks) do
+            local site = network.sites[groupName]
+            if group and site and group:getCoalition() == network.coalition then
+                env.info(string.format("DCSRetribution|Skynet-IADS plugin - %s was respawned", groupName))
+                local old = site.element
+                if old then
+                    removeElement(network.iads.samSites, old)
+                    if site.owner and site.owner.element then
+                        removeElement(site.owner.element:getPointDefences(), old)
+                    end
+                    -- cleanUp() would stop its point defences too, and they stay
+                    old.pointDefences = {}
+                    old:cleanUp()
+                end
+                addSite(network, site)
+                if site.element then
+                    setTypeOptions(site.element)
+                end
+                network.iads:buildRadarCoverage()
+                return true
+            end
+        end
+        return false
     end
 
 end

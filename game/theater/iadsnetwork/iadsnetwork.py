@@ -23,8 +23,10 @@ if TYPE_CHECKING:
     from game.sim import GameUpdateEvents
 
 
-class IadsNetworkException(Exception):
-    pass
+#: The roles of the buildings that a network depends on.
+_BUILDING_ROLES = frozenset(
+    {IadsRole.COMMAND_CENTER, IadsRole.CONNECTION_NODE, IadsRole.POWER_SOURCE}
+)
 
 
 @dataclass
@@ -38,38 +40,38 @@ class SkynetNode:
     connections: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
 
     @staticmethod
-    def dcs_name_for_group(group: IadsGroundGroup) -> str:
-        if group.iads_role in [
-            IadsRole.EWR,
-            IadsRole.COMMAND_CENTER,
-            IadsRole.CONNECTION_NODE,
-            IadsRole.POWER_SOURCE,
-        ]:
-            # Use UnitName for EWR, CommandCenter, Comms, Power
-            for unit in group.units:
-                # Check for alive units in the group
-                if unit.alive:
-                    return unit.unit_name
-            if group.units[0].is_static:
-                # Statics will be placed as dead unit
-                return group.units[0].unit_name
-            # If no alive unit is available and not static raise error
-            raise IadsNetworkException(f"{group.name} has no skynet usable units")
-        else:
-            # Use the GroupName for SAMs, SAMAsEWR and PDs
-            return group.group_name
+    def dcs_names_for_group(group: IadsGroundGroup) -> list[str]:
+        """The names Skynet knows the group by; none if it can use nothing of it.
+
+        Every building of a target is named, the destroyed ones too: they are in the
+        mission as dead statics, and Skynet takes a site without any power source or
+        connection node for one that needs none.
+        """
+        is_building = group.iads_role in _BUILDING_ROLES
+        if is_building:
+            statics = [unit.unit_name for unit in group.units if unit.is_static]
+            if statics:
+                return statics
+        alive = [unit for unit in group.units if unit.alive]
+        if not alive:
+            return []
+        if is_building or group.iads_role is IadsRole.EWR:
+            return [alive[0].unit_name]
+        # Use the GroupName for SAMs, SAMAsEWR and PDs
+        return [group.group_name]
 
     @classmethod
-    def from_group(cls, group: IadsGroundGroup) -> SkynetNode:
-        node = cls(
-            cls.dcs_name_for_group(group),
-            group.ground_object.coalition.player,
-            group.iads_role,
-        )
-        unit_type = group.units[0].unit_type
-        if unit_type is not None and isinstance(unit_type, GroundUnitType):
-            node.properties = unit_type.skynet_properties.to_dict()
-        return node
+    def for_group(cls, group: IadsGroundGroup) -> list[SkynetNode]:
+        """The nodes of the group: one, or one for each building of a command target."""
+        nodes = [
+            cls(name, group.ground_object.coalition.player, group.iads_role)
+            for name in cls.dcs_names_for_group(group)
+        ]
+        for node in nodes:
+            unit_type = group.units[0].unit_type
+            if isinstance(unit_type, GroundUnitType):
+                node.properties = unit_type.skynet_properties.to_dict()
+        return nodes
 
 
 class IadsNetworkNode:
@@ -122,24 +124,19 @@ class IadsNetwork:
                 # Skip culled ground objects
                 continue
 
-            all_dead = not any([x.alive for x in node.group.units])
-            if all_dead:
-                continue
-
-            # SkynetNode.from_group(node.group) may raise an exception
-            #  (originating from SkynetNode.dcs_name_for_group)
-            # but if it does, we want to know because it's supposed to be impossible afaict
-            skynet_node = SkynetNode.from_group(node.group)
-            for connection in node.connections.values():
-                if not any([x.alive for x in connection.units]):
-                    continue
-                if connection.ground_object.is_friendly(
-                    skynet_node.player
-                ) and not game.iads_considerate_culling(connection.ground_object):
-                    skynet_node.connections[connection.iads_role.value].append(
-                        SkynetNode.dcs_name_for_group(connection)
-                    )
-            skynet_nodes.append(skynet_node)
+            for skynet_node in SkynetNode.for_group(node.group):
+                for connection in node.connections.values():
+                    if not connection.ground_object.is_friendly(
+                        skynet_node.player
+                    ) or game.iads_considerate_culling(connection.ground_object):
+                        continue
+                    names = SkynetNode.dcs_names_for_group(connection)
+                    if not names:
+                        continue
+                    connected = skynet_node.connections[connection.iads_role.value]
+                    # The same target may be connected more than once
+                    connected.extend(n for n in names if n not in connected)
+                skynet_nodes.append(skynet_node)
         return skynet_nodes
 
     def _update_iads_comms_and_power(
@@ -227,7 +224,12 @@ class IadsNetwork:
         node: Optional[IadsNetworkNode] = None
         for group in tgo.groups:
             # TODO Cleanup
-            if isinstance(group, IadsGroundGroup) and group.alive_units > 0:
+            if isinstance(group, IadsGroundGroup) and (
+                group.alive_units > 0
+                # Without any command center Skynet takes the network for one that needs
+                # none, so a destroyed one stays
+                or group.iads_role is IadsRole.COMMAND_CENTER
+            ):
                 # The first IadsGroundGroup is always the primary Group
                 if not node and group.iads_role.participate:
                     # Primary Node
