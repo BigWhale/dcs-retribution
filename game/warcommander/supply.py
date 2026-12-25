@@ -9,8 +9,9 @@ as many living pilots as aircraft, whatever the rate.
 
 `replace_lost` does it, by mission time: it counts the time since it was last called,
 also when that is hours. Time counts only while a squadron can take an aircraft, so
-nothing is stored up. After Continue set the clock back it counts on from there, and
-keeps what is done of the next aircraft.
+nothing is stored up. A clock that was set back, by Continue or by a snapshot of a
+mission that runs slower than real time, counts again once it is past where it was: no
+time counts twice.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ class Replacements:
 
     #: The share of the next aircraft that is done.
     progress: float = 0.0
-    #: The mission time counted so far.
+    #: The latest mission time counted so far.
     counted_to: Optional[datetime] = None
     #: The side's working factories when it was first counted.
     factories_at_start: Optional[int] = None
@@ -106,10 +107,12 @@ def replace_lost(game: Game, player: Player, now: datetime) -> list[Squadron]:
     for squadron in game.coalition_for(player).air_wing.iter_squadrons():
         squadron.crew_aircraft()
 
-    counted_to, state.counted_to = state.counted_to, now
-    if counted_to is None or now < counted_to:
+    if state.counted_to is None:
+        state.counted_to = now
+    if now <= state.counted_to:
         return []
-    hours = (now - counted_to) / timedelta(hours=1)
+    hours = (now - state.counted_to) / timedelta(hours=1)
+    state.counted_to = now
     state.progress += hours * replacement_rate(game, player)
 
     replaced: list[Squadron] = []

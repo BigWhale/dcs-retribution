@@ -87,8 +87,21 @@ def test_clock_set_back(game: Game) -> None:
     supply(game, 0)
     supply(game, 7)
     assert supply(game, 6) == []
-    assert supply(game, 6.4) == []
-    assert supply(game, 6.6) == [BANDAR]
+    # The minute that comes again does not count again.
+    assert supply(game, 6.9) == []
+    assert supply(game, 7.4) == []
+    assert supply(game, 7.6) == [BANDAR]
+
+
+def test_lagging_mission(game: Game) -> None:
+    """DCS at half speed: the clock runs ahead and each snapshot sets it back."""
+    lose(squadron(game, BANDAR), 4)
+    supply(game, 0)
+    replaced = []
+    for step in range(70):
+        replaced += supply(game, step / 10)
+        replaced += supply(game, step / 10 + 0.2)
+    assert replaced == []
 
 
 def test_factories_set_the_pace(game: Game) -> None:
