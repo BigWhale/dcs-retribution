@@ -51,6 +51,12 @@ from game.warcommander.needs import (
     station_of,
 )
 from game.warcommander.planner import Size, side_name
+from game.warcommander.supply import (
+    next_at,
+    next_squadron,
+    replacement_rate,
+    working_factories,
+)
 from game.warcommander.watch import living_names
 
 if TYPE_CHECKING:
@@ -199,6 +205,7 @@ class _Report:
             *_part("INCURSIONS", [self._incursion(i) for i in self.incursions]),
             *_part("BASES", [*map(self._base, self.bases), *self._no_front()]),
             *_part("READY AIRCRAFT (back within 30 min)", self._ready()),
+            *_part("REPLACEMENTS", self._replacements()),
             *_part(
                 "OUR FLIGHTS",
                 [self._package(p) for p in self.coalition.ato.packages if p.flights],
@@ -299,6 +306,31 @@ class _Report:
             )
             for base, of_role in counts.items()
         ]
+
+    def _replacements(self) -> list[str]:
+        """How fast lost aircraft come back, and the next one; nothing when none do."""
+        rate = replacement_rate(self.game, self.player)
+        if not rate:
+            return []
+        parts = [f"{round(rate, 1):g} an hour"]
+        side = self.game.war.side(self.player)
+        if at_start := side.replacements.factories_at_start:
+            working = working_factories(self.game, self.player)
+            # A captured one can make them more than there were.
+            parts[0] += f", {working} of {max(working, at_start)} factories work"
+        squadrons = self.coalition.air_wing.iter_squadrons()
+        if missing := sum(squadron.missing_aircraft for squadron in squadrons):
+            parts.append(f"{missing} aircraft missing")
+            taker = next_squadron(self.game, self.player)
+            at = next_at(self.game, self.player, self.now)
+            if taker is None or at is None:
+                parts.append("next: none, their bases are closed, lost or full")
+            else:
+                parts.append(
+                    f"next: {taker.aircraft.display_name} at {taker.location.name} "
+                    f"about {at:%H:%M}"
+                )
+        return [" | ".join(parts)]
 
     def _package(self, package: Package) -> str:
         kind = self._kind(package)

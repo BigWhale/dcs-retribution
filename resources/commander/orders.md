@@ -19,8 +19,11 @@ HOW THE WAR WORKS
   fighters only when you can spare them; interceptions, CAPs and escorts come
   first.
 - An attack takes about half an hour from your order to the target. Aircraft
-  that landed need 30 minutes before they fly again. Lost ones do not come back.
-- RUNWAY closes an airfield. STRIKE hits supply: it helps later, not now.
+  that landed need 30 minutes before they fly again. Lost ones are replaced one
+  at a time; REPLACEMENTS says how fast.
+- RUNWAY closes an airfield. STRIKE on a factory slows the enemy's replacements,
+  to a quarter when all are down. STRIKE on power, command or communications
+  makes its air defences fight alone. Other STRIKE targets matter little now.
 
 HOW TO COMMAND
 - Have a plan: one enemy base to take next, and what must happen first. Keep it

@@ -16,6 +16,7 @@ from game.warcommander.limit import aircraft_committed
 from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
 from game.warcommander.needs import NeedKind, find_needs
 from game.warcommander.report import answer_schema, system_text, write_report
+from game.warcommander.supply import replace_lost
 from tests.conftest import plan_by_hand
 from tests.warcommander.test_decide import (
     blue_squadron,
@@ -38,6 +39,7 @@ HEADINGS = (
     "INCURSIONS",
     "BASES",
     "READY AIRCRAFT",
+    "REPLACEMENTS",
     "OUR FLIGHTS",
     "ENEMY AIR DEFENCES AND TARGETS",
     "MENU",
@@ -221,10 +223,45 @@ def test_report_has_no_empty_parts(game: Game) -> None:
         "SIDE ",
         "BASES",
         "READY AIRCRAFT",
+        "REPLACEMENTS",
         "ENEMY AIR DEFENCES AND TARGETS",
         "MENU",
     ]
     assert part(report, "MENU") == ["  N1 CAP X"]
+
+
+def test_replacements(game: Game) -> None:
+    def told() -> list[str]:
+        report = write_report(
+            game,
+            Player.BLUE,
+            clock(game, 0),
+            Menu([], left_out=0),
+            in_the_air(game),
+            launching=(),
+        )
+        return part(report, "REPLACEMENTS") if "REPLACEMENTS" in report else []
+
+    replace_lost(game, Player.BLUE, clock(game, 0))
+    assert told() == ["  8 an hour, 2 of 2 factories work"]
+    fighters = next(
+        s
+        for s in game.blue.air_wing.iter_squadrons()
+        if s.location.name == "Bandar Abbas Intl" and s.owned_aircraft == 16
+    )
+    fighters.owned_aircraft = fighters.untasked_aircraft = 13
+    assert told() == [
+        "  8 an hour, 2 of 2 factories work | 3 aircraft missing | next: "
+        f"{fighters.aircraft.display_name} at Bandar Abbas Intl about "
+        f"{clock(game, 7.5):%H:%M}"
+    ]
+    game.live.cratered.add("Bandar Abbas Intl")
+    assert told() == [
+        "  8 an hour, 2 of 2 factories work | 3 aircraft missing | next: none, "
+        "their bases are closed, lost or full"
+    ]
+    game.settings.replacement_rate_blue = 0
+    assert told() == []
 
 
 @pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
@@ -281,3 +318,9 @@ def test_system_text() -> None:
     text = system_text()
     assert text.startswith("You are the general of one side's air force")
     assert text == Path("resources/commander/orders.md").read_text(encoding="utf-8")
+
+
+def test_system_text_tells_of_replacements() -> None:
+    text = " ".join(system_text().split())
+    assert "do not come back" not in text
+    assert "STRIKE on a factory slows the enemy's replacements" in text

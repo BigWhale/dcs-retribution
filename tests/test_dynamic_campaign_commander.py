@@ -845,6 +845,14 @@ def test_lost_aircraft_are_replaced(
 
     airborne.fly(680)
     assert (squadron.owned_aircraft, squadron.untasked_aircraft) == (11, 11)
+    dialog = SquadronDialog(
+        airborne.model(RED),
+        SquadronModel(squadron),
+        game.theater,
+        airborne.w.game_model.sim_controller,
+        None,
+    )
+    assert "Replaced: 1" in dialog.aircraft_stats_label.text()
 
 
 def choose(

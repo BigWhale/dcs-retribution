@@ -402,6 +402,7 @@ class SquadronDialog(QDialog):
             f"Purchased: {s.purchased_aircraft}"
         )
         if s.coalition.game.dynamic_campaign:
+            text += f"\nReplaced: {s.replaced_aircraft}"
             text += f"\nIn turnaround: {s.aircraft_in_turnaround}"
         return text
 
