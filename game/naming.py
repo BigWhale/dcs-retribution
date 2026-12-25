@@ -491,6 +491,7 @@ class NameGenerator:
         cls.infantry_number = 0
         cls.aircraft_number = 0
         cls.jtac_number = 0
+        cls.red_jtac_number = 0
 
     @classmethod
     def next_aircraft_name(cls, country: Country, flight: Flight) -> str:

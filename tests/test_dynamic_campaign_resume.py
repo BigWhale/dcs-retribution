@@ -402,7 +402,7 @@ def test_resumed_fighters_attack_again(
     bomber, fighters = plan_by_hand(own, 2), plan_by_hand(own, 2, red_squadron(own))
     launch(own, fighters, "LIVE 1")
     launch(own, bomber, "LIVE 2")
-    fighters.intercepts = ("LIVE 2", "LIVE 3")
+    fighters.intercepts = ("LIVE 2", "LIVE 3", "JTAC Alpha")
     air = to_racetrack(fighters)
     start, end = bomber.flight_plan.waypoints[:2]
     x, y = along(start.position, end.position, 0.5)
@@ -412,11 +412,13 @@ def test_resumed_fighters_attack_again(
     _, mission = restore(own, tmp_path)
 
     group = written_group(mission, bomber)
-    assert fighters.intercepts == (group.name,)
+    assert fighters.intercepts == (group.name, "JTAC Alpha")
+    drone = mission.find_group("JTAC Alpha")
+    assert drone is not None
     points = written_group(mission, fighters).points
     for point in points[:2]:
-        [attack] = [t for t in point.tasks if t.id == "EngageGroup"]
-        assert attack.params["groupId"] == group.id
+        attacks = [t for t in point.tasks if t.id == "EngageGroup"]
+        assert [a.params["groupId"] for a in attacks] == [group.id, drone.id]
     ids = [task.id for task in points[1].tasks]
     assert ids.index("EngageGroup") < ids.index("EngageTargets")
     assert not any(

@@ -62,6 +62,7 @@ from game.companionlink.liverecord import LiveTick
 from game.companionlink.liveunitmap import LiveUnitMap
 from game.companionlink.resume import ResumePlan, plan_resume
 from game.companionlink.snapshot import LiveSnapshot
+from game.naming import is_drone_name
 from game.ground_forces.ai_ground_planner import plan_ground_war
 from game.missiongenerator import MissionGenerator
 
@@ -378,9 +379,11 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
                 member.release_tgp_laser_code()
     for flight in flights:
         flight.going_home = False
-        # The groups that fly on have other names now.
+        # The groups that fly on have other names now, drones the same.
         flight.intercepts = tuple(
-            renamed[name] for name in flight.intercepts if name in renamed
+            renamed.get(name, name)
+            for name in flight.intercepts
+            if name in renamed or is_drone_name(name)
         )
     for coalition in (game.blue, game.red):
         general = game.war.side(coalition.player).general

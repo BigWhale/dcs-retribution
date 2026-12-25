@@ -625,7 +625,7 @@ def test_restore_writes_only_airborne_flights(
     path = tmp_path / "retribution_dynamic.miz"
     airborne.going_home = True
     # Sent against two groups of which one flies on.
-    planned.intercepts = ("LIVE 1", "LIVE 2")
+    planned.intercepts = ("LIVE 1", "LIVE 2", "JTAC Red Alpha")
     incursions = {"LIVE 1": 4, "LIVE 2": 5}
     own.war.side(planned.blue).general.incursions = incursions
 
@@ -664,7 +664,7 @@ def test_restore_writes_only_airborne_flights(
     assert landed.package not in own.red.ato.packages
     assert airborne.launched and airborne.live_group_name == str(group.name)
     assert not airborne.going_home, "the next snapshot says"
-    assert planned.intercepts == (str(group.name),)
+    assert planned.intercepts == (str(group.name), "JTAC Red Alpha")
     general = own.war.side(planned.blue).general
     assert general.incursions == {str(group.name): 4}
     assert airborne.count == 1

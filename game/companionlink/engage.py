@@ -18,6 +18,8 @@ from dcs import Mission
 from dcs.task import EngageGroup
 from dcs.unitgroup import FlyingGroup
 
+from game.naming import is_drone_name
+
 if TYPE_CHECKING:
     from game.ato.flight import Flight
 
@@ -49,9 +51,14 @@ def attack_places(route: Sequence[Sequence[TaskTable]]) -> Iterator[tuple[int, i
 
 def engage_again(mission: Mission, flights: Collection[Flight]) -> None:
     """Has those of the flights that are on their way to an incursion, or hold, attack
-    its groups again. `flights` are all that a restored mission has, both sides', generated,
+    its groups again, or a drone. `flights` are all that a restored mission has, both sides', generated,
     their `live_group_name` still that of the mission before."""
     ids = {flight.live_group_name: flight.group_id for flight in flights}
+    for coalition in mission.coalition.values():
+        for country in coalition.countries.values():
+            for drone in [*country.plane_group, *country.helicopter_group]:
+                if is_drone_name(str(drone.name)):
+                    ids[str(drone.name)] = drone.id
     for flight in flights:
         targets = [ids[name] for name in flight.intercepts if name in ids]
         group = mission.find_group_by_id(flight.group_id)
