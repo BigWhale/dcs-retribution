@@ -307,8 +307,16 @@ def test_attack_destroyed_its_target(war: Watching) -> None:
     assert side(game).general.attempts[need.key] == ["second", kept]
 
 
-@pytest.mark.parametrize("left", ["trucks", "all, repaired", "nothing"])
-def test_crippled_site_finished_off(war: Watching, left: str) -> None:
+@pytest.mark.parametrize(
+    "left, by_hand",
+    [
+        ("trucks", False),
+        ("all, repaired", False),
+        ("all, repaired", True),
+        ("nothing", False),
+    ],
+)
+def test_crippled_site_finished_off(war: Watching, left: str, by_hand: bool) -> None:
     """Destroyed is only a site with nothing left, also when it could not be finished
     off any more."""
     game = war.game  # noqa: F811
@@ -319,6 +327,8 @@ def test_crippled_site_finished_off(war: Watching, left: str) -> None:
     equip(game, striker, 4, FlightType.BAI)
     key = NeedKey(NeedKind.FINISH, str(site.id))
     package = let_wait(game, replace(need, key=key), striker, 2, FlightType.BAI)
+    if by_hand:
+        package.need = None
     package.time_over_target = clock(game, 60)
     package.flights[0].recreate_flight_plan()
     war.look(clock(game, 0))

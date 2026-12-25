@@ -6,10 +6,13 @@ from collections import Counter
 from typing import Any
 
 import pytest
+from dcs.planes import AV8BNA
+from dcs.vehicles import AirDefence
 
 from game.ato.flighttype import FlightType
 from game.ato.package import Package
 from game.game import Game
+from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.warcommander.limit import aircraft_committed
 from game.warcommander.needs import Need, NeedKey, NeedKind, find_needs
@@ -22,10 +25,14 @@ from game.warcommander.planner import (
 )
 from game.warcommander.warstate import Reason
 from tests.conftest import plan_by_hand, squadrons
+from tests.warcommander.sites import SA_2, build_sites, lose
 from tests.warcommander.test_decide import (
     SEAD_TASKS,
+    blue_squadron,
     clock,
     decide,
+    disband_all,
+    equip,
     game,  # noqa: F401
     let_wait,
     lone_dead,
@@ -70,6 +77,70 @@ def test_sizes(game: Game) -> None:
     escorts = normal - Counter([main])
     assert flights(Size.LIGHT) == escorts + Counter([(FlightType.DEAD, 2)])
     assert flights(Size.HEAVY) == normal + Counter([(FlightType.DEAD, 2)])
+
+
+def finish_need(game: Game, *sead: FlightType) -> Need:
+    """To finish off a blind SA-2 near a base of helicopters that fly BAI, as Harriers
+    do; other jets fly these SEAD tasks, and fighters the escort."""
+    unblock_all(game)
+    disband_all(game)
+    for squadron in squadrons(game):
+        squadron.auto_assignable_mission_types = set()
+    wing = list(game.blue.air_wing.iter_squadrons())
+    helicopters = next(s for s in wing if s.aircraft.helicopter)
+    harriers = next(s for s in wing if s.aircraft.dcs_unit_type is AV8BNA)
+    equip(game, helicopters, 8, FlightType.BAI)
+    equip(game, harriers, 8, FlightType.BAI)
+    equip(game, blue_squadron(game, FlightType.STRIKE), 8, *sead)
+    equip(game, blue_squadron(game, FlightType.BARCAP), 8, FlightType.ESCORT)
+    [site] = build_sites(game, Player.RED, SA_2)
+    lose(site, AirDefence.p_19_s_125_sr)
+    near = helicopters.location.position.point_from_heading(0, 30000)
+    site.position = near
+    site.invalidate_threat_poly()
+    game.compute_threat_zones(GameUpdateEvents())
+    return need_of(game, NeedKey(NeedKind.FINISH, str(site.id)))
+
+
+@pytest.mark.parametrize(
+    "can_fly, goes",
+    [
+        (SEAD_TASKS, FlightType.SEAD_ESCORT),
+        ([FlightType.SEAD_SWEEP, FlightType.SEAD], FlightType.SEAD_SWEEP),
+        ([FlightType.SEAD], FlightType.SEAD),
+    ],
+)
+def test_finish_takes_jets_and_one_sead_flight(
+    game: Game, can_fly: list[FlightType], goes: FlightType
+) -> None:
+    need = finish_need(game, *can_fly)
+    planner = PackagePlanner(game, Player.BLUE, clock(game, 0))
+
+    package = plan(planner, need, Size.HEAVY).package
+
+    assert package is not None
+    assert not any(flight.is_helo for flight in package.flights)
+    planned = Counter((f.flight_type, f.count) for f in package.flights)
+    planned.pop((FlightType.ESCORT, 2), None)  # by the enemy's fields near it
+    bai = FlightType.BAI
+    assert planned == Counter([(bai, 3), (bai, 2), (goes, 2)])
+
+
+def test_finish_without_jets_or_sead(game: Game) -> None:
+    need = finish_need(game, *SEAD_TASKS)
+
+    def why_not() -> str:
+        planner = PackagePlanner(game, Player.BLUE, clock(game, 0))
+        return planner.plan_within(need, planner.proposals(need), 200).why_not()
+
+    equip(game, blue_squadron(game, FlightType.STRIKE), 0, *SEAD_TASKS)
+    assert why_not() == "no SEAD Escort"
+    equip(game, blue_squadron(game, FlightType.STRIKE), 0, FlightType.SEAD)
+    assert why_not() == "no SEAD"
+    for squadron in squadrons(game):
+        if not squadron.aircraft.helicopter:
+            equip(game, squadron, 0, *squadron.auto_assignable_mission_types)
+    assert why_not() == "no aircraft"
 
 
 def test_light_cas_keeps_its_sead_sweep(game: Game) -> None:

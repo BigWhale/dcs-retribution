@@ -7,7 +7,8 @@ which flights to do without then, is the caller's `trim`.
 
 Of the SEAD flights proposed for a package only one is required, the first of
 `_SEAD` that can fly now; the others come with it when aircraft are left
-(`PackagePlanner.proposals`), as far as there is room (`drop_sead`).
+(`PackagePlanner.proposals`), as far as there is room (`drop_sead`), but not with a
+`FINISH`, which has only the one.
 
 The proposals are a package of size `NORMAL`; `resized` makes the others of them.
 """
@@ -154,7 +155,7 @@ class PackagePlanner:
                 + [
                     dataclasses.replace(f, optional=True)
                     for f in flights
-                    if f.task in tasks
+                    if f.task in tasks and need.key.kind is not NeedKind.FINISH
                 ]
                 for tasks in optional or [set()]
             ]

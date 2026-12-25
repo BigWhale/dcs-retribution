@@ -15,8 +15,8 @@ HOW THE WAR WORKS
   says it reaches. Launchers with their own radar shoot until each is destroyed.
   "left" says what still lives.
 - FINISH sends a few attackers with a light escort against a site that is blind or
-  cannot shoot. It is cheaper than DEAD, and aircraft that cannot fly DEAD can fly
-  it. Leave a site that opens nothing.
+  cannot shoot. It is cheaper than DEAD, and jets that cannot fly DEAD can fly it,
+  helicopters cannot. Leave a site that opens nothing.
 - A CAP protects one base and attacks what comes near, until it goes home. An
   incursion is enemy aircraft near us or on our side. INTERCEPT sends the
   nearest CAP against it, or fighters from the ground when no CAP can go; your

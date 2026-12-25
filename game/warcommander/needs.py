@@ -135,8 +135,8 @@ SCRAMBLED = frozenset({NeedKind.INTERCEPT, NeedKind.DRONE})
 #: The kinds that stand for the enemy's air-defence sites and warships, one need each.
 SITES = frozenset({NeedKind.DEAD, NeedKind.ANTISHIP})
 
-#: The kinds of attack on an air-defence site, of which one at a time is flown.
-_SITE_ATTACKS = frozenset({NeedKind.DEAD, NeedKind.FINISH})
+#: The two kinds of attack on an air-defence site, of which one at a time is flown.
+_OTHER_ATTACK = {NeedKind.DEAD: NeedKind.FINISH, NeedKind.FINISH: NeedKind.DEAD}
 
 #: The kinds no air defence blocks.
 _NEVER_BLOCKED = STATIONS | SITES
@@ -284,22 +284,37 @@ def propose(need: Need) -> list[ProposedFlight]:
 
 
 def _finishing_flights(site: MissionTarget) -> list[ProposedFlight]:
-    """A few attackers and a light escort, as far as the route needs it."""
+    """A few attackers and a light escort, as far as the route needs it. One of the
+    SEAD flights goes (`PackagePlanner.proposals`), and no helicopters."""
     assert isinstance(site, TheaterGroundObject)
     attackers = min(4, max(2, site.alive_unit_count // 4 + 1))
-    return [
+    flights = [
         ProposedFlight(FlightType.BAI, attackers),
         ProposedFlight(FlightType.SEAD_ESCORT, 2, EscortType.Sead),
+        ProposedFlight(FlightType.SEAD_SWEEP, 2, EscortType.Sead),
+        ProposedFlight(FlightType.SEAD, 2, EscortType.Sead),
         ProposedFlight(FlightType.ESCORT, 2, EscortType.AirToAir),
     ]
+    return [dataclasses.replace(f, no_helicopters=True) for f in flights]
 
 
 def covers(package: Package, need: Need) -> bool:
     """Whether the need gets no other package while this one is under way: it is for the
-    need, or it is the other kind of attack on the same site."""
-    kind, target = need.key.kind, need.key.target
-    kinds = _SITE_ATTACKS if kind in _SITE_ATTACKS else frozenset({kind})
-    return any(_is_for(package, NeedKey(k, target), need.target) for k in kinds)
+    need, or for the other kind of attack on the same site. One planned by hand is for a
+    `FINISH` only while the site is crippled."""
+    if is_for(package, need):
+        return True
+    other_kind = _OTHER_ATTACK.get(need.key.kind)
+    if other_kind is None:
+        return False
+    other, site = NeedKey(other_kind, need.key.target), need.target
+    if package.need == other:
+        return True
+    return (
+        isinstance(site, TheaterGroundObject)
+        and is_crippled(site)
+        and _is_for(package, other, site)
+    )
 
 
 def is_for(package: Package, need: Need) -> bool:

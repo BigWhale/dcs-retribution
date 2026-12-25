@@ -98,7 +98,7 @@ class PackageBuilder:
                 else target
             )
             heli = pf.is_helo
-        return self.air_wing.best_squadron_for(
+        squadrons = self.air_wing.best_squadrons_for(
             target,
             plan.task,
             plan.num_aircraft,
@@ -106,6 +106,14 @@ class PackageBuilder:
             this_turn=True,
             preferred_type=plan.preferred_type,
             ignore_range=ignore_range,
+        )
+        return next(
+            (
+                s
+                for s in squadrons
+                if not (plan.no_helicopters and s.aircraft.helicopter)
+            ),
+            None,
         )
 
     def find_divert_field(

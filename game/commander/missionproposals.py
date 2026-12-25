@@ -40,6 +40,10 @@ class ProposedFlight:
     #: has no flight plan. Only a dynamic campaign's commanders propose such flights.
     optional: bool = field(default=False)
 
+    #: No helicopters fly it, however near they are. Only a dynamic campaign's
+    #: commanders propose such flights.
+    no_helicopters: bool = field(default=False)
+
     def __str__(self) -> str:
         return f"{self.task} {self.num_aircraft} ship"
 

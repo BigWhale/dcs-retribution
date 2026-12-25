@@ -301,8 +301,46 @@ def test_attackers_by_the_living_units(
     assert [(f.task, f.num_aircraft) for f in flights] == [
         (FlightType.BAI, attackers),
         (FlightType.SEAD_ESCORT, 2),
+        (FlightType.SEAD_SWEEP, 2),
+        (FlightType.SEAD, 2),
         (FlightType.ESCORT, 2),
     ]
+
+
+@pytest.mark.parametrize(
+    "task, by_hand, crippled, covered",
+    [
+        (FlightType.DEAD, True, True, {NeedKind.DEAD, NeedKind.FINISH}),
+        (FlightType.BAI, True, True, {NeedKind.DEAD, NeedKind.FINISH}),
+        (FlightType.BAI, True, False, set()),
+        # The site was repaired since.
+        (FlightType.BAI, False, False, {NeedKind.DEAD}),
+    ],
+)
+def test_one_attack_on_a_site_at_a_time(
+    wargames: Game,
+    task: FlightType,
+    by_hand: bool,
+    crippled: bool,
+    covered: set[NeedKind],
+) -> None:
+    [site] = build_sites(wargames, Player.RED, SA_2)
+    if crippled:
+        lose(site, AirDefence.p_19_s_125_sr)
+    squadron = next(
+        s
+        for s in wargames.blue.air_wing.iter_squadrons()
+        if s.capable_of(task) and s.untasked_aircraft >= 2
+    )
+    package = Package(site, wargames.db.flights)
+    package.add_flight(Flight(package, squadron, 2, task, StartType.COLD, None))
+    if not by_hand:
+        package.need = NeedKey(NeedKind.FINISH, str(site.id))
+    wargames.blue.ato.add_package(package)
+
+    found = needs(wargames)
+
+    assert {key.kind for key, need in found.items() if need.cover} == covered
 
 
 def test_a_repaired_radar_brings_the_range_back(wargames: Game) -> None:
