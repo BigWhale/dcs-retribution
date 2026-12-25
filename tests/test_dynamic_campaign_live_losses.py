@@ -1569,6 +1569,65 @@ def test_building_on_rubble(live: Live) -> None:
     assert game.get_destroyed_units() == wrecks
 
 
+def test_only_the_new_building_dies_after_a_rebuild(live: Live, tmp_path: Path) -> None:
+    """The rubble's zone holds other map objects too; their deaths are not the new
+    building's."""
+    zone = isolated_circle(live.game)
+
+    def building(game: Game) -> TheaterUnit:
+        return game.live.name_map.scenery_objects[zone.name].ground_unit
+
+    def map_object(seq: int) -> LogEntry:
+        pos = LogPos(zone.x + 10, zone.y, 0)
+        return log(seq, "dead", str(seq), category="scenery", pos=pos)
+
+    def static(seq: int, kind: str) -> LogEntry:
+        return log(seq, kind, REBUILT + zone.name, category="static")
+
+    # In one batch: the map's building dies, is rebuilt, and a neighbour dies.
+    batch = apply_entries(
+        live.game, [map_object(1), static(2, "repaired"), map_object(3)]
+    )
+    assert lives(building(live.game))
+    assert batch.dead == [] and batch.revived == [zone.name]
+
+    game = save_and_load(live.game, tmp_path / "live.retribution")
+    assert apply_entries(game, [map_object(4)]).dead == []
+    assert lives(building(game))
+
+    # The new one dies; the zone's other objects change nothing then either.
+    batch = apply_entries(game, [map_object(5), static(6, "dead"), map_object(7)])
+    assert not lives(building(game))
+    assert batch.dead == [zone.name]
+
+    batch = apply_entries(game, [static(8, "repaired"), map_object(9)])
+    assert lives(building(game))
+    assert batch.dead == [] and batch.revived == [zone.name]
+
+
+def test_new_mission_has_the_map_building_again(live: Live) -> None:
+    game = live.game
+    zone = isolated_circle(game)
+    scenery = game.live.name_map.scenery_objects[zone.name].ground_unit
+    pos = LogPos(zone.x, zone.y, 0)
+    apply_entries(
+        game,
+        [
+            log(1, "dead", "1", category="scenery", pos=pos),
+            log(2, "repaired", REBUILT + zone.name, category="static"),
+        ],
+    )
+    name_map = game.live.name_map
+    uuid = game.live.new_marker()
+    game.live.written(name_map)
+    game.live.decide(snapshot(BOOT, 2, MARKER_PREFIX + uuid))
+
+    batch = apply_entries(game, [log(3, "dead", "1", category="scenery", pos=pos)])
+
+    assert not lives(scenery)
+    assert batch.dead == [zone.name]
+
+
 def test_repair_of_what_a_capture_deleted(live: Live) -> None:
     game = live.game
     name, unit = anti_air_unit(game)

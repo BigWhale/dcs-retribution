@@ -25,7 +25,8 @@ can be lost once more. Within a batch the order of the entries holds: a death re
 later in it is no loss of the batch, a death after the repair is. A building on the
 rubble of a map building is a static of its own (`REBUILT`) and counts as the
 target's building, which a later mission has again in its place, so it leaves no
-wreck. A vehicle that was dead when the running mission was written is not in the name
+wreck. While it stands (`game.live.rebuilt`), the deaths of map objects in its zone do
+not count, only its own. A vehicle that was dead when the running mission was written is not in the name
 map; its repair adds it. Repairs of what Retribution does not have, or what a capture
 deleted from it, change nothing.
 
@@ -151,6 +152,8 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
             if repaired is None:
                 continue
             back, unit = repaired
+            if back in name_map.scenery_objects:
+                record.rebuilt.add(back)
             if back not in record.dead and unit.alive:
                 continue
             record.dead.discard(back)
@@ -174,6 +177,10 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
                     datetime.max if hit_at is None else hit_at + RUNWAY_REPAIR
                 )
             name = _known_name(name_map, lost, e.pos)
+            if name in record.rebuilt:
+                if lost.category == "scenery":
+                    continue  # another object of the map; the new building stands
+                record.rebuilt.discard(name)
             if name is None:
                 # Not the campaign's, but its wreck is recorded as a turn's
                 # script records every dead unit; once per name in the batch.

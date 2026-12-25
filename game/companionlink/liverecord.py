@@ -261,6 +261,9 @@ class LiveRecord:
         #: -> the mission time until which it is closed
         #: (`flightstatus.runway_destroyed`).
         self.cratered: dict[str, datetime] = {}
+        #: Scenery zones in which a new building stands on the rubble in this mission:
+        #: only its death counts there, not those of the map's objects.
+        self.rebuilt: set[str] = set()
         #: Units of `name_map` a capture deleted from the campaign: their groups
         #: are to leave the mission too (`game.companionlink.captures`).
         self.deleted_units: set[str] = set()
@@ -449,6 +452,7 @@ class LiveRecord:
                 self.flown.clear()
                 self.arrivals.clear()
                 self.cratered.clear()
+                self.rebuilt.clear()
                 self.deleted_units.clear()
                 # The old map's tick goes with it: the new mission's first
                 # snapshot that can be kept is the tick again.
