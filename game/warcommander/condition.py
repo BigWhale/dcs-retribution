@@ -52,7 +52,10 @@ def what_is_left(site: TheaterGroundObject) -> str:
     ]
     for kind in (_Kind.LAUNCHER, _Kind.OWN_RADAR):
         if total[kind]:
-            parts.append(_of(living[kind], total[kind], "launcher"))
+            # Beside others they are the site's point defence.
+            mixed = kind is _Kind.OWN_RADAR and total[_Kind.LAUNCHER]
+            noun = "point-defence launcher" if mixed else "launcher"
+            parts.append(_of(living[kind], total[kind], noun))
             if kind is _Kind.OWN_RADAR:
                 parts.append("each with its own radar")
     parts.append(_of(site.alive_unit_count, site.unit_count, "unit"))
@@ -85,6 +88,10 @@ def _kind(unit: TheaterUnit) -> Optional[_Kind]:
     if unit.type in LAUNCHER_TRACKER_PAIRS:
         return _Kind.LAUNCHER
     unit_type = unit.unit_type
-    if unit_type is not None and unit_type.unit_class is UnitClass.COMMAND_POST:
+    if unit_type is None:
+        return None
+    if unit_type.unit_class is UnitClass.LAUNCHER:
+        return _Kind.LAUNCHER  # one without a pair, as of the IRIS-T
+    if unit_type.unit_class is UnitClass.COMMAND_POST:
         return _Kind.COMMAND_POST
     return None

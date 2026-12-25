@@ -235,6 +235,16 @@ def test_report_tells_a_sites_condition(game: Game) -> None:
         " | left: 3 of 4 launchers, each with its own radar, 5 of 8 units"
     )
     [base] = [t for t in red if t.startswith(f"  At {sa_6.control_point.name}: ")]
+    # Tors beside an SA-2's launchers are not taken for them.
+    some = [u for u in whole.units if u.type is AirDefence.S_75M_Volhov][:2]
+    for unit in some:
+        unit.type = AirDefence.Tor_9A331
+    lose(whole, AirDefence.Tor_9A331, 1)
+    red = told(Player.BLUE)
+    assert (
+        "4 of 4 launchers, 1 of 2 point-defence launchers, each with its own radar"
+        in line_of(whole)
+    )
     left = "(no radar, left: 4 of 4 launchers, 5 of 6 units)"
     assert f"{sa_6.name} {left}" in base
     [line] = [t for t in told(Player.RED) if t.startswith(f"  {patriot.name} at ")]

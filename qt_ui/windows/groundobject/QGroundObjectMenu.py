@@ -270,6 +270,7 @@ class QGroundObjectMenu(QDialog):
         if self.game.blue.budget > price:
             self.game.blue.budget -= price
             unit.alive = True
+            unit.ground_object.invalidate_threat_poly()
             GameUpdateSignal.get_instance().updateGame(self.game)
 
             # Remove destroyed units in the vicinity

@@ -40,6 +40,7 @@ from tests.warcommander.sites import (
     HAWK,
     PATRIOT,
     SA_2,
+    SA_3,
     SA_6,
     SA_10,
     SA_11,
@@ -211,13 +212,14 @@ def test_a_hawk_without_its_search_radar(wargames: Game) -> None:
 @pytest.mark.parametrize(
     "layout, radar, lost, reach",
     [
+        (SA_3, AirDefence.p_19_s_125_sr, 1, 5 * 1852),
         (SA_10, AirDefence.S_300PS_40B6MD_sr_19J6, 2, 120000),
         (SA_11, AirDefence.SA_11_Buk_SR_9S18M1, 1, 50000),
         (PATRIOT, AirDefence.Patriot_str, 1, 100000),
         (SA_6, AirDefence.Kub_1S91_str, 1, 0),
     ],
 )
-def test_other_sites_keep_their_range(
+def test_range_of_other_sites_without_a_radar(
     wargames: Game, layout: Layout, radar: Type[VehicleType], lost: int, reach: int
 ) -> None:
     [site] = build_sites(wargames, Player.RED, layout)

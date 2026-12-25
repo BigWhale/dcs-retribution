@@ -24,6 +24,13 @@ SA_2: Layout = (
     ],
     [AirDefence.ZSU_57_2],
 )
+SA_3: Layout = (
+    [
+        AirDefence.p_19_s_125_sr,
+        AirDefence.snr_s_125_tr,
+        *[AirDefence.x_5p73_s_125_ln] * 4,
+    ],
+)
 SA_6: Layout = (
     [AirDefence.Kub_1S91_str, *[AirDefence.Kub_2P25_ln] * 4, Unarmed.Ural_375],
 )

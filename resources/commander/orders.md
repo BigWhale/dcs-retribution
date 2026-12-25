@@ -11,8 +11,9 @@ HOW THE WAR WORKS
   menu until DEAD has destroyed them. A DEAD line says what it opens.
 - A site finds aircraft with a search radar and guides its missiles with a track
   radar. Without a living track radar its launchers cannot shoot. Without a search
-  radar it is weak: the report says how far it still reaches. Launchers with their
-  own radar shoot until each is destroyed. "left" says what still lives.
+  radar some sites are nearly blind, others still shoot: go by how far the report
+  says it reaches. Launchers with their own radar shoot until each is destroyed.
+  "left" says what still lives.
 - A CAP protects one base and attacks what comes near, until it goes home. An
   incursion is enemy aircraft near us or on our side. INTERCEPT sends the
   nearest CAP against it, or fighters from the ground when no CAP can go; your
