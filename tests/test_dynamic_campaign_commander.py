@@ -1003,6 +1003,34 @@ def test_repairs_go_one_at_a_time(
     assert len(commands.repairs) == 4
 
 
+def test_repair_of_a_missing_group_is_told_once(
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    site = next(
+        tgo
+        for cp in game.theater.control_points_for(RED)
+        for tgo in cp.connected_objectives
+        if isinstance(tgo, SamGroundObject)
+    )
+    group = site.groups[0]
+    first, second, *_ = group.units
+    first.alive = second.alive = False
+    shot = LiveStateContext.get()
+    assert shot is not None
+    gone = replace(shot, group_ids={})
+    repairer = airborne.commander.repairer
+
+    for unit in (first, first, second):
+        repairer.send(game, [Order((unit,), group)], gone)
+
+    assert not repairer.busy and commands.repairs == []
+    told = [m for m in caplog.messages if "is not in the mission" in m]
+    assert len(told) == 2
+
+
 def choose(
     war: War, flight: Flight, monkeypatch: pytest.MonkeyPatch, entry: str = ""
 ) -> dict[str, bool]:

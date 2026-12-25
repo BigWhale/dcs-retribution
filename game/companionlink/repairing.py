@@ -14,7 +14,6 @@ snapshot; every other id is a free one.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, Optional, TYPE_CHECKING, Type
@@ -39,8 +38,6 @@ from game.warcommander.repairs import FOR_SKYNET, Order
 if TYPE_CHECKING:
     from game import Game
 
-log = logging.getLogger("game.companionlink")
-
 #: What is built on the rubble of a map building, by the target's category.
 _ON_RUBBLE: dict[str, Type[StaticType]] = {
     "factory": Fortification.Tech_combine,
@@ -54,11 +51,15 @@ _ON_RUBBLE: dict[str, Type[StaticType]] = {
 }
 
 
+class NotInMission(Exception):
+    """The group to repair is not in the snapshot."""
+
+
 def request_for(
     game: Game, order: Order, snapshot: LiveSnapshot, ids: IdAllocator
 ) -> Optional[RepairRequest]:
-    """The request for what of the order is still dead; None when nothing is, or when
-    the group is not in the snapshot. `ids` is the mission's, which the launches take
+    """The request for what of the order is still dead; None when nothing is.
+    Raises `NotInMission` for a group that the snapshot lacks. `ids` is the mission's, which the launches take
     theirs from too."""
     back = [unit for unit in order.units if not unit.alive and not is_deleted(unit)]
     if not back:
@@ -99,12 +100,11 @@ def _group(
     back: Sequence[TheaterUnit],
     snapshot: LiveSnapshot,
     ids: IdAllocator,
-) -> Optional[RepairRequest]:
+) -> RepairRequest:
     name = group.group_name
     group_id = snapshot.group_ids.get(name)
     if group_id is None:
-        log.info("Repair: %r is not in the mission", name)
-        return None
+        raise NotInMission(f"{name!r} is not in the mission")
     revived = tuple(unit.unit_name for unit in back)
     units = [
         unit

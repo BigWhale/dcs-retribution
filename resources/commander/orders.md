@@ -32,8 +32,8 @@ HOW THE WAR WORKS
 - STRIKE hurts for a while; what is destroyed comes back in time, but radars do
   not. Factory: fewer replacement aircraft, a quarter when all are down. Fuel,
   oil: aircraft need longer between flights, up to 75 minutes. Ammo: SAM
-  launchers come back at half the pace. Power: its air defences go dark.
-  Command, communications: they fight alone.
+  launchers come back more slowly, at half the pace when all are down. Power:
+  its air defences go dark. Command, communications: they fight alone.
 - A SAM site gets lost launchers back, about one an hour, unless it has lost a
   radar. One radar killed stops its repairs for good. So FINISH is no hurry at a
   site with a dead radar; one that has its radars can soon shoot again.

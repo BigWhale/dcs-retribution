@@ -7,7 +7,6 @@ units (`build_sites`), and a building is made one of the map's where a test need
 from __future__ import annotations
 
 import json
-import logging
 import math
 from types import SimpleNamespace
 from typing import Any, Optional, cast
@@ -19,7 +18,7 @@ from dcs.vehicles import AirDefence
 from game.companionlink.commands import RepairRequest
 from game.companionlink.flightspawn import IdAllocator
 from game.companionlink.livelosses import REBUILT
-from game.companionlink.repairing import request_for
+from game.companionlink.repairing import NotInMission, request_for
 from game.companionlink.snapshot import LiveSnapshot
 from game.game import Game
 from game.point_with_heading import PointWithHeading
@@ -164,13 +163,10 @@ def test_group(game: Game) -> None:  # noqa: F811
     assert ids == {u.unit_name: shot.unit_ids[u.unit_name] for u in living}
 
 
-def test_group_gone(game: Game, caplog: pytest.LogCaptureFixture) -> None:  # noqa: F811
+def test_group_gone(game: Game) -> None:  # noqa: F811
     [site] = build_sites(game, RED, SA_2)
     lose(site, AirDefence.S_75M_Volhov, 1)
     back = next(u for u in site.units if not u.alive)
-    caplog.set_level(logging.INFO, logger="game.companionlink")
-
     order = Order((back,), site.groups[0])
-    assert request_for(game, order, snapshot(), IdAllocator()) is None
-
-    assert f"{site.groups[0].group_name!r} is not in the mission" in caplog.text
+    with pytest.raises(NotInMission, match="is not in the mission"):
+        request_for(game, order, snapshot(), IdAllocator())

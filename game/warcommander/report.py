@@ -57,6 +57,7 @@ from game.warcommander.needs import (
 from game.warcommander.planner import Size, side_name
 from game.warcommander.repairs import (
     done_at,
+    held_back,
     launchers_left,
     next_launcher_at,
     radars_whole,
@@ -388,12 +389,12 @@ class _Report:
         if not radars_whole(site):
             return f"{site.name} lost a radar, gets none"
         living, total = launchers_left(site)
-        at = next_launcher_at(self.game, self.player, site, self.now)
-        # (None: all of them are on their way.)
-        when = f"about {at or self.now:%H:%M}"
-        # One that is due and not on its way is held back by an enemy.
-        if at is not None and at - self.now < timedelta(seconds=1):
+        if held_back(self.game, self.player, site):
             when = "when no enemy is near"
+        else:
+            at = next_launcher_at(self.game, self.player, site, self.now)
+            # (None: all of them are on their way.)
+            when = f"about {at or self.now:%H:%M}"
         return f"{site.name} {living} of {total}, next {when}"
 
     def _package(self, package: Package) -> str:

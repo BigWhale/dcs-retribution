@@ -31,6 +31,7 @@ from game.warcommander.repairs import (
     next_launcher_at,
     radars_whole,
     repair,
+    sites_missing_launchers,
     waiting,
 )
 from tests.warcommander.sites import (
@@ -367,6 +368,36 @@ def test_clock_set_back(war: War) -> None:
     assert ids(order) == [factory[0].id]
     assert war.at(5) == []
     assert war.until(60) == [(60, [launchers(site)[0].id])]
+
+
+def test_launcher_time_after_the_clock_was_set_back(war: War) -> None:
+    [site] = build_sites(war.game, RED, SA_2)
+    war.hit(launchers(site)[0])
+    war.at(30)
+    due = next_launcher_at(war.game, RED, site, clock(war.game, 10))
+    assert due is not None and near(due, clock(war.game, 60))
+
+
+def test_culled_targets_are_passed_over(war: War) -> None:
+    """Those that the mission is written without."""
+    game = war.game
+    factory = target(game, "factory")
+    [site] = build_sites(game, RED, SA_2)
+    game.settings.perf_culling = True
+    game.settings.perf_do_not_cull_threatening_iads = False
+    game.settings.perf_culling_distance = 1
+    game.compute_unculled_zones(GameUpdateEvents())
+    assert all(map(game.iads_considerate_culling, (factory, site)))
+    war.hit(*factory.units, launchers(site)[0])
+    assert waiting(game, RED) == [] == sites_missing_launchers(game, RED)
+    assert war.game.war.side(RED).repairs.crews == []
+    assert war.at(600) == []
+
+    game.settings.perf_culling = False
+    assert waiting(game, RED) == [factory]
+    assert sites_missing_launchers(game, RED) == [site]
+    war.at(600)
+    assert len(war.at(720)) == 2
 
 
 def test_launcher_each_hour(war: War) -> None:

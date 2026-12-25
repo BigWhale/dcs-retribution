@@ -16,9 +16,12 @@ in groups that have a living unit. While an enemy aircraft is near, a launcher t
 due waits, and the next one's time begins only when it is given.
 
 Time is counted as in `supply.py`: from the last call, also when that is hours ago, and
-never twice after the clock was set back. A building found dead at a call is lost from
-that call on. For launchers the time runs for the whole site, from the call that first
-finds one missing; one lost while an older one is due may come back with it.
+never twice after the clock was set back; what comes when is told by the same count
+(`_after`). A building found dead at a call is lost from that call on. For launchers the
+time runs for the whole site, from the call that first finds one missing; one lost while
+an older one is due may come back with it.
+
+What culling keeps out of the mission is passed over (`_in_mission`).
 """
 
 from __future__ import annotations
@@ -161,9 +164,7 @@ def describe(unit: TheaterUnit) -> str:
 def done_at(game: Game, player: Player, work: Work, now: datetime) -> datetime:
     """When the building that one of the side's crews works on is done, if its target
     is not hit again."""
-    # Behind `counted_to` the clock was set back: until there no time counts.
-    counted_to = game.war.side(player).repairs.counted_to or now
-    return max(now, counted_to + work.needed - work.done)
+    return _after(game.war.side(player).repairs, now, work.needed - work.done)
 
 
 def log_repaired(unit: TheaterUnit) -> None:
@@ -207,35 +208,57 @@ def radars_whole(site: TheaterGroundObject) -> bool:
 def next_launcher_at(
     game: Game, player: Player, site: TheaterGroundObject, now: datetime
 ) -> Optional[datetime]:
-    """When the site's next launcher comes at today's rate, if no enemy is near: `now`
-    for one that is held back by an enemy. None when none does, or when all that it
-    misses are asked for already."""
+    """When the site's next launcher comes at today's rate, if no enemy is near
+    (`held_back`). None when none does, or when all that it misses are asked for
+    already."""
     state = game.war.side(player).repairs
     if not radars_whole(site) or all(
         unit.id in state.asked for _, unit in _dead_launchers(site)
     ):
         return None
     left = max(0.0, 1 - state.launchers.get(site.id, 0.0))
-    return now + left * _launcher_every(game, player)
+    return _after(state, now, left * _launcher_every(game, player))
 
 
-def _targets(game: Game, player: Player) -> list[TheaterGroundObject]:
-    """The side's targets that crews repair, in the campaign's order."""
-    skynet = game.settings.plugin_option("skynetiads")
+def held_back(game: Game, player: Player, site: TheaterGroundObject) -> bool:
+    """Whether the site's next launcher is due and waits for an enemy to leave."""
+    return _is_whole(game.war.side(player).repairs.launchers.get(site.id, 0.0))
+
+
+def _after(state: Repairs, now: datetime, left: timedelta) -> datetime:
+    """When so much more time is counted. Where the clock was set back none counts
+    until it is past `counted_to` again."""
+    return max(now, (state.counted_to or now) + left)
+
+
+def _is_whole(launcher: float) -> bool:
+    return launcher >= 1 - _ROUNDING
+
+
+def _in_mission(game: Game, player: Player) -> list[TheaterGroundObject]:
+    """The side's ground objects, in the campaign's order, without the culled ones:
+    the mission is written without them, so nothing of them can come back."""
     return [
         tgo
         for cp in game.theater.control_points_for(player)
         for tgo in cp.connected_objectives
+        if not game.iads_considerate_culling(tgo)
+    ]
+
+
+def _targets(game: Game, player: Player) -> list[TheaterGroundObject]:
+    """The side's targets that crews repair."""
+    skynet = game.settings.plugin_option("skynetiads")
+    return [
+        tgo
+        for tgo in _in_mission(game, player)
         if tgo.category in _KINDS and (skynet or tgo.category not in FOR_SKYNET)
     ]
 
 
 def _sites(game: Game, player: Player) -> list[SamGroundObject]:
     return [
-        tgo
-        for cp in game.theater.control_points_for(player)
-        for tgo in cp.connected_objectives
-        if isinstance(tgo, SamGroundObject)
+        tgo for tgo in _in_mission(game, player) if isinstance(tgo, SamGroundObject)
     ]
 
 
@@ -371,7 +394,7 @@ def _bring_launchers(
             continue
         missing = [unit for _, unit in dead if unit.id not in state.asked]
         before = shares.get(site.id)
-        held = before is not None and before >= 1 - _ROUNDING
+        held = before is not None and _is_whole(before)
         done = before or 0.0
         if missing and before is not None and not held:
             done += elapsed / _launcher_every(game, player)

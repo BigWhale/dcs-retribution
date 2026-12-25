@@ -8,8 +8,8 @@ and one for what waits takes the place of the older one. What waits is dropped w
 mission it was ordered for is not followed any more. Nothing is lost by either: the rule
 orders again whatever stays dead.
 
-What was repaired the event log tells, not the answer. A refusal is logged once for each
-unit and reason.
+What was repaired the event log tells, not the answer. A refusal, or a group that is not
+in the mission, is logged once for each unit and reason.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from PySide6.QtCore import QObject, Qt, Signal, Slot
 
 from game import Game
 from game.companionlink.commands import CompanionCommands, RepairRequest
-from game.companionlink.repairing import request_for
+from game.companionlink.repairing import NotInMission, request_for
 from game.companionlink.snapshot import LiveSnapshot
 from game.warcommander.repairs import Order, describe
 from qt_ui import liberation_install
@@ -106,6 +106,9 @@ class Repairer(QObject):
             try:
                 ids = self._launcher.ids_for(game, snapshot)
                 request = request_for(game, order, snapshot, ids)
+            except NotInMission as e:
+                self._tell_refused(order, str(e))
+                continue
             except Exception:
                 log.exception(f"Commander: no request for {describe(order.units[0])}")
                 continue
@@ -146,15 +149,20 @@ class Repairer(QObject):
         self._busy = False
         self._on_the_way.clear()
         if error is not None:
-            refusals = {(unit.id, error) for unit in order.units}
-            if not refusals <= self._told:
-                self._told |= refusals
-                side = order.units[0].ground_object.control_point.captured
-                log.warning(
-                    f"Commander: {side.name.lower()}: {describe(order.units[0])} was "
-                    f"not repaired: {error}"
-                )
+            self._tell_refused(order, error)
         self._send_next()
+
+    def _tell_refused(self, order: Order, why: str) -> None:
+        """Logs it, unless it was logged for each of the units."""
+        refusals = {(unit.id, why) for unit in order.units}
+        if refusals <= self._told:
+            return
+        self._told |= refusals
+        side = order.units[0].ground_object.control_point.captured
+        log.warning(
+            f"Commander: {side.name.lower()}: {describe(order.units[0])} was not "
+            f"repaired: {why}"
+        )
 
 
 def _mission(snapshot: Optional[LiveSnapshot]) -> Optional[tuple[str, int]]:

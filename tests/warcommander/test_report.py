@@ -11,6 +11,7 @@ from dcs.vehicles import AirDefence
 from game.ato.flighttype import FlightType
 from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 from game.game import Game
+from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.theater.theatergroundobject import SamGroundObject, TheaterGroundObject
 from game.warcommander.general import GeneralEvent
@@ -405,23 +406,47 @@ def test_repairs(game: Game) -> None:
     assert told(Player.BLUE) == []
 
 
+def repairs_told(war: War) -> list[str]:
+    """The part on red's repairs at the war's time."""
+    report = write_report(
+        war.game,
+        Player.RED,
+        clock(war.game, war.minute),
+        Menu([], left_out=0),
+        in_the_air(war.game),
+        launching=(),
+    )
+    return part(report, "REPAIRS") if "REPAIRS" in report else []
+
+
+def test_repairs_leave_out_a_captured_target(game: Game) -> None:
+    war = War(game)
+    factory = target(game, "factory")
+    war.hit(*factory.units)
+    assert factory.name in repairs_told(war)[0]
+    # The rule has not run since.
+    factory.control_point.capture(game, GameUpdateEvents(), Player.BLUE)
+    assert not any(factory.name in line for line in repairs_told(war))
+
+
+def test_repairs_with_the_launcher_on_its_way(game: Game) -> None:
+    [site] = build_sites(game, Player.RED, SA_2)
+    war = War(game)
+    war.launchers_come = False
+    war.hit(launchers(site)[0])
+    assert war.at(60)
+    assert repairs_told(war) == [
+        f"  launchers: {site.name} 5 of 6, next about {clock(game, 60):%H:%M}"
+    ]
+
+
 def test_repairs_held_back_by_the_enemy(game: Game) -> None:
     [site] = build_sites(game, Player.RED, SA_2)
     war = War(game)
     war.hit(launchers(site)[0])
     war.sky = [aircraft("E-1", EAGLE, site, 0, 10, 0)]
     war.at(90)
-
-    report = write_report(
-        game,
-        Player.RED,
-        clock(game, 90),
-        Menu([], left_out=0),
-        in_the_air(game),
-        launching=(),
-    )
-
-    assert part(report, "REPAIRS") == [
+    assert repairs_told(war) == [
         f"  launchers: {site.name} 5 of 6, next when no enemy is near"
     ]
 
@@ -492,6 +517,7 @@ def test_system_text_tells_of_repairs() -> None:
     text = " ".join(system_text().split())
     assert "Other STRIKE targets matter little now" not in text
     assert "what is destroyed comes back in time, but radars do not" in text
+    assert "more slowly, at half the pace when all are down" in text
 
 
 def test_system_text_tells_when_to_finish_a_site() -> None:
