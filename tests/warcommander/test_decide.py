@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import pytest
+from dcs.vehicles import AirDefence
 
 from game.ato.flight import Flight
 from game.ato.flightplans import barcap, seadsweep
@@ -30,8 +31,9 @@ from game.theater import Player
 from game.theater.theatergroundobject import IadsGroundObject, TheaterGroundObject
 from game.warcommander.decide import PassResult, run_pass
 from game.warcommander.limit import aircraft_up
-from game.warcommander.needs import Need, NeedKey, NeedKind
+from game.warcommander.needs import Need, NeedKey, NeedKind, find_needs
 from game.warcommander.warstate import NeedStatus, Reason, SideWar
+from tests.warcommander.sites import SA_2, build_sites, lose
 from tests.conftest import new_game, plan_by_hand, save_and_load, squadrons
 
 OFFENCE = set(NeedKind) - {NeedKind.AWACS, NeedKind.CAP, NeedKind.CAS}
@@ -1023,6 +1025,34 @@ def test_need_gone_cancels_a_waiting_package(game: Game) -> None:
 
     assert decide(game, 5).cancelled == [package]
     assert package.need not in side(game).cooldowns
+
+
+def test_fixed_order_leaves_finish_alone(game: Game) -> None:
+    """It plans none, and one that a general left waiting stays while the site is
+    crippled: not even a pinned CAP that finds no other fighters takes its place."""
+    unblock_all(game)
+    disband_all(game)
+    [site] = build_sites(game, Player.RED, SA_2)
+    lose(site, AirDefence.p_19_s_125_sr)
+    fighters = blue_squadron(game, FlightType.BARCAP)
+    equip(game, fighters, 2, FlightType.BAI, FlightType.BARCAP)
+    side(game).forbidden_kinds = set(NeedKind) - {NeedKind.FINISH}
+    assert decide(game).added == []
+    needs = find_needs(game, Player.BLUE, clock(game, 0))
+    [finish] = [n for n in needs if n.key.kind is NeedKind.FINISH]
+    package = let_wait(game, finish, fighters, 2, FlightType.BAI)
+    package.time_over_target = clock(game, 60)
+    side(game).forbidden_kinds = set(NeedKind) - {NeedKind.CAP, NeedKind.DEAD}
+    side(game).pins.append(next(n.key for n in needs if n.key.kind is NeedKind.CAP))
+
+    result = decide(game, 5)
+
+    assert (result.added, result.cancelled) == ([], [])
+    assert status(game, NeedKey(NeedKind.DEAD, str(site.id))).package is package
+
+    for unit in site.units:
+        unit.alive = False
+    assert package in decide(game, 10).cancelled
 
 
 @pytest.mark.parametrize("bases", [False, True])

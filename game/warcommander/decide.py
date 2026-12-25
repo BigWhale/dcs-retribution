@@ -43,7 +43,8 @@ need no more (`Package.attack_over`).
 Packages planned by hand (`Package.need` is None) are counted and cover needs,
 but are never changed; neither is a package with a flight launched or on its
 way. A pass leaves a general's interceptions alone too, for which it finds
-no need.
+no need. The fixed order knows no `FINISH`: it plans none, and of those a general left
+waiting it pushes none out, but cancels one whose site is crippled no more or gone.
 """
 
 from __future__ import annotations
@@ -118,7 +119,8 @@ HOLD = timedelta(minutes=30)
 _PUSHING = STATIONS | {NeedKind.CAS}
 
 #: The kinds' place in the fixed order. `DEAD` on a site that blocks nothing comes last
-#: (`in_order`); `ANTISHIP` keeps its place, whether the ships block something or not.
+#: (`in_order`), and a site's `FINISH` stands beside its `DEAD`; `ANTISHIP` keeps its
+#: place, whether the ships block something or not.
 _RANKS = {
     NeedKind.AWACS: 1,
     NeedKind.CAP: 2,
@@ -126,6 +128,7 @@ _RANKS = {
     NeedKind.CONVOY: 4,
     NeedKind.SHIPPING: 4,
     NeedKind.DEAD: 5,
+    NeedKind.FINISH: 5,
     NeedKind.ARMOR: 6,
     NeedKind.RUNWAY: 7,
     NeedKind.STRIKE: 8,
@@ -316,11 +319,13 @@ class _Pass:
     def run(self) -> None:
         self._start_cooldowns()
         found = find_needs(self.game, self.player, self.now, reattack=self.staff)
+        keys = {need.key for need in found}
+        if not self.staff:
+            found = [need for need in found if need.key.kind is not NeedKind.FINISH]
         self.needs = in_order(self.game, self.player, found, self.side.pins)
         end_handovers(
             self.game, self.player, self.now, self.ato, self.needs, self.launching
         )
-        keys = {need.key for need in self.needs}
         for package in self._waiting():
             assert package.need is not None
             if package.need not in keys and package.need.kind not in SCRAMBLED:
@@ -646,7 +651,7 @@ def in_order(
         rank, first, near = _RANKS[kind], 0, bases
         if kind is NeedKind.CAP and not _is_fleet(target):
             first, near = 1, enemy_airfields
-        elif kind is NeedKind.DEAD:
+        elif kind in (NeedKind.DEAD, NeedKind.FINISH):
             first = -len(need.opens)
             if not need.opens:
                 rank = _LAST_RANK

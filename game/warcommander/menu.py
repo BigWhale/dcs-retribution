@@ -55,6 +55,7 @@ from game.warcommander.intercept import (
 )
 from game.warcommander.limit import has_begun, room_for, room_now
 from game.warcommander.needs import (
+    SITES,
     Need,
     NeedKey,
     NeedKind,
@@ -236,7 +237,8 @@ def open_drones(
     sites = [
         need.target
         for need in needs
-        if isinstance(need.target, (IadsGroundObject, NavalGroundObject))
+        if need.key.kind in SITES
+        and isinstance(need.target, (IadsGroundObject, NavalGroundObject))
     ]
     out = {p.need for p in game.coalition_for(player).ato.packages if p.flights}
     drones = []
@@ -481,18 +483,21 @@ def _plan_text(
     if need.opens:
         names = {other.key: other.target.name for other in needs}
         parts.append(f"opens {target_names(need.opens, names)}")
-    if need.key.kind in (NeedKind.DEAD, NeedKind.ANTISHIP):
+    if need.key.kind in SITES:
         # Never blocked, so nothing else says what reaches it.
         others = [
             other.target.name
             for other in needs
             if other is not need
+            and other.key.kind in SITES
             and isinstance(other.target, (IadsGroundObject, NavalGroundObject))
             and reaches(game, player, other.target, need.target.position)
         ]
         if others:
             parts.append(f"also under {', '.join(others)}")
-    if need.key.kind is NeedKind.DEAD and isinstance(need.target, TheaterGroundObject):
+    if need.key.kind in (NeedKind.DEAD, NeedKind.FINISH) and isinstance(
+        need.target, TheaterGroundObject
+    ):
         condition = what_is_missing(need.target), what_is_left(need.target)
         parts += [part for part in condition if part]
     attempts = game.war.side(player).general.attempts.get(need.key, [])

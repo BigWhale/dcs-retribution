@@ -81,6 +81,15 @@ class Loadout:
                 return True
         return False
 
+    def without(self, weapon_type: WeaponType) -> Loadout:
+        """A copy with the pylons empty that hold weapons of the type."""
+        loadout = self.clone()
+        for number, weapon in self.pylons.items():
+            if weapon is not None and weapon.weapon_group.type is weapon_type:
+                del loadout.pylons[number]
+                loadout.pylon_settings.pop(number, None)
+        return loadout
+
     @staticmethod
     def _fallback_for(
         weapon: Weapon,

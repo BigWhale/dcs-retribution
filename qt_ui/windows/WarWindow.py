@@ -71,6 +71,7 @@ _KINDS = {
     NeedKind.CONVOY: "Convoy",
     NeedKind.SHIPPING: "Shipping",
     NeedKind.DEAD: "DEAD",
+    NeedKind.FINISH: "Finish off",
     NeedKind.ARMOR: "Armor",
     NeedKind.RUNWAY: "Runway",
     NeedKind.STRIKE: "Strike",

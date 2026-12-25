@@ -395,6 +395,11 @@ def test_system_text_tells_of_replacements() -> None:
     assert "STRIKE on a factory slows the enemy's replacements" in text
 
 
+def test_system_text_tells_when_to_finish_a_site() -> None:
+    text = " ".join(system_text().split())
+    assert "FINISH sends a few attackers" in text and "cheaper than DEAD" in text
+
+
 def test_system_text_tells_of_radars() -> None:
     text = " ".join(system_text().split())
     assert "Without a living track radar its launchers cannot shoot" in text
