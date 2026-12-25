@@ -96,26 +96,30 @@ class FlightStatus(Enum):
     IN_FLIGHT = "In Flight"
 
 
-def runway_destroyed(game: Game, control_point: ControlPoint) -> bool:
+def runway_destroyed(
+    game: Game, control_point: ControlPoint, now: Optional[datetime] = None
+) -> bool:
     """Whether the control point is an airfield whose runway the running mission
-    destroyed and DCS has not repaired yet, by the mission's clock; without a time
-    it counts as closed."""
+    destroyed and DCS has not repaired yet at `now` (default: the mission's clock);
+    without a time it counts as closed."""
     if not isinstance(control_point, Airfield):
         return False
     closed_until = game.live.cratered.get(control_point.name)
     if closed_until is None:
         return False
-    now = LiveStateContext.clock().now()
+    if now is None:
+        now = LiveStateContext.clock().now()
     return now is None or now < closed_until
 
 
-def held(game: Game, flight: Flight) -> bool:
-    """Whether the flight is held: a plane, not launched, leaving an airfield
-    whose runway the running mission destroyed."""
+def held(game: Game, flight: Flight, now: Optional[datetime] = None) -> bool:
+    """Whether the flight is held at `now` (default: the mission's clock): a plane,
+    not launched, leaving an airfield whose runway the running mission destroyed. The
+    clock runs on between two calls, so what is decided together asks with one time."""
     return (
         not flight.unit_type.helicopter
         and not flight.launched
-        and runway_destroyed(game, flight.departure)
+        and runway_destroyed(game, flight.departure, now)
     )
 
 
@@ -347,7 +351,7 @@ def status_of(
         return flight.live_status or FlightStatus.IN_FLIGHT
     if now is None:
         return None
-    if held(game, flight):
+    if held(game, flight, now):
         status = FlightStatus.UNABLE_TO_TAKE_OFF
     elif flight.package.standby_since is None and waits(game, flight, now):
         status = FlightStatus.WAITING_FOR_LANDED

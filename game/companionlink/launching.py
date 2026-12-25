@@ -56,7 +56,7 @@ def due_flights(
         return []
     earliest = now - timedelta(seconds=OVERDUE_S)
     due: list[tuple[datetime, Flight]] = []
-    for flight in _waiting(game, in_progress, failed):
+    for flight in _waiting(game, now, in_progress, failed):
         start = _start(flight)
         if start is None or start > now:
             continue
@@ -83,7 +83,7 @@ def overdue_flights(
         return []
     earliest = now - timedelta(seconds=OVERDUE_S)
     overdue: list[Flight] = []
-    for flight in _waiting(game, in_progress, failed):
+    for flight in _waiting(game, now, in_progress, failed):
         start = _start(flight)
         if start is not None and start < earliest and not flight.waited:
             overdue.append(flight)
@@ -91,14 +91,14 @@ def overdue_flights(
 
 
 def _waiting(
-    game: Game, in_progress: set[Flight], failed: set[Flight]
+    game: Game, now: datetime, in_progress: set[Flight], failed: set[Flight]
 ) -> Iterator[Flight]:
     """The flights not launched, not being launched, not failed, not held at a
-    destroyed runway and not of a package on standby."""
+    destroyed runway at `now` and not of a package on standby."""
     for flight in _flights(game):
         if flight.launched or flight in in_progress or flight in failed:
             continue
-        if not held(game, flight):
+        if not held(game, flight, now):
             yield flight
 
 

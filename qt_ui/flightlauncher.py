@@ -465,7 +465,7 @@ class FlightLauncher(QObject):
         receiving = self._status is LinkStatus.RECEIVING
         now = LiveStateContext.clock().now()
         if game.live.following_own_mission:
-            self._release_held(game)
+            self._release_held(game, now)
             overdue = overdue_flights(game, now, self._in_progress, self._failed)
             if overdue:
                 self.overdue.emit(overdue)
@@ -588,12 +588,12 @@ class FlightLauncher(QObject):
         EventStream.put_nowait(GameUpdateEvents().update_flight(flight))
         self.made_way.emit(flight)
 
-    def _release_held(self, game: Game) -> None:
+    def _release_held(self, game: Game, now: Optional[datetime]) -> None:
         """Notes each flight held past its start in this mission whose runway is
-        repaired now: it is due, not overdue."""
+        repaired at `now`, the tick's one time: it is due, not overdue."""
         for told in list(self._told_held):
             mission, flight = told
-            if mission != game.live.current or flightstatus.held(game, flight):
+            if mission != game.live.current or flightstatus.held(game, flight, now):
                 continue
             self._told_held.discard(told)
             if flight.launched or flight.waited:

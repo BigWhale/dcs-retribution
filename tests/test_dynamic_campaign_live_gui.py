@@ -687,6 +687,47 @@ def test_held_flight_launches_when_the_runway_is_repaired(
     assert flight.flight_plan.startup_time() >= start + timedelta(minutes=63)
 
 
+@pytest.mark.parametrize("early", [1, 2, 3])
+def test_runway_repaired_during_a_tick(
+    at_destroyed_runway: Callable[..., tuple[Window, FlightLauncher]],
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    early: int,
+) -> None:
+    """The clock runs on during a tick, and the runway opens after its first `early`
+    looks at it: a flight held at one look is not overdue at the next."""
+    caplog.set_level(logging.INFO)
+    flight = plan_by_hand(game, 4)
+    later = threading.Event()
+    w, launcher = at_destroyed_runway(
+        flight, [later, event("state", state(game, 60, start=before_start(flight)))]
+    )
+    overdue: list[list[Flight]] = []
+    launcher.overdue.connect(overdue.append)
+    later.set()
+    w.wait_for(lambda: held_line(flight) in messages(caplog))
+
+    opens = game.live.cratered[flight.departure.name]
+    before = [opens - timedelta(milliseconds=1)] * early
+    monkeypatch.setattr(
+        LiveStateContext.clock(),
+        "now",
+        lambda wall=None: before.pop() if before else opens,
+    )
+    launcher.check()
+
+    assert overdue == []
+    assert flight in ato_flights(game)
+
+    before.clear()
+    launcher.check()
+    w.wait_for(lambda: len(commands.requests) == 1)
+
+    assert overdue == []
+
+
 def test_launch_now_refuses_held_flight(
     at_destroyed_runway: Callable[..., tuple[Window, FlightLauncher]],
     game: Game,
