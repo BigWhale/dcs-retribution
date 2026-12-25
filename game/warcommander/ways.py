@@ -37,10 +37,13 @@ TOWARDS_THE_ROAD = 250
 #: The road's direction at a place is taken this far before and behind it.
 DIRECTION_OVER = 1000
 
-#: No group goes by road with an enemy this near to the way.
+#: A group is where its order sends it from this distance.
+THERE_WITHIN = 1000
+
+#: No group is sent by road with an enemy this near to the way,
 ENEMY_NEAR_THE_WAY = 10000
-#: A way by road ends this far, along it, before the first place with an enemy near.
-STOP_BEFORE = 10000
+#: and one by road leaves it when an enemy is as near as this.
+ENEMY_TOO_NEAR = 8000
 #: A shorter way is not worth forming a column.
 SHORTEST_BY_ROAD = 10000
 #: The way is searched for enemies near it this far at a time.
@@ -176,28 +179,51 @@ def rest_of(route: Sequence[Point], place: Point) -> list[Point]:
     return [place.new_in_same_map(here.x, here.y), *(left or route[-1:])]
 
 
+def up_to(route: Sequence[Point], place: Point) -> list[Point]:
+    """The route as far as its nearest point to the place."""
+    end = _line(route).project(dcs_to_shapely_point(place))
+    return [route[0], *_cut(route, end)]
+
+
 def next_stretch(
-    route: Sequence[Point], enemies: Sequence[Point]
+    route: Sequence[Point], enemies: Sequence[Point], short_end_by_road: bool = False
 ) -> tuple[tuple[Point, ...], bool]:
     """The points of the next part of a route, without its start, and whether it goes
-    by road: as far as no enemy is near, if that is worth a column. Otherwise the whole
-    way goes off road."""
-    points, road = list(route[1:]), False
+    by road: as far as no enemy is near, if that is worth a column. Else it goes off
+    road to where a part begins that is clear and long enough, or that is clear to the
+    end; without one the whole way goes off road.
+
+    `short_end_by_road` allows the road also for less, if it is clear to the end."""
     length = _line(route).length
-    danger = _first_danger(route, enemies)
-    end = length if danger is None else danger - STOP_BEFORE
-    if end >= SHORTEST_BY_ROAD:
-        road = True
-        if danger is not None:
-            points = _cut(route, end)
-    return tuple(points[:MOST_POINTS]), road
+    for start, end in _clear_parts(route, enemies):
+        to_the_end = end == length
+        if start == 0:
+            if end >= SHORTEST_BY_ROAD or (to_the_end and short_end_by_road):
+                return tuple(_cut(route, end)[:MOST_POINTS]), True
+        elif to_the_end or end - start >= SHORTEST_BY_ROAD + THERE_WITHIN:
+            # So far into it that the group is in the clear when it is told to go on.
+            points = _cut(route, min(start + THERE_WITHIN, length))
+            return tuple(points[:MOST_POINTS]), False
+    return tuple(route[1 : MOST_POINTS + 1]), False
 
 
-def is_in_danger(route: Sequence[Point], enemies: Sequence[Point]) -> bool:
-    """Whether an enemy is too near to the way to go there by road."""
+def is_clear_ahead(route: Sequence[Point], enemies: Sequence[Point]) -> bool:
+    """Whether the next part of the route is long enough for the road, and clear."""
+    # No longer than needed: this is asked at every look.
+    ahead = SHORTEST_BY_ROAD + THERE_WITHIN
+    if _line(route).length < ahead:
+        return False
+    part = [route[0], *_cut(route, ahead)]
+    return not is_in_danger(part, enemies, ENEMY_NEAR_THE_WAY)
+
+
+def is_in_danger(
+    route: Sequence[Point], enemies: Sequence[Point], within: float = ENEMY_TOO_NEAR
+) -> bool:
+    """Whether an enemy is that near to the way."""
     if not enemies:
         return False
-    return bool(_line(route).distance(_points(enemies)) < ENEMY_NEAR_THE_WAY)
+    return bool(_line(route).distance(_points(enemies)) < within)
 
 
 def _off_the_road(front: FrontLine, progress: float, offset: float) -> Point:
@@ -219,15 +245,25 @@ def _has_room(
     )
 
 
-def _first_danger(route: Sequence[Point], enemies: Sequence[Point]) -> Optional[float]:
-    """How far along the route the first place with an enemy near is."""
-    if not is_in_danger(route, enemies):
-        return None
-    line, known = _line(route), _points(enemies)
-    for at in range(0, math.ceil(line.length), SEARCH_EVERY):
-        if line.interpolate(at).distance(known) < ENEMY_NEAR_THE_WAY:
-            return at
-    return line.length
+def _clear_parts(
+    route: Sequence[Point], enemies: Sequence[Point]
+) -> list[tuple[float, float]]:
+    """The parts of the route without an enemy near, each from and to how far along it."""
+    line = _line(route)
+    if not is_in_danger(route, enemies, ENEMY_NEAR_THE_WAY):
+        return [(0, line.length)]
+    known = _points(enemies)
+    parts = []
+    start = end = None
+    for at in [*range(0, math.ceil(line.length), SEARCH_EVERY), line.length]:
+        if line.interpolate(at).distance(known) >= ENEMY_NEAR_THE_WAY:
+            start, end = at if start is None else start, at
+        elif start is not None and end is not None:
+            parts.append((start, end))
+            start = end = None
+    if start is not None and end is not None:
+        parts.append((start, end))
+    return parts
 
 
 def _cut(route: Sequence[Point], length: float) -> list[Point]:

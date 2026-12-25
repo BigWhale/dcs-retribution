@@ -50,12 +50,15 @@ from game.warcommander.ways import (
     beside,
     clear_of_bases,
     direction_at,
+    is_clear_ahead,
     is_in_danger,
     lanes,
     next_stretch,
     place_for_group,
     point_at,
     rest_of,
+    THERE_WITHIN,
+    up_to,
 )
 
 if TYPE_CHECKING:
@@ -80,8 +83,6 @@ AWAY = frozenset({Tactic.SPEARHEAD, Tactic.WITHDRAW})
 
 #: A step goes this far on from the main body.
 STEP = 5000
-#: A group is where its order sends it from this distance.
-THERE_WITHIN = 1000
 #: The next step begins without those that are not there by now.
 STEP_WAITS = timedelta(minutes=20)
 #: Main bodies farther apart than this close up, until they are as near as that.
@@ -637,18 +638,22 @@ def _drive_along(
     fresh: bool,
 ) -> None:
     """Gives the group the next stretch of its route when it needs one: at the end of
-    the last, or when that goes by road and an enemy came near to it."""
+    the last, when that goes by road and an enemy came near to it, or when it goes off
+    road for an enemy that is gone."""
     order, place = group.wanted, _place(group)
     if not fresh and isinstance(order, Move) and not _is_there(group):
         if not order.road:
-            return
-        left = [place.new_in_same_map(x, y) for x, y in order.points]
-        if not is_in_danger(rest_of(left, place), enemies):
-            _leave_the_road_if_stuck(group, order, now)
-            return
+            if group.was_stuck or not is_clear_ahead(route, enemies):
+                return
+        else:
+            if not is_in_danger(up_to(route, _end_of(group, order)), enemies):
+                _leave_the_road_if_stuck(group, order, now)
+                return
     if place.distance_to_point(route[-1]) <= THERE_WITHIN:
         return
-    points, road = next_stretch(route, enemies)
+    # Off road it was sent to where the road is clear, if only for a short rest.
+    came_off_road = not fresh and isinstance(order, Move) and not order.road
+    points, road = next_stretch(route, enemies, short_end_by_road=came_off_road)
     _order(group, Move(tuple((p.x, p.y) for p in points), road), now)
 
 
@@ -661,6 +666,7 @@ def _leave_the_road_if_stuck(group: BattleGroup, order: Move, now: datetime) -> 
     if place.distance_to_point(group.wanted_from) < STUCK_WITHIN:
         log.info(f"Army: {group.name} is stuck on the road and leaves it")
         _order(group, replace(order, road=False), now)
+        group.was_stuck = True
     else:
         group.wanted_since, group.wanted_from = now, place
 
@@ -671,6 +677,7 @@ def _order(group: BattleGroup, order: GroupOrder, now: datetime) -> None:
     group.wanted = order
     group.wanted_since = now
     group.wanted_from = group.place
+    group.was_stuck = False
 
 
 def _move_to(place: Point) -> Move:

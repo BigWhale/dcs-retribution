@@ -134,6 +134,8 @@ class BattleGroup:
     #: ten minutes that it has moved on.
     wanted_since: Optional[datetime] = None
     wanted_from: Optional[Point] = None
+    #: Whether that order is off road because its column was stuck.
+    was_stuck: bool = False
 
     @property
     def front(self) -> Optional[FrontLine]:

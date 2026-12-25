@@ -520,7 +520,7 @@ def test_spearhead_goes_by_road(game: Game, player: Player) -> None:
     assert order.road
     route = LineString([(p.x, p.y) for p in front.points])
     assert all(route.distance(XY(*point)) < 1 for point in order.points)
-    # The way by road ends 10 km before the first place with an enemy within 10 km.
+    # The way by road ends at the first place with an enemy within 10 km.
     left = abs(front.progress_of(base) - front.progress_of(end_of(game, order))) / KM
     danger = next(
         km / 4
@@ -528,12 +528,46 @@ def test_spearhead_goes_by_road(game: Game, player: Player) -> None:
         if km_apart(point_at(front, from_own_base(game, player, length - km / 4)), base)
         < 10
     )
-    assert left == pytest.approx(danger + 10, abs=0.6)
+    assert left == pytest.approx(danger, abs=0.6)
 
     assert order_at(left + 3, 9) == order
     last = order_at(left + 0.5, 12)
     assert not last.road
     assert km_apart(end_of(game, last), base) < 0.01
+
+
+@pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
+def test_spearhead_takes_the_road_behind_an_enemy(game: Game, player: Player) -> None:
+    alone, *_ = tanks(game, 10, 0, 0, player=player)
+    tanks(game, 0, 0, 0, player=player.opponent)
+    front = the_front(game)
+    at = lambda km: from_own_base(game, player, km)
+    side = 1 if player.is_blue else 2
+
+    def order_at(place: float | Point, minute: int, sam_km: Optional[float]) -> Move:
+        sam = []
+        if sam_km is not None:
+            site = enemies_at("SAM", 1, point_at(front, at(sam_km)), UnitClass.LAUNCHER)
+            sam = [replace(u, side=side) for u in site]
+        order = check(game, {alone: place}, minute, sam)[alone]
+        assert isinstance(order, Move)
+        return order
+
+    around = order_at(at(20), 0, 22)
+    assert not around.road
+    clear = end_of(game, around)
+    assert 10 < km_apart(clear, point_at(front, at(22))) < 12
+    assert order_at(at(24), 12, 22) == around
+
+    # Told to go on a little before the end, as a group never stands right on it.
+    before = front.progress_of(clear) - (900 if player.is_blue else -900)
+    by_road = order_at(before, 40, 22)
+    assert by_road.road
+    # An enemy that comes a little nearer changes nothing, one on the way does.
+    assert order_at(before, 41, 23) == by_road
+    assert not order_at(before, 42, 36).road
+    # It is gone: back to the road at once.
+    assert order_at(before, 43, None).road
 
 
 def test_stuck_column_leaves_the_road(game: Game) -> None:
