@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from dcs.vehicles import AirDefence
 
 from game.ato.flighttype import FlightType
 from game.companionlink.snapshot import LiveSnapshot, LiveUnit
@@ -18,6 +19,15 @@ from game.warcommander.needs import NeedKind, find_needs
 from game.warcommander.report import answer_schema, system_text, write_report
 from game.warcommander.supply import replace_lost
 from tests.conftest import plan_by_hand
+from tests.warcommander.sites import (
+    PATRIOT,
+    SA_2,
+    SA_6,
+    SA_10,
+    SA_11,
+    build_sites,
+    lose,
+)
 from tests.warcommander.test_decide import (
     blue_squadron,
     clock,
@@ -182,6 +192,55 @@ def test_report(game: Game) -> None:
     assert any("tried 13:10: not destroyed, 3 of 8 lost" in line for line in offered)
 
 
+def test_report_tells_a_sites_condition(game: Game) -> None:
+    def told(player: Player) -> list[str]:
+        report = write_report(
+            game, player, clock(game, 0), Menu([], 0), in_the_air(game), launching=()
+        )
+        return part(report, "ENEMY AIR DEFENCES AND TARGETS")
+
+    def line_of(site: SamGroundObject) -> str:
+        """Its line up to what it covers."""
+        [line] = [line for line in red if line.startswith(f"  {site.name} at ")]
+        head = f"  {site.name} at {site.control_point.name}, "
+        assert line.startswith(head)
+        return line.removeprefix(head).split(" | covers ")[0]
+
+    sites = build_sites(game, Player.RED, SA_2, SA_2, SA_10, SA_11, SA_6)
+    sa_2, whole, sa_10, sa_11, sa_6 = sites
+    lose(sa_2, AirDefence.p_19_s_125_sr)
+    lose(sa_2, AirDefence.S_75M_Volhov, 4)
+    lose(sa_10, AirDefence.S_300PS_40B6MD_sr_19J6, 1)
+    lose(sa_10, AirDefence.S_300PS_5P85C_ln, 3)
+    lose(sa_11, AirDefence.SA_11_Buk_SR_9S18M1)
+    lose(sa_11, AirDefence.SA_11_Buk_CC_9S470M1)
+    lose(sa_11, AirDefence.SA_11_Buk_LN_9A310M1, 1)
+    lose(sa_6, AirDefence.Kub_1S91_str)
+    [patriot] = build_sites(game, Player.BLUE, PATRIOT)
+    lose(patriot, AirDefence.Patriot_str, 1)
+
+    red = told(Player.BLUE)
+
+    assert line_of(sa_2) == (
+        'SA-2 S-75 "Guideline" LN, reaches 5 NM (23 when whole): no search radar'
+        " | left: 1 of 1 track radar, 2 of 6 launchers, 5 of 10 units"
+    )
+    assert line_of(whole) == 'SA-2 S-75 "Guideline" LN, reaches 23 NM'
+    assert line_of(sa_10).endswith(
+        ", reaches 65 NM | left: 1 of 1 track radar, 1 of 2 search radars, "
+        "3 of 6 launchers, 6 of 10 units"
+    )
+    assert line_of(sa_11).endswith(
+        ", reaches 27 NM: no search radar, no command post"
+        " | left: 3 of 4 launchers, each with its own radar, 5 of 8 units"
+    )
+    [base] = [t for t in red if t.startswith(f"  At {sa_6.control_point.name}: ")]
+    left = "(no radar, left: 4 of 4 launchers, 5 of 6 units)"
+    assert f"{sa_6.name} {left}" in base
+    [line] = [t for t in told(Player.RED) if t.startswith(f"  {patriot.name} at ")]
+    assert " NM | left: 1 of 2 radars, 8 of 8 launchers, 14 of 15 units" in line
+
+
 @pytest.mark.parametrize("task", [FlightType.SEAD_ESCORT, FlightType.SEAD_SWEEP])
 def test_report_counts_sead_squadrons(game: Game, task: FlightType) -> None:
     disband_all(game)
@@ -324,3 +383,8 @@ def test_system_text_tells_of_replacements() -> None:
     text = " ".join(system_text().split())
     assert "do not come back" not in text
     assert "STRIKE on a factory slows the enemy's replacements" in text
+
+
+def test_system_text_tells_of_radars() -> None:
+    text = " ".join(system_text().split())
+    assert "Without a living track radar its launchers cannot shoot" in text

@@ -34,6 +34,7 @@ from game.theater.theatergroundobject import (
     TheaterGroundObject,
 )
 from game.transfers import MultiGroupTransport
+from game.warcommander.condition import what_is_left, what_is_missing
 from game.warcommander.contacts import Incursion, types_of
 from game.warcommander.intercept import cap_on_it
 from game.warcommander.limit import aircraft_committed, has_begun, limit_of
@@ -404,21 +405,27 @@ class _Report:
         return parts
 
     def _targets(self) -> list[str]:
-        """The air defences that can shoot, each with all it covers; then the other
-        targets by the base they belong to, and those under way."""
+        """The air defences that can shoot, each with its condition and all it covers;
+        then the other targets by the base they belong to, and those under way."""
         names = {need.key: need.target.name for need in self.needs}
         lines = []
         #: The names by base and what they are.
         others: dict[str, dict[str, list[str]]] = {}
 
-        def add(target: TheaterGroundObject, what: str) -> None:
+        def add(target: TheaterGroundObject, what: str, state: str = "") -> None:
             at_base = others.setdefault(target.control_point.name, {})
-            at_base.setdefault(what, []).append(target.name)
+            name = f"{target.name} ({state})" if state else target.name
+            at_base.setdefault(what, []).append(name)
 
         for site, need, bases in self.sites:
             reach = site.max_threat_range()
+            missing, left = what_is_missing(site), what_is_left(site)
             if not reach:
-                add(site, "Ship" if isinstance(site, NavalGroundObject) else str(site))
+                add(
+                    site,
+                    "Ship" if isinstance(site, NavalGroundObject) else str(site),
+                    ", ".join(filter(None, (missing, left))),
+                )
                 continue
             covered = [
                 f"{cp.name} (ours)" if cp.captured is self.player else cp.name
@@ -429,7 +436,15 @@ class _Report:
             if opens:
                 covered.append(target_names(opens, names))
             line = f"{site.name} at {site.control_point.name}, {_weapon(site)}, "
-            line += f"reaches {reach.nautical_miles:.0f} NM"
+            miles = f"{reach.nautical_miles:.0f}"
+            line += f"reaches {miles} NM"
+            whole = f"{site.max_threat_range(whole=True).nautical_miles:.0f}"
+            if whole != miles:
+                line += f" ({whole} when whole)"
+            if missing:
+                line += f": {missing}"
+            if left:
+                line += f" | {left}"
             if covered:
                 line += f" | covers {', '.join(covered)}"
             lines.append(line)

@@ -7,6 +7,7 @@ from collections import Counter
 from typing import Any
 
 import pytest
+from dcs.vehicles import AirDefence
 
 from game.ato.flight import Flight
 from game.ato.flighttype import FlightType
@@ -16,7 +17,7 @@ from game.theater import Player
 from game.warcommander import menu as menu_module
 from game.warcommander.limit import ai_aircraft, aircraft_committed
 from game.warcommander.menu import Menu, MenuLine, Verb, build_menu, target_names
-from game.warcommander.needs import NeedKind, find_needs
+from game.warcommander.needs import NeedKey, NeedKind, find_needs
 from game.warcommander.planner import (
     PackagePlanner,
     Size,
@@ -26,6 +27,7 @@ from game.warcommander.planner import (
 )
 from game.warcommander.report import write_report
 from tests.conftest import plan_by_hand, squadrons
+from tests.warcommander.sites import SA_2, build_sites, lose
 from tests.warcommander.test_decide import (
     blue_squadron,
     clock,
@@ -248,6 +250,27 @@ def test_menu_names_what_else_reaches_a_site(game: Game) -> None:
         [text] = [t for t in texts if t.startswith(f"DEAD {one.target.name} ")]
         [under] = [p for p in text.split(" | ") if p.startswith("also under ")]
         assert other.target.name in under and one.target.name not in under
+
+
+def test_menu_tells_a_sites_condition(game: Game) -> None:
+    game.settings.commander_limit_blue = 200
+    only(game, NeedKind.DEAD)
+    damaged, whole = build_sites(game, Player.RED, SA_2, SA_2)
+    lose(damaged, AirDefence.p_19_s_125_sr)
+    lose(damaged, AirDefence.S_75M_Volhov, 4)
+    key = NeedKey(NeedKind.DEAD, str(damaged.id))
+    side(game).general.attempts[key] = ["13:10: not destroyed, 2 of 4 lost"]
+
+    lines = [line.text.split(" | ") for line in menu_of(game).lines]
+
+    [parts] = [line for line in lines if line[0] == f"DEAD {damaged.name}"]
+    start = parts.index("no search radar")
+    assert parts[start + 1 : start + 3] == [
+        "left: 1 of 1 track radar, 2 of 6 launchers, 5 of 10 units",
+        "tried 13:10: not destroyed, 2 of 4 lost",
+    ]
+    [parts] = [line for line in lines if line[0] == f"DEAD {whole.name}"]
+    assert not [p for p in parts if p.startswith(("no ", "left:"))]
 
 
 def test_menu_stops_trying(game: Game, monkeypatch: pytest.MonkeyPatch) -> None:

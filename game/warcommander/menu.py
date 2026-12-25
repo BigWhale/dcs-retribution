@@ -38,7 +38,12 @@ from enum import Enum, auto
 from typing import Optional, TYPE_CHECKING
 
 from game.theater import Player
-from game.theater.theatergroundobject import IadsGroundObject, NavalGroundObject
+from game.theater.theatergroundobject import (
+    IadsGroundObject,
+    NavalGroundObject,
+    TheaterGroundObject,
+)
+from game.warcommander.condition import what_is_left, what_is_missing
 from game.warcommander.contacts import Drone, Incursion, known_drones, types_of_units
 from game.warcommander.decide import in_order
 from game.warcommander.intercept import (
@@ -487,6 +492,9 @@ def _plan_text(
         ]
         if others:
             parts.append(f"also under {', '.join(others)}")
+    if need.key.kind is NeedKind.DEAD and isinstance(need.target, TheaterGroundObject):
+        condition = what_is_missing(need.target), what_is_left(need.target)
+        parts += [part for part in condition if part]
     attempts = game.war.side(player).general.attempts.get(need.key, [])
     parts += [f"tried {attempt}" for attempt in attempts]
     if size is Size.LIGHT:
