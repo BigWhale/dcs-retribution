@@ -98,6 +98,9 @@ def test_full_strength_by_setting(saved_games: Path) -> None:
     game = a_game()
     game.settings.battle_groups_red = 4
     begin(game)
+    # The starting groups count, whatever the setting becomes later.
+    game.settings.battle_groups_red = 6
+    game.settings.battle_groups_blue = 1
     fronts = list(base(game, "Bindersleben").front_lines.values())
     assert [full_strength(front, RED) for front in fronts] == [40, 40]
     assert [full_strength(front, BLUE) for front in fronts] == [30, 30]

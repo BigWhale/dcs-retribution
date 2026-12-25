@@ -42,10 +42,7 @@ def full_strength(front: FrontLine, player: Player) -> int:
     its starting groups, and fewer with the ammo depot buildings of its base that are
     dead."""
     base = front.control_point_friendly_to(player)
-    settings = base.coalition.game.settings
-    groups = (
-        settings.battle_groups_blue if player.is_blue else settings.battle_groups_red
-    )
+    groups = base.coalition.game.war.army.groups_at_start[player]
     depots = base.total_ammo_depots_count
     dead = 1 - base.active_ammo_depots_count / depots if depots else 0.0
     return round(GROUP_SIZE * groups * (1 - LOST_WITHOUT_AMMO * dead))

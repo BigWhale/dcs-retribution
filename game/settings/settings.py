@@ -949,8 +949,8 @@ class Settings:
         max=6,
         detail=(
             "Dynamic campaigns only. How many battle groups of 10 vehicles the side has "
-            "at each of its fronts when the campaign begins. Changing it later only "
-            "changes how many vehicles its fronts are kept at."
+            "at each of its fronts when the campaign begins. Changing it later does "
+            "nothing."
         ),
     )
     battle_groups_red: int = bounded_int_option(

@@ -216,6 +216,11 @@ class Army:
     groups: list[BattleGroup] = field(default_factory=list)
     #: Whether the starting armies were made.
     raised: bool = False
+    #: The battle groups that each side got at each of its fronts then; 0 for a side
+    #: without an army.
+    groups_at_start: dict[Player, int] = field(
+        default_factory=lambda: {Player.BLUE: 0, Player.RED: 0}
+    )
     #: By the ids of blue's and of red's base.
     fronts: dict[tuple[UUID, UUID], FrontState] = field(default_factory=dict)
     #: By the drone's DCS group, in the mission below.
@@ -247,6 +252,7 @@ class Army:
                     f"{player.name.lower()} has no army"
                 )
                 continue
+            self.groups_at_start[player] = count
             for base in game.theater.control_points_for(player):
                 if base.has_frontline:
                     self._raise_at(base, player, faction, count)
