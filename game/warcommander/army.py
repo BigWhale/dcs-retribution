@@ -5,6 +5,10 @@ groups of its setting (`battle_groups_blue`, `battle_groups_red`) and one suppor
 (`Army.raise_armies`). Their vehicles count in the armor of the group's `home`; what
 the base has beyond them is its reserve.
 
+When a base falls, its groups leave for their side's nearest base (`Army.leave`), and
+the groups that took it move in and get a front (`Army.settle_in`). At every step the
+vehicles that a base's groups have are part of its armor.
+
 The army is saved with the game. A group therefore names its front by the two bases,
 as front lines come and go with captures. So does the state of a front (`FrontState`),
 which the staff keeps (`staff.py`).
@@ -14,18 +18,20 @@ from __future__ import annotations
 
 import logging
 import random
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
+from itertools import pairwise
 from statistics import median
 from typing import Any, Optional, TYPE_CHECKING, Union
 from uuid import UUID
 
 from game.data.units import UnitClass
 from game.theater.player import Player
-from game.warcommander.tactics import Tactic, WEIGHTS, weight
+from game.warcommander.tactics import odds_of, Tactic, WEIGHTS, weight
+from game.warcommander.ways import clear_of_bases
 
 if TYPE_CHECKING:
     from dcs.mapping import Point
@@ -43,6 +49,11 @@ GROUP_SIZE = 10
 SMALLEST_GROUP = 3
 #: The artillery, and as many air-defence vehicles, of a support group at the start.
 SUPPORT_OF_EACH_KIND = 3
+#: From this distance a group is at the base that its side took.
+AT_THE_BASE = 15000
+
+#: Groups with these tactics are away from the main body.
+AWAY = frozenset({Tactic.SPEARHEAD, Tactic.WITHDRAW})
 
 FIGHTING = frozenset(WEIGHTS)
 ARTILLERY = frozenset({UnitClass.ARTILLERY})
@@ -247,7 +258,11 @@ class Army:
         return [g for g in self._of_front(front, player) if not g.support]
 
     def support_at(self, front: FrontLine, player: Player) -> Optional[BattleGroup]:
-        return next((g for g in self._of_front(front, player) if g.support), None)
+        """The side's support group of the front; one that is there before one on its
+        way."""
+        groups = [g for g in self._of_front(front, player) if g.support]
+        there = [g for g in groups if g.arrived]
+        return next(iter(there or groups), None)
 
     def _of_front(self, front: FrontLine, player: Player) -> list[BattleGroup]:
         return [g for g in self.groups if g.player is player and g.front == front]
@@ -272,15 +287,21 @@ class Army:
     def join_small(self) -> None:
         """Puts the units of each battle group that got too small into the nearest
         other one of its front, if there is one. One on its way joins only another on
-        its way. The units stay in their DCS groups."""
+        its way. Support groups that came to the same front become one. The units stay
+        in their DCS groups."""
         for group in list(self.groups):
             front = group.front
-            if group.support or front is None or group.fighting_units >= SMALLEST_GROUP:
+            if front is None:
+                continue
+            if group.support:
+                first = self.support_at(front, group.player)
+                others = [first] if first and first.arrived and group.arrived else []
+            elif group.fighting_units < SMALLEST_GROUP:
+                others = self.at_front(front, group.player)
+            else:
                 continue
             others = [
-                g
-                for g in self.at_front(front, group.player)
-                if g is not group and g.arrived == group.arrived
+                g for g in others if g is not group and g.arrived == group.arrived
             ]
             if not others:
                 continue
@@ -289,11 +310,145 @@ class Army:
             self.groups.remove(group)
             log.info(f"Army: {group.name} joined {nearest.name}")
 
+    def leave(self, game: Game, cp: ControlPoint) -> None:
+        """The base falls, and still belongs to its old side: its groups drive to the
+        nearest connected base of theirs. Without one they fight on where they are,
+        lost to the army. The base's reserve is lost, too."""
+        bases = [b for b in cp.connected_points if b.captured is cp.captured]
+        goal = min(bases, key=lambda b: _length(cp.convoy_route_to(b)), default=None)
+        for group in self._with_home(cp):
+            if goal is None:
+                self.groups.remove(group)
+                for unit in group.units:
+                    game.live.name_map.front_line_units.pop(unit.name, None)
+                log.info(f"Army: {group.name} is cut off at {cp.name}")
+                continue
+            group.enemy = None
+            group.way = _continued(group.way, cp.convoy_route_to(goal))
+            group.arrived = False
+            _begin_anew(group)
+            _move_home(game, group, goal)
+            log.info(f"Army: {group.name} goes to {goal.name}")
+        cp.base.armor.clear()
+
+    def settle_in(
+        self, game: Game, captured: Sequence[ControlPoint]
+    ) -> set[ControlPoint]:
+        """After the bases changed hands: the groups that fought for them move in, every
+        group without a front gets one, and the lines of the new fronts start from where
+        the groups are. The bases whose numbers changed."""
+        changed = set(captured)
+        # A front that was there before between the same bases is another one now.
+        ids = {cp.id for cp in captured}
+        self.fronts = {
+            bases: state
+            for bases, state in self.fronts.items()
+            if ids.isdisjoint(bases)
+        }
+        waiting = [g for g in self.groups if g.front is None]
+        for cp in captured:
+            takers = [g.name for g in waiting if g.enemy is cp and _is_at(g, cp)]
+            log.info(
+                f"Army: {cp.name} taken"
+                + (f" by {', '.join(takers)}" if takers else "")
+            )
+        # Those who fled come first, as the odds of the others depend on them, and the
+        # support last, as it goes with a battle group of its old front.
+        waiting.sort(key=lambda g: (g.support, g.enemy is not None))
+        led_to: dict[_Front, _Front] = {}
+        for group in waiting:
+            before = (group.home, group.enemy)
+            changed.add(group.home)
+            leader = led_to.get(before) if group.support else None
+            self._find_a_front(game, group, leader)
+            if not group.support:
+                led_to.setdefault(before, (group.home, group.enemy))
+            changed.add(group.home)
+        for cp in captured:
+            for front in cp.front_lines.values():
+                front.live_progress = line_between_armies(front)
+                front.update_position()
+        return changed
+
+    def _find_a_front(
+        self, game: Game, group: BattleGroup, leader: Optional[_Front]
+    ) -> None:
+        """Gives the group the front of its leader, else the one with the worst odds at
+        the nearest own base that has any, and the way there. That base becomes its
+        home. A group whose enemy base was taken starts from that one."""
+        taken = group.enemy
+        group.arrived = False
+        if taken is not None:
+            if _is_at(group, taken):
+                group.way = ()
+                group.arrived = True
+            else:
+                leg = group.home.convoy_route_to(taken)
+                group.way = _continued(group.way, leg)
+            _move_home(game, group, taken)
+            group.enemy = None
+        path = _path_to_a_front(group.home)
+        for a, b in pairwise(path):
+            group.way = _continued(group.way, a.convoy_route_to(b))
+            group.arrived = False
+        if len(path) > 1:
+            _move_home(game, group, path[-1])
+        enemies = list(group.home.front_lines)
+        if leader is not None and leader[1] in enemies:
+            group.enemy = leader[1]
+        elif enemies:
+            group.enemy = min(
+                enemies, key=lambda e: self._need_at(group.home, e, group.player)
+            )
+        _begin_anew(group)
+        if not group.arrived and (taken is not None or len(path) > 1):
+            log.info(f"Army: {group.name} goes to {group.home.name}")
+
+    def _need_at(
+        self, home: ControlPoint, enemy: ControlPoint, player: Player
+    ) -> tuple[float, float, float]:
+        """The lowest for the front with the worst odds for the side, those on their way
+        there included; of two the same, for the one with more enemies."""
+        front = home.front_line_with(enemy)
+        ours, theirs = (
+            sum(g.strength for g in self.at_front(front, side))
+            for side in (player, player.opponent)
+        )
+        return odds_of(ours, theirs), -theirs, ours
+
     def written(self) -> None:
         """A mission was written from the army: each group is one DCS group in it."""
         for group in self.groups:
             for unit in group.units:
                 unit.dcs_group = group.name
+
+
+def main_body(front: FrontLine, player: Player) -> Optional[float]:
+    """Where the side's main body is on the front's route: the median of its battle
+    groups there, without those that spearhead or withdraw unless there are no others.
+    None when it has none."""
+    army = front.coalition.game.war.army
+    places = [
+        (group.tactic, front.progress_of(place))
+        for group in army.at_front(front, player)
+        if group.arrived and (place := group.place) is not None
+    ]
+    steady = [progress for tactic, progress in places if tactic not in AWAY]
+    counted = steady or [progress for _, progress in places]
+    return median(counted) if counted else None
+
+
+def line_between_armies(front: FrontLine) -> Optional[float]:
+    """The middle between both main bodies, or where the only one is; None without
+    any."""
+    bodies = [
+        body
+        for player in (Player.BLUE, Player.RED)
+        if (body := main_body(front, player)) is not None
+    ]
+    if not bodies:
+        return None
+    return clear_of_bases(front, sum(bodies) / len(bodies))
 
 
 def middle_of(places: Sequence[Point]) -> Optional[Point]:
@@ -303,6 +458,61 @@ def middle_of(places: Sequence[Point]) -> Optional[Point]:
     return places[0].new_in_same_map(
         median(p.x for p in places), median(p.y for p in places)
     )
+
+
+#: A front as a group names it: its own base and the enemy's.
+_Front = tuple["ControlPoint", Optional["ControlPoint"]]
+
+
+def _begin_anew(group: BattleGroup) -> None:
+    """At another front nothing of what the group did holds. Its duty is one that the
+    staff does not give it next, as it keeps an order only while the duty stays."""
+    group.tactic, group.target = Tactic.LINE, None
+    group.duty = Duty.WAY if group.arrived else Duty.HOLD
+
+
+def _move_home(game: Game, group: BattleGroup, to: ControlPoint) -> None:
+    """The group belongs to that base from now on, and its vehicles count there."""
+    vehicles = Counter(u.unit_type for u in group.units)
+    group.home.base.commit_losses(vehicles)
+    to.base.commission_units(vehicles)
+    group.home = to
+    game.live.name_map.set_home((u.name for u in group.units), to)
+
+
+def _path_to_a_front(base: ControlPoint) -> list[ControlPoint]:
+    """The own bases by road from this one to the nearest with a front, both included;
+    empty when there is none."""
+    paths = deque([[base]])
+    seen = {base}
+    while paths:
+        path = paths.popleft()
+        if path[-1].has_frontline:
+            return path
+        for cp in path[-1].connected_points:
+            if cp not in seen and cp.captured is base.captured:
+                seen.add(cp)
+                paths.append([*path, cp])
+    return []
+
+
+def _continued(way: Sequence[Point], leg: Sequence[Point]) -> tuple[Point, ...]:
+    """The way with the road to the next base after it. When that is the road it came
+    by, the group turns round where it is."""
+    if tuple(way[-len(leg) :]) == tuple(reversed(leg)):
+        return tuple(leg)
+    if way and way[-1] == leg[0]:
+        leg = leg[1:]
+    return (*way, *leg)
+
+
+def _length(route: Sequence[Point]) -> float:
+    return sum(a.distance_to_point(b) for a, b in pairwise(route))
+
+
+def _is_at(group: BattleGroup, base: ControlPoint) -> bool:
+    place = group.place
+    return place is not None and place.distance_to_point(base.position) <= AT_THE_BASE
 
 
 class _Pool:

@@ -198,6 +198,8 @@ class QBaseMenu2(QDialog):
             )
             mrp = MissionResultsProcessor(self.game_model.game)
             mrp.redeploy_units(self.cp)
+            if mrp.game.dynamic_campaign:
+                mrp.game.war.army.settle_in(mrp.game, [self.cp])
         # Reinitialized ground planners and the like. The ATO needs to be reset because
         # missions planned against the flipped base (or killed carrier) are no longer valid.
         self.game_model.game.initialize_turn(events)

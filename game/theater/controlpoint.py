@@ -923,6 +923,10 @@ class ControlPoint(MissionTarget, SidcDescribable, ABC):
         )
 
     def retreat_ground_units(self, game: Game) -> None:
+        if game.dynamic_campaign:
+            game.war.army.leave(game, self)
+            return
+
         # When there are multiple valid destinations, deliver units to whichever
         # base is least defended first. The closest approximation of unit
         # strength we have is price

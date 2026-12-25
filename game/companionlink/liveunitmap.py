@@ -14,7 +14,7 @@ from __future__ import annotations
 import itertools
 import math
 from dataclasses import dataclass
-from typing import Optional, Sequence, TYPE_CHECKING, cast
+from typing import Iterable, Optional, Sequence, TYPE_CHECKING, cast
 
 from dcs.triggers import TriggerZone, TriggerZoneQuadPoint
 from dcs.unit import Unit
@@ -24,6 +24,7 @@ from game.ato.flight import Flight
 from game.unitmap import (
     AirliftUnits,
     FlyingUnit,
+    FrontLineUnit,
     SceneryObjectMapping,
     TheaterUnitMapping,
     UnitMap,
@@ -31,6 +32,7 @@ from game.unitmap import (
 
 if TYPE_CHECKING:
     from game import Game
+    from game.theater import ControlPoint
 
 #: How far from a scenery circle's centre an object still counts as in it:
 #: DCS reports an object's origin, which need not be the zone's centre.
@@ -121,6 +123,14 @@ class LiveUnitMap(UnitMap):
                 )
             )
             self.airlifts[name] = AirliftUnits(cargo, transfer)
+
+    def set_home(self, names: Iterable[str], cp: ControlPoint) -> None:
+        """These units of battle groups belong to that base now: it loses them when
+        they die."""
+        for name in names:
+            unit = self.front_line_units.get(name)
+            if unit is not None:
+                self.front_line_units[name] = FrontLineUnit(unit.unit_type, cp)
 
     def flight_units(self, flight: Flight) -> list[str]:
         """The unit names mapped to `flight`."""

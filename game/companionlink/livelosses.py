@@ -32,7 +32,8 @@ or what a capture deleted from it, change nothing.
 
 The dead leave their battle groups, and a group that got too small joins another
 (`game.warcommander.army`). Losses move no front line: it stands between the armies,
-where the staff finds them (`game.warcommander.staff`).
+where the staff finds them (`game.warcommander.staff`). After a capture the groups of
+both sides get other bases and fronts, once all deaths of the batch are counted.
 
 The units a capture deleted are noted for removal from the mission
 (`game.companionlink.captures`). A launched flight whose every
@@ -258,6 +259,9 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
     # battle groups, so both have to go down together.
     game.war.army.forget(dead)
     MissionResultsProcessor(game).commit_live(debriefing, events)
+    if captured:
+        moved = game.war.army.settle_in(game, captured)
+        game.refresh_motorpools(*moved, events=events)
     game.war.army.join_small()
     record.deleted_units.update(n for n, u in at_captured.items() if is_deleted(u))
     if captured:

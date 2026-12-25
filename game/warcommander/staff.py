@@ -17,7 +17,6 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import cached_property, lru_cache
-from statistics import median
 from typing import Optional, TYPE_CHECKING
 
 from dcs.mapping import Point
@@ -33,6 +32,8 @@ from game.warcommander.army import (
     Fire,
     FrontState,
     GroupOrder,
+    line_between_armies,
+    main_body,
     middle_of,
     Move,
     Tactic,
@@ -50,7 +51,6 @@ from game.warcommander.tactics import (
 from game.warcommander.ways import (
     between,
     beside,
-    clear_of_bases,
     direction_at,
     is_clear_ahead,
     is_in_danger,
@@ -79,9 +79,6 @@ TOLD_AFTER = 1000
 LOGGED_AFTER = 5000
 #: How far back the history of a front's line goes.
 HISTORY = timedelta(hours=1)
-
-#: Groups with these tactics are away from the main body.
-AWAY = frozenset({Tactic.SPEARHEAD, Tactic.WITHDRAW})
 
 #: A step goes this far on from the main body.
 STEP = 5000
@@ -134,21 +131,6 @@ def follow(
     }
 
 
-def main_body(front: FrontLine, player: Player) -> Optional[float]:
-    """Where the side's main body is on the front's route: the median of its battle
-    groups there, without those that spearhead or withdraw unless there are no others.
-    None when it has none."""
-    army = front.coalition.game.war.army
-    places = [
-        (group.tactic, front.progress_of(place))
-        for group in army.at_front(front, player)
-        if group.arrived and (place := group.place) is not None
-    ]
-    steady = [progress for tactic, progress in places if tactic not in AWAY]
-    counted = steady or [progress for _, progress in places]
-    return median(counted) if counted else None
-
-
 def _note_places(game: Game, snapshot: LiveSnapshot) -> None:
     dead = game.live.dead
     seen = {u.name: u for u in snapshot.units if u.name not in dead}
@@ -198,7 +180,7 @@ def _follow_line(
     if state is None:
         start = front.progress_of(front.position)
         state = FrontState(start, history=[], steps={}, cas_at=start, logged=start)
-    line = _line_between_armies(front)
+    line = line_between_armies(front)
     if line is not None and abs(line - state.line) >= TOLD_AFTER:
         state.line = line
     # Nor what came later than now: a mission written again from a save goes back.
@@ -215,19 +197,6 @@ def _follow_line(
         events.update_front_line(front)
     _log_line(front, state)
     return state
-
-
-def _line_between_armies(front: FrontLine) -> Optional[float]:
-    """The middle between both main bodies, or where the only one is; None without
-    any."""
-    bodies = [
-        body
-        for player in (Player.BLUE, Player.RED)
-        if (body := main_body(front, player)) is not None
-    ]
-    if not bodies:
-        return None
-    return clear_of_bases(front, sum(bodies) / len(bodies))
 
 
 def _log_line(front: FrontLine, state: FrontState) -> None:

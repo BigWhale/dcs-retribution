@@ -73,6 +73,7 @@ from game.missiongenerator.companionmarker import add_mission_marker
 from game.ground_forces.ai_ground_planner import reserve_armor_for
 from game.missiongenerator.motorpoolpopulator import motorpools_at
 from game.sim.missionsimulation import MissionSimulation
+from game.sim.gameupdateevents import GameUpdateEvents
 from game.squadrons import Pilot, Squadron
 from game.squadrons.pilot import PilotStatus
 from game.theater import (
@@ -86,8 +87,12 @@ from game.theater import (
 )
 from game.transfers import CargoShip, Convoy, TransferOrder
 from game.unitmap import FrontLineUnit, SceneryObjectMapping
+from game.warcommander.army import BattleGroup, Duty, Move
 from game.warcommander.industry import note_start
 from game.warcommander.limit import ai_aircraft
+from game.warcommander.staff import command, follow
+from game.warcommander.tactics import Tactic
+from game.warcommander.ways import point_at
 from qt_ui.dialogs import planning_locked
 from tests.conftest import (
     generate_starting_mission,
@@ -98,6 +103,10 @@ from tests.conftest import (
 )
 
 CAMPAIGN = Path("resources/campaigns/golan_heights_lite.yaml")
+#: Fulda and Schweinfurt, blue, have a front each with Bindersleben, red. Behind that
+#: are Obermehler, 45 km by road and connected to nothing else, and Allstedt, 63 km,
+#: which is connected to Merseburg.
+FULDA_GAP = Path("resources/campaigns/fulda_gap_1985.yaml")
 
 
 @dataclass
@@ -2067,3 +2076,270 @@ def test_army_losses(live: Live) -> None:
     # All that is in a group is in the armor still.
     for unit_type, count in army.count_at(group.home).items():
         assert armor[unit_type] >= count
+
+
+# Captures: the armies move in and out.
+
+
+@pytest.fixture
+def war(saved_games: Path, tmp_path: Path) -> Game:
+    """Fulda Gap with its mission followed, and no reserve anywhere."""
+    game = new_game(dynamic=True, squadrons_start_full=True, campaign_file=FULDA_GAP)
+    game.pass_turn(no_action=True)
+    for cp in game.theater.controlpoints:
+        cp.base.armor = game.war.army.count_at(cp)
+    uuid = game.live.new_marker()
+    sim = generate_starting_mission(game, tmp_path)
+    assert sim.unit_map is not None
+    game.live.written(LiveUnitMap.from_generation(sim.unit_map, game))
+    verdict = game.live.decide(snapshot(BOOT, SESSION, MARKER_PREFIX + uuid))
+    assert verdict is MissionVerdict.OWN
+    return game
+
+
+def base(game: Game, name: str) -> ControlPoint:
+    return next(cp for cp in game.theater.controlpoints if cp.name.startswith(name))
+
+
+def of_home(game: Game, cp: ControlPoint) -> list[BattleGroup]:
+    return [g for g in game.war.army.groups if g.home is cp]
+
+
+def stand(groups: list[BattleGroup], at: Point) -> None:
+    for group in groups:
+        for unit in group.units:
+            unit.place = at
+
+
+def taken(seq: int, cp: ControlPoint, by: Player = Player.BLUE) -> LogEntry:
+    return log(seq, "base_captured", place=cp.name, side=2 if by.is_blue else 1)
+
+
+def deaths(seq: int, groups: list[BattleGroup]) -> list[LogEntry]:
+    units = [u.name for g in groups for u in g.units]
+    return [log(seq + i, "dead", name) for i, name in enumerate(units)]
+
+
+def assert_all_counted(game: Game) -> None:
+    """Every base's armor is just its battle groups' vehicles, and the mission's units
+    die at the base that counts them."""
+    for cp in game.theater.controlpoints:
+        armor = {t: n for t, n in cp.base.armor.items() if n}
+        assert armor == game.war.army.count_at(cp), cp.name
+    for group in game.war.army.groups:
+        for unit in group.units:
+            mapped = game.live.name_map.front_line_units[unit.name]
+            assert mapped.origin is group.home
+
+
+def test_capture_moves_the_winner_in(
+    war: Game, caplog: pytest.LogCaptureFixture
+) -> None:
+    fulda, schweinfurt = base(war, "Fulda"), base(war, "Schweinfurt")
+    fallen = base(war, "Bindersleben")
+    here, far = of_home(war, fulda), of_home(war, schweinfurt)
+    stand(here, fallen.position.point_from_heading(0, 2000))
+    stand(far, schweinfurt.position)
+    here[0].tactic = Tactic.SPEARHEAD
+    vehicles = Counter(war.war.army.count_at(fulda))
+    vehicles.update(war.war.army.count_at(schweinfurt))
+
+    with caplog.at_level(logging.INFO, "game.warcommander"):
+        apply_entries(war, [taken(1, fallen)])
+
+    assert all(g.home is fallen and g.front is not None for g in here + far)
+    assert all(g.arrived and g.tactic is Tactic.LINE for g in here)
+    assert not any(g.arrived for g in far)
+    assert far[0].way == tuple(schweinfurt.convoy_route_to(fallen))
+    assert not fulda.base.total_armor and not schweinfurt.base.total_armor
+    assert fallen.base.armor == vehicles
+    assert_all_counted(war)
+    names = ", ".join(g.name for g in here)
+    assert f"Army: Bindersleben taken by {names}" in caplog.messages
+    assert "Army: Schweinfurt A goes to Bindersleben" in caplog.messages
+
+    lost = here[0].units[0]
+    apply_entries(war, [log(2, "dead", lost.name)])
+    assert fallen.base.armor[lost.unit_type] == vehicles[lost.unit_type] - 1
+    assert_all_counted(war)
+
+
+def test_capture_sends_the_loser_home(war: Game) -> None:
+    fallen, goal = base(war, "Bindersleben"), base(war, "Obermehler")
+    fleeing = of_home(war, fallen)
+    vehicles = war.war.army.count_at(fallen)
+    reserve = fleeing[0].units[0].unit_type
+    fallen.base.commission_units({reserve: 5})
+    stand(fleeing, fallen.position)
+    rerouted, old_order = fleeing[0], Move(((0.0, 0.0),), road=True)
+    rerouted.duty, rerouted.wanted = Duty.WAY, old_order
+    budgets = war.blue.budget, war.red.budget
+    for squadron in list(fallen.squadrons):  # no aircraft to be sold
+        squadron.owned_aircraft = squadron.untasked_aircraft = 0
+
+    batch = apply_entries(war, [taken(1, fallen)])
+
+    assert batch.captured == [fallen]
+    assert all(g.home is goal and g.front is not None for g in fleeing)
+    assert not any(g.arrived for g in fleeing)
+    assert all(g.way == tuple(fallen.convoy_route_to(goal)) for g in fleeing)
+    assert goal.base.armor == vehicles
+    assert (war.blue.budget, war.red.budget) == budgets
+    assert_all_counted(war)
+
+    # The order from before the capture does not hold it.
+    now, nothing_new = war.conditions.start_time, snapshot(BOOT, SESSION)
+    follow(war, nothing_new, now, GameUpdateEvents())
+    command(war, nothing_new, now)
+    assert isinstance(rerouted.wanted, Move) and rerouted.wanted != old_order
+
+    # There, the support of its two fronts becomes one.
+    stand(fleeing, goal.position)
+    follow(war, nothing_new, now, GameUpdateEvents())
+    assert all(g.arrived for g in fleeing)
+    apply_entries(war, [])
+    [support] = [g for g in of_home(war, goal) if g.support]
+    assert len(support.units) == 12
+    assert_all_counted(war)
+
+
+def test_capture_strands_the_loser(war: Game) -> None:
+    obermehler, allstedt = base(war, "Obermehler"), base(war, "Allstedt")
+    fallen = base(war, "Bindersleben")
+    blues, reds = of_home(war, base(war, "Fulda")), of_home(war, fallen)
+    stand(blues, fallen.position)
+    apply_entries(war, [taken(1, obermehler), taken(2, allstedt)])
+    armor = sum(cp.base.total_armor for cp in war.theater.enemy_points())
+    red_units = sum(len(g.units) for g in reds)
+
+    apply_entries(war, [taken(3, fallen)])
+
+    assert not any(g in war.war.army.groups for g in reds)
+    units = [u.name for g in reds for u in g.units]
+    assert not any(n in war.live.name_map.front_line_units for n in units)
+    left = sum(cp.base.total_armor for cp in war.theater.enemy_points())
+    assert left == armor - red_units
+    assert_all_counted(war)
+
+    # One of them stands near those who hold the next front.
+    assert all(g.home is allstedt for g in blues)
+    stranded = reds[0]
+    near = allstedt.position.point_from_heading(180, 3000)
+    live_units = tuple(
+        LiveUnit(
+            u.name,
+            u.dcs_group,
+            "ground",
+            u.unit_type.dcs_unit_type.id,
+            side,
+            at.x,
+            at.y,
+            0,
+            0,
+            0,
+            False,
+            None,
+        )
+        for groups, side, at in ((blues, 2, allstedt.position), ([stranded], 1, near))
+        for g in groups
+        for u in g.units
+    )
+    seen = LiveSnapshot(0, BOOT, SESSION, 0, live_units, 0)
+    now = war.conditions.start_time
+    follow(war, seen, now, GameUpdateEvents())
+    command(war, seen, now)
+    targets = {g.target for g in blues if g.tactic is Tactic.ATTACK}
+    assert targets == {stranded.name}
+
+
+def test_capture_opens_fronts(war: Game) -> None:
+    fallen = base(war, "Bindersleben")
+    obermehler, allstedt = base(war, "Obermehler"), base(war, "Allstedt")
+    apply_entries(war, deaths(1, of_home(war, base(war, "Schweinfurt"))))
+    army, winners = war.war.army, of_home(war, base(war, "Fulda"))
+    [old] = base(war, "Fulda").front_lines.values()
+    stand(winners, point_at(old, old.route_length))
+
+    batch = apply_entries(war, [taken(1000, fallen)])
+
+    # Those who fled make the odds at Obermehler the worst.
+    to_obermehler = fallen.front_line_with(obermehler)
+    to_allstedt = fallen.front_line_with(allstedt)
+    assert len(army.at_front(to_obermehler, Player.BLUE)) == 2
+    assert len(army.at_front(to_allstedt, Player.BLUE)) == 1
+    first = next(g for g in winners if not g.support)
+    assert first.front == to_obermehler
+    support = army.support_at(to_obermehler, Player.BLUE)
+    assert support is not None and support in winners
+    for front in (to_obermehler, to_allstedt):
+        assert front.blue_route_progress == pytest.approx(3000)
+        assert front.position.distance_to_point(point_at(front, 3000)) < 1
+        assert front in batch.events.updated_front_lines
+
+
+def test_capture_in_the_rear(war: Game) -> None:
+    fallen, last = base(war, "Bindersleben"), base(war, "Obermehler")
+    winners = of_home(war, base(war, "Fulda"))
+    stand(winners, fallen.position)
+    apply_entries(war, [taken(1, fallen)])
+    going = [g for g in winners if g.enemy is last]
+    assert going
+    stand(going, last.position)
+
+    apply_entries(war, [taken(2, last)])
+
+    front = fallen.front_line_with(base(war, "Allstedt"))
+    assert all(g.home is fallen and g.front == front for g in going)
+    assert not any(g.arrived for g in going)
+    assert all(g.way == tuple(last.convoy_route_to(fallen)) for g in going)
+    assert not last.base.total_armor
+    assert_all_counted(war)
+
+
+def test_unit_dies_as_its_base_falls(war: Game) -> None:
+    fulda, fallen = base(war, "Fulda"), base(war, "Bindersleben")
+    red, blue = of_home(war, fallen)[0].units[0], of_home(war, fulda)[0].units[0]
+    points = war.theater.controlpoints
+
+    def total() -> int:
+        return sum(cp.base.total_armor for cp in points)
+
+    before = total()
+    batch = [
+        log(1, "dead", red.name),
+        taken(2, fallen),
+        log(3, "dead", blue.name),
+        log(4, "kill", "Somebody", red.name),
+    ]
+
+    apply_entries(war, batch)
+
+    assert total() == before - 2
+    assert_all_counted(war)
+    apply_entries(war, [log(5, "vanished", red.name), log(6, "dead", blue.name)])
+    assert total() == before - 2
+    assert_all_counted(war)
+
+
+def test_turn_based_retreat_unchanged(saved_games: Path) -> None:
+    game = new_game(dynamic=False, squadrons_start_full=True, campaign_file=FULDA_GAP)
+    fallen = base(game, "Bindersleben")
+    neighbours = [base(game, "Obermehler"), base(game, "Allstedt")]
+    tank = next(iter(game.red.faction.frontline_units))
+    for cp in neighbours:
+        cp.base.armor = {}
+    fallen.base.armor = {tank: 7}
+
+    fallen.retreat_ground_units(game)
+
+    assert not fallen.base.armor
+    assert sorted(cp.base.armor[tank] for cp in neighbours) == [3, 4]
+
+    # Nowhere to go: sold to blue.
+    alone = base(game, "Merseburg")
+    neighbours[1].capture(game, GameUpdateEvents(), Player.BLUE)
+    alone.base.armor = {tank: 2}
+    budget = game.blue.budget
+    alone.retreat_ground_units(game)
+    assert not alone.base.armor
+    assert game.blue.budget == budget + 2 * tank.price
