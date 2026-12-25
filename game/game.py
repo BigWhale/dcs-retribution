@@ -22,7 +22,7 @@ from dcs.task import CAP, CAS, PinpointStrike
 from dcs.vehicles import AirDefence
 
 from game.ato.closestairfields import ObjectiveDistanceCache
-from game.ground_forces.ai_ground_planner import GroundPlanner
+from game.ground_forces.ai_ground_planner import GroundPlanner, plan_ground_war
 from game.models.game_stats import GameStats
 from game.plugins import LuaPluginManager
 from game.utils import Distance
@@ -522,11 +522,12 @@ class Game:
 
         # Plan GroundWar
         self.ground_planners = {}
-        for cp in self.theater.controlpoints:
-            if cp.has_frontline:
-                gplanner = GroundPlanner(cp, self)
-                gplanner.plan_groundwar()
-                self.ground_planners[cp.id] = gplanner
+        if not self.dynamic_campaign:
+            self.ground_planners = plan_ground_war(self)
+        elif self.turn > 0 and not self.war.army.raised:
+            self.war.army.raise_armies(self)
+            # What is in a battle group is not parked.
+            self.refresh_motorpools(*self.theater.controlpoints, events=events)
 
         # Update cull zones
         with logged_duration("Computing culling positions"):

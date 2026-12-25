@@ -1283,6 +1283,9 @@ class ControlPoint(MissionTarget, SidcDescribable, ABC):
 
     @property
     def deployable_front_line_units(self) -> int:
+        game = self.coalition.game
+        if game.dynamic_campaign:
+            return game.war.army.fighting_units_at(self)
         return self.deployable_front_line_units_with(self.active_ammo_depots_count)
 
     def deployable_front_line_units_with(self, ammo_depot_count: int) -> int:

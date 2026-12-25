@@ -25,6 +25,7 @@ from game.missiongenerator.aircraft.aircraftgenerator import (
     AircraftGenerator,
 )
 from game.missiongenerator.countryassigner import CountryAssigner
+from game.ground_forces.ai_ground_planner import CombatGroup
 from game.naming import namegen
 from game.spatialindex import LiveUnitIndex
 from game.ato.flighttype import FlightType
@@ -310,10 +311,13 @@ class MissionGenerator:
                 front_line, self.game.theater
             )
             # Generate frontline ops
-            player_gp = self.game.ground_planners[player_cp.id].units_per_cp[
-                enemy_cp.id
-            ]
-            enemy_gp = self.game.ground_planners[enemy_cp.id].units_per_cp[player_cp.id]
+            player_gp: list[CombatGroup] = []
+            enemy_gp: list[CombatGroup] = []
+            # A dynamic campaign has battle groups instead (`game.war.army`).
+            if not self.game.dynamic_campaign:
+                planners = self.game.ground_planners
+                player_gp = planners[player_cp.id].units_per_cp[enemy_cp.id]
+                enemy_gp = planners[enemy_cp.id].units_per_cp[player_cp.id]
             ground_conflict_gen = FlotGenerator(
                 self.mission,
                 conflict,

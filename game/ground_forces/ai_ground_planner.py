@@ -123,10 +123,15 @@ def reserve_armor_for(cp: ControlPoint) -> dict[GroundUnitType, int]:
 
     Deployed is empty for a CP with no connected enemy CP (nothing reaches the
     front, so all armor is reserve), matching plan_groundwar, which only sends
-    units to a front where there is a connected enemy CP.
+    units to a front where there is a connected enemy CP. In a dynamic campaign the
+    units of the CP's battle groups are deployed.
     """
-    has_enemy = any(p.captured != cp.captured for p in cp.connected_points)
-    deployed = deployable_armor(cp) if has_enemy else {}
+    game = cp.coalition.game
+    if game.dynamic_campaign:
+        deployed = game.war.army.count_at(cp)
+    else:
+        has_enemy = any(p.captured != cp.captured for p in cp.connected_points)
+        deployed = deployable_armor(cp) if has_enemy else {}
     reserve: dict[GroundUnitType, int] = {}
     for unit_type, count in cp.base.armor.items():
         remainder = count - deployed.get(unit_type, 0)

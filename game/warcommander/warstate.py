@@ -3,8 +3,8 @@
 It is saved with the game (`Game.war`): the user's pins and forbids, the needs
 that wait, the packages the commander planned, what became of each need in the
 newest pass, the state of the general (`general.py`), how far the replacements of lost
-aircraft (`supply.py`) and the repairs (`repairs.py`) are, and what industry the side
-had (`industry.py`).
+aircraft (`supply.py`) and the repairs (`repairs.py`) are, what industry the side had
+(`industry.py`), and the battle groups of both sides (`army.py`).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from typing import Optional, TYPE_CHECKING
 
 from game.ato.flighttype import FlightType
 from game.theater.player import Player
+from game.warcommander.army import Army
 from game.warcommander.general import GeneralState
 from game.warcommander.industry import Industry
 from game.warcommander.repairs import Repairs
@@ -105,6 +106,8 @@ class WarState:
     def __init__(self) -> None:
         self._blue = SideWar()
         self._red = SideWar()
+        #: The battle groups of both sides.
+        self.army = Army()
 
     def side(self, player: Player) -> SideWar:
         return self._blue if player.is_blue else self._red

@@ -47,6 +47,7 @@ def _cp(armor: dict[MagicMock, int], limit: int, has_enemy: bool) -> ControlPoin
             base=base,
             name="Test CP",
             stances={enemy.id: CombatStance.DEFENSIVE},
+            coalition=SimpleNamespace(game=SimpleNamespace(dynamic_campaign=False)),
         ),
     )
 

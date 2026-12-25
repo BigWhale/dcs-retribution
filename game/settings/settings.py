@@ -918,6 +918,28 @@ class Settings:
         max=60,
         detail="See Aircraft replaced per hour for OWNFOR",
     )
+    battle_groups_blue: int = bounded_int_option(
+        "Battle groups at each front for OWNFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=3,
+        min=1,
+        max=6,
+        detail=(
+            "Dynamic campaigns only. How many battle groups of 10 vehicles the side has "
+            "at each of its fronts when the campaign begins. Changing it later does "
+            "nothing."
+        ),
+    )
+    battle_groups_red: int = bounded_int_option(
+        "Battle groups at each front for OPFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=3,
+        min=1,
+        max=6,
+        detail="See Battle groups at each front for OWNFOR",
+    )
     commander_debug: bool = boolean_option(
         "Commander debug mode",
         CAMPAIGN_MANAGEMENT_PAGE,
