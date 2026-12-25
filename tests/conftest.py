@@ -409,6 +409,12 @@ class FakeCommands:
         self.repair_refuse: Optional[tuple[int, str]] = None
         #: POST /v1/repair answers only once this is set, if there is one.
         self.repair_gate: Optional[threading.Event] = None
+        #: The bodies of POST /v1/order, in order.
+        self.orders: list[dict[str, Any]] = []
+        #: The answer to every POST /v1/order for a group of that name, else 200.
+        self.order_refuse: dict[str, tuple[int, str]] = {}
+        #: POST /v1/order answers only once this is set, if there is one.
+        self.order_gate: Optional[threading.Event] = None
         #: The bodies of POST /v1/ask, in order.
         self.asks: list[dict[str, Any]] = []
         #: What the model answers to such a body, or the status and error the
@@ -449,6 +455,9 @@ class FakeCommands:
                     return
                 if self.path == "/v1/repair":
                     self.repair(json.loads(raw))
+                    return
+                if self.path == "/v1/order":
+                    self.order(json.loads(raw))
                     return
                 if self.path == "/v1/ask":
                     self.ask(json.loads(raw))
@@ -595,6 +604,26 @@ class FakeCommands:
                         "modelTime": 3601.2,
                         "name": body["name"],
                         "skynet": "done" if known else "none",
+                    },
+                )
+
+            def order(self, body: dict[str, Any]) -> None:
+                with fake.lock:
+                    fake.orders.append(body)
+                    refuse = fake.order_refuse.get(body["name"])
+                    gate = fake.order_gate
+                if gate is not None:
+                    gate.wait(10)
+                if refuse is not None:
+                    self.answer(refuse[0], {"error": refuse[1]})
+                    return
+                self.answer(
+                    200,
+                    {
+                        "boot": body["boot"],
+                        "session": body["session"],
+                        "modelTime": 3601.2,
+                        "name": body["name"],
                     },
                 )
 

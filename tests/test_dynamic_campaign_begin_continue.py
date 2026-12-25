@@ -314,10 +314,13 @@ def test_begin_load_refused_then_continue(
 
     commands.load_refuse = None
     flight = plan_by_hand(game, 2)
+    group, other = game.war.army.groups[:2]
+    group.units[0].dcs_group = other.name  # as one that joined
     boxes.shown.clear()
     mission.continue_()
 
     assert boxes.shown == [CONTINUE_NOW]
+    assert group.units[0].dcs_group == group.name, "written with its own group"
     second = game.live.mission_file
     assert second is not None and DATED.fullmatch(second) and second != first
     assert game.turn == 1, "Continue passes no turn"

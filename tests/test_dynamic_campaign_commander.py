@@ -16,11 +16,13 @@ none (the `airborne` fixture).
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import timedelta
+from itertools import count
 from pathlib import Path
 from typing import Any, Callable, Optional, cast
 
@@ -41,7 +43,11 @@ from game.ato.starttype import StartType  # noqa: E402
 from game.ato import packageschedule  # noqa: E402
 from game.companionlink import follow  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
+from game.companionlink.ordering import due  # noqa: E402
+from game.companionlink.restore import write_restore  # noqa: E402
 from game import persistency  # noqa: E402
+from game.data.units import UnitClass  # noqa: E402
+from game.dcs.groundunittype import GroundUnitType  # noqa: E402
 from game.game import Game  # noqa: E402
 from game.server.waypoints.routes import router  # noqa: E402
 from game.settings import CommanderMode  # noqa: E402
@@ -53,11 +59,13 @@ from game.theater.theatergroundobject import (  # noqa: E402
 )
 from game.theater.theatergroup import SceneryUnit, TheaterUnit  # noqa: E402
 from game.warcommander import decide  # noqa: E402
+from game.warcommander.army import ArmyUnit, Move  # noqa: E402
 from game.warcommander.general import GeneralEvent  # noqa: E402
 from game.warcommander.needs import Need, NeedKey, NeedKind  # noqa: E402
 from game.warcommander.repairs import Order, repair  # noqa: E402
 from game.warcommander.warstate import NeedStatus, Reason  # noqa: E402
 from game.warcommander.watch import WarWatch  # noqa: E402
+from game.warcommander.ways import point_at  # noqa: E402
 from qt_ui import (  # noqa: E402
     flightlauncher,
     liberation_theme,
@@ -1043,6 +1051,242 @@ def test_repair_of_a_missing_group_is_told_once(
     assert not repairer.busy and commands.repairs == []
     told = [m for m in caplog.messages if "is not in the mission" in m]
     assert len(told) == 2
+
+
+def army_groups(game: Game, places: dict[str, float]) -> list[dict[str, Any]]:
+    """The snapshot's groups of these battle groups, each at one place of its front's
+    route, in metres from blue's base."""
+    units: dict[str, list[dict[str, Any]]] = {}
+    sides: dict[str, int] = {}
+    ids = count(5000)
+    for group in game.war.army.groups:
+        if group.name not in places:
+            continue
+        assert group.front is not None
+        at = point_at(group.front, places[group.name])
+        for unit in group.units:
+            sides[unit.dcs_group] = 2 if group.player.is_blue else 1
+            units.setdefault(unit.dcs_group, []).append(
+                {
+                    "name": unit.name,
+                    "id": next(ids),
+                    "type": unit.unit_type.dcs_unit_type.id,
+                    "x": at.x,
+                    "y": at.y,
+                }
+            )
+    return [
+        {"name": name, "cat": 2, "id": 700 + i, "side": sides[name], "units": listed}
+        for i, (name, listed) in enumerate(units.items())
+    ]
+
+
+class Battle:
+    """Both sides' battle groups at one front, blue's stronger by half, 10 km apart;
+    their commanders are switched off."""
+
+    def __init__(self, airborne: Airborne) -> None:
+        self.a = airborne
+        game = airborne.game
+        game.settings.commander_mode_blue = CommanderMode.OFF
+        game.settings.commander_mode_red = CommanderMode.OFF
+        self.front = next(game.theater.conflicts())
+        army = game.war.army
+        self.blue = army.at_front(self.front, BLUE)
+        self.red = army.at_front(self.front, RED)
+        army.groups = [*self.blue, *self.red]
+        tank = next(
+            t
+            for dcs_type in GroundUnitType.each_dcs_type()
+            for t in GroundUnitType.for_dcs_type(dcs_type)
+            if t.unit_class is UnitClass.TANK
+        )
+        for group in army.groups:
+            tanks = 9 if group.player.is_blue else 6
+            group.units = [
+                ArmyUnit(f"{group.name}-{i}", tank, group.name)
+                for i in range(1, tanks + 1)
+            ]
+        assert len(self.blue) == len(self.red)
+        middle = self.front.route_length / 2
+        self.places = {g.name: middle - 5000 for g in self.blue}
+        self.places |= {g.name: middle + 5000 for g in self.red}
+
+    def look(self, seconds: float) -> None:
+        """The staff looks at the armies at that time."""
+        self.a.send(seconds, *army_groups(self.a.game, self.places))
+        self.a.check()
+
+    def sent(self) -> None:
+        """Waits until nothing is on its way."""
+        self.a.w.wait_for(lambda: not self.a.commander.marshal.busy)
+
+
+def test_army_orders_run(
+    airborne: Airborne, game: Game, commands: FakeCommands, tmp_path: Path
+) -> None:
+    battle = Battle(airborne)
+
+    battle.look(230)
+    battle.sent()
+
+    assert sorted(b["name"] for b in commands.orders) == sorted(
+        g.name for g in battle.blue
+    )
+    for body in commands.orders:
+        assert (body["boot"], body["session"], body["kind"]) == ("b1", 1, "move")
+        assert (body["road"], body["speed"]) == (False, 5.6)
+        assert len(body["points"]) == 1 and "attack" not in body
+
+    battle.look(295)
+    battle.sent()
+    assert len(commands.orders) == len(battle.blue), "confirmed"
+
+    # The mission may have got other orders since the save.
+    shot = LiveStateContext.get()
+    assert shot is not None and due(game, shot) == []
+    loaded = save_and_load(game, tmp_path / "orders.retribution")
+    assert {name for name, _ in due(loaded, shot)} == {g.name for g in battle.blue}
+
+
+def test_order_for_both_parts_of_a_group(
+    airborne: Airborne, game: Game, commands: FakeCommands
+) -> None:
+    battle = Battle(airborne)
+    group = battle.blue[0]
+    for unit in group.units[6:]:
+        unit.dcs_group = "Part 2"
+
+    battle.look(230)
+    battle.sent()
+
+    points = {b["name"]: b["points"][0] for b in commands.orders}
+    first, second = points[group.name], points["Part 2"]
+    apart = math.dist((first["x"], first["y"]), (second["x"], second["y"]))
+    assert apart == pytest.approx(300, abs=1)
+
+    sent = len(commands.orders)
+    battle.places[group.name] += 1500  # they drive on, the order stays
+    battle.look(295)
+    battle.sent()
+    assert len(commands.orders) == sent
+
+
+def test_lost_order_is_asked_again(
+    airborne: Airborne,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    battle = Battle(airborne)
+    lost, refused, *_ = [g.name for g in battle.blue]
+    commands.order_refuse = {
+        lost: (504, "no answer"),
+        refused: (502, f"campaign_order: no group {refused}"),
+    }
+
+    def asked(name: str) -> int:
+        battle.sent()
+        return sum(b["name"] == name for b in commands.orders)
+
+    battle.look(230)
+    assert (asked(lost), asked(refused)) == (1, 1)
+    del commands.order_refuse[lost]
+    battle.look(295)
+    assert (asked(lost), asked(refused)) == (2, 2)
+    battle.look(360)
+    assert (asked(lost), asked(refused)) == (2, 3)
+    told = [m for m in caplog.messages if f"no group {refused}" in m]
+    assert told == [
+        f"Army: {refused} did not get its order: the companion answered 502: "
+        f"campaign_order: no group {refused}"
+    ]
+
+
+def test_newer_order_overtakes(
+    airborne: Airborne, game: Game, commands: FakeCommands
+) -> None:
+    battle = Battle(airborne)
+    groups = [*battle.blue, *battle.red][:4]
+    names = [g.name for g in groups]
+    airborne.send(200, *army_groups(game, battle.places))
+    shot = LiveStateContext.get()
+    assert shot is not None
+    marshal = airborne.commander.marshal
+
+    def want(x: float) -> None:
+        for group in groups:
+            group.wanted = Move(((x, 0.0),), road=False)
+        marshal.send(game, due(game, shot), shot)
+
+    commands.order_gate = threading.Event()
+    want(1.0)
+    airborne.w.wait_for(lambda: len(commands.orders) == 1)
+    want(1.0)
+    want(2.0)
+    want(3.0)
+    commands.order_gate.set()
+    battle.sent()
+    sent = [(b["name"], b["points"][0]["x"]) for b in commands.orders]
+    assert sent[0] == (names[0], 1.0)
+    assert sorted(sent[1:]) == sorted((n, 3.0) for n in names)
+    assert due(game, shot) == []
+
+    # Back to the order before while the newer one is lost: it is sent again, as the
+    # mission may have either.
+    commands.orders.clear()
+    commands.order_refuse = {names[0]: (504, "no answer")}
+    commands.order_gate.clear()
+    groups[0].wanted = Move(((4.0, 0.0),), road=False)
+    marshal.send(game, due(game, shot), shot)
+    airborne.w.wait_for(lambda: len(commands.orders) == 1)
+    commands.order_refuse = {}
+    groups[0].wanted = Move(((3.0, 0.0),), road=False)
+    marshal.send(game, due(game, shot), shot)
+    commands.order_gate.set()
+    battle.sent()
+    assert [b["points"][0]["x"] for b in commands.orders] == [4.0, 3.0]
+
+
+def test_orders_after_continue(
+    airborne: Airborne, game: Game, commands: FakeCommands, tmp_path: Path
+) -> None:
+    battle = Battle(airborne)
+    battle.look(230)
+    battle.look(295)
+    battle.sent()
+    before = {b["name"]: b["points"] for b in commands.orders}
+    assert set(before) == {g.name for g in battle.blue}
+    group = battle.blue[0]
+    tactic, wanted = group.tactic, group.wanted
+    commands.orders.clear()
+
+    write_restore(game, tmp_path / "retribution_dynamic.miz")
+    now = game.conditions.start_time
+    airborne.minute = 0
+    airborne._next(
+        event(
+            "state",
+            state(game, 0, "b2", start=now, groups=army_groups(game, battle.places)),
+        )
+    )
+    airborne.w.wait_for(lambda: game.live.current == ("b2", 1))
+    airborne.check()
+    battle.sent()
+
+    assert {(b["boot"], b["session"]) for b in commands.orders} == {("b2", 1)}
+    assert {b["name"]: b["points"] for b in commands.orders} == before
+    assert (group.tactic, group.wanted) == (tactic, wanted)
+    # The clock went back: nothing is timed from what is still to come.
+    [state_of_front] = [
+        s
+        for k, s in game.war.army.fronts.items()
+        if k == (battle.front.blue_cp.id, battle.front.red_cp.id)
+    ]
+    clock = LiveStateContext.clock().now()
+    assert clock is not None
+    assert all(at <= clock for at, _ in state_of_front.history)
+    assert all(at <= clock for _, at in state_of_front.steps.values())
+    assert group.wanted_since is not None and now <= group.wanted_since <= clock
 
 
 def choose(

@@ -13,6 +13,8 @@ mission is not the one named).
 `POST /v1/repair` puts a building, or a group with some of its dead units, back into the
 mission (`200` with what Skynet did; `409` as for the damage, `502` when the hook
 refused it).
+`POST /v1/order` gives a group of the mission a new order in place of the one it has
+(`200`; the errors as for the repair).
 `POST /v1/mission/load` asks the server to load a mission from its `Missions/`
 (`202` with the mission it replaces; the load itself is not awaited).
 `POST /v1/ask` puts a prompt to the general's model (`200` with its answer; `503`
@@ -37,6 +39,8 @@ import httpx
 
 from game.companionlink.damage import DamageEntry
 from game.companionlink.linkstatus import LinkStatus
+from game.companionlink.ordering import body_of
+from game.warcommander.army import GroupOrder
 
 log = logging.getLogger("game.companionlink")
 
@@ -350,6 +354,27 @@ class CompanionCommands:
             skynet,
         )
         return skynet
+
+    def order(self, boot: str, session: int, name: str, order: GroupOrder) -> None:
+        """Gives the DCS group of the mission (boot, session) the order in place of the
+        one it has (`POST /v1/order`).
+
+        Any other answer than `200` (`409` another mission, `502` refused by the hook,
+        `503` link down or mission changing, `504` no answer in time: whether the group
+        has the order is not known), or no answer, raises CommandError. The caller logs
+        it.
+        """
+        body = {"boot": boot, "session": session, **body_of(name, order)}
+        resp = self._send(
+            "POST",
+            "/v1/order",
+            content=json.dumps(body, separators=(",", ":")).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        if resp.status_code != 200:
+            raise self._refusal(resp, quiet=True)
+        if self._json(resp).get("name") != name:
+            raise CommandError(resp.status_code, "the order answer is not the hook's")
 
     def load_mission(self, file: str) -> tuple[str, int]:
         """Asks the companion to load `file` from the server's `Missions/`;

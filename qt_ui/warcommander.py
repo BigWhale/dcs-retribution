@@ -51,7 +51,9 @@ show it. A flight being redirected is left alone. Every check also frees the air
 both sides whose turnaround is over, those of flights planned by hand too, and gives
 both the replacements of their lost aircraft and pilots (`game.warcommander.supply`),
 whether or not a commander is switched on. The same goes for the repairs of both
-(`game.warcommander.repairs`), which `Repairer` sends to the mission.
+(`game.warcommander.repairs`), which `Repairer` sends to the mission, and, once a
+minute of mission time, for the staff's look at the armies (`game.warcommander.staff`),
+whose orders `Marshal` sends.
 
 A commander that is switched off cancels and removes nothing. Its packages go on:
 they are still held to the limit, released when they fit, and a failed launch is
@@ -95,8 +97,11 @@ from game.companionlink.flightstatus import (
     stuck,
 )
 from game.companionlink.livestate import LiveStateContext
+from game.companionlink.ordering import due
 from game.companionlink.snapshot import LiveSnapshot, oldest_read
+from game.server import EventStream
 from game.settings import CommanderMode
+from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.warcommander.decide import COOLDOWN, run_pass
 from game.warcommander.limit import (
@@ -109,12 +114,14 @@ from game.warcommander.menu import package_label
 from game.warcommander.needs import NeedKey, describe_package
 from game.warcommander.orders import update_statuses
 from game.warcommander.repairs import repair
+from game.warcommander.staff import command, follow
 from game.warcommander.supply import replace_lost
 from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
 from qt_ui.general import General
 from qt_ui.livelosses import LiveLosses, shown_in_dialog
+from qt_ui.marshal import Marshal
 from qt_ui.modelato import ModelAto, show_moved
 from qt_ui.models import AtoModel, GameModel, PackageModel
 from qt_ui.redirector import Redirector
@@ -133,6 +140,8 @@ EXTRA_INTERVAL = timedelta(minutes=1)
 #: Mission time from a commander's failed launch to its second try, and between
 #: the tries to remove a stuck or astray flight.
 RETRY_AFTER = timedelta(minutes=2)
+#: Mission time between the staff's looks at the armies.
+COMMAND_INTERVAL = timedelta(minutes=1)
 #: A pass slower than this many milliseconds is logged as a warning.
 SLOW_MS = 1000
 
@@ -211,6 +220,7 @@ class WarCommander(QObject):
         self.redirector.done.connect(self._on_redirected)
         self.redirector.unsure.connect(self._on_unsure)
         self.repairer = Repairer(launcher, self)
+        self.marshal = Marshal(self)
         self.general = General(
             lambda player: ModelAto(self._ato_model(player)), self.redirector, self
         )
@@ -220,6 +230,8 @@ class WarCommander(QObject):
         # first pass of a game.
         self._mission: Optional[tuple[str, int]] = None
         self._times: dict[Player, _Times] = {}
+        # When the staff last looked at the armies in that mission.
+        self._commanded: Optional[datetime] = None
         # Both ATOs' flights when last looked at.
         self._flights: list[Flight] = []
         # The commanders' flights whose launch failed: when to try again, None
@@ -253,9 +265,11 @@ class WarCommander(QObject):
         if game is self._game:
             return
         self.repairer.stop()
+        self.marshal.stop()
         self._game = game
         self._mission = None
         self._times = {}
+        self._commanded = None
         self._flights = []
         self._retries = {}
         self._removals = {}
@@ -271,13 +285,15 @@ class WarCommander(QObject):
         self._timer.stop()
         self.redirector.stop()
         self.repairer.stop()
+        self.marshal.stop()
 
     @Slot()
     def check(self) -> None:
-        """Ends turnarounds, replaces lost aircraft, sends repairs, removes stuck and
-        astray flights and sees to the launches of both sides' packages, then sees to
-        the generals, then runs the pass of the first side that is due, red's before
-        blue's. What goes wrong in one step is logged, and the next goes on."""
+        """Ends turnarounds, replaces lost aircraft, sends repairs, commands the armies,
+        removes stuck and astray flights and sees to the launches of both sides'
+        packages, then sees to the generals, then runs the pass of the first side that
+        is due, red's before blue's. What goes wrong in one step is logged, and the next
+        goes on."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -298,6 +314,8 @@ class WarCommander(QObject):
         for player in (Player.BLUE, Player.RED):
             with _logged(f"{player.name.lower()}'s repairs"):
                 self._repair(game, player, now, snapshot)
+        with _logged("commanding the army"):
+            self._command_armies(game, now, snapshot)
         with _logged("removing stuck and astray flights"):
             self._remove_lost(game, now)
         self._retried = False
@@ -326,6 +344,27 @@ class WarCommander(QObject):
             return
         orders = repair(game, player, now, snapshot)
         self.repairer.send(game, orders, snapshot)
+
+    def _command_armies(
+        self, game: Game, now: datetime, snapshot: Optional[LiveSnapshot]
+    ) -> None:
+        """Once a minute the staff looks at both armies, and what it wants of them that
+        the mission has not confirmed is sent."""
+        if snapshot is None or (snapshot.boot, snapshot.session) != game.live.current:
+            return
+        # The clock may go back a little with a new snapshot.
+        if (
+            self._commanded is not None
+            and abs(now - self._commanded) < COMMAND_INTERVAL
+        ):
+            return
+        self._commanded = now
+        events = GameUpdateEvents()
+        follow(game, snapshot, now, events)
+        if not events.empty:
+            EventStream.put_nowait(events)
+        command(game, snapshot, now)
+        self.marshal.send(game, due(game, snapshot), snapshot)
 
     def _see_to_generals(self, game: Game, now: datetime) -> bool:
         """The generals look, are asked and have their orders carried out. Whether
@@ -426,6 +465,7 @@ class WarCommander(QObject):
         now = LiveStateContext.clock().now()
         if now is not None and self._mission != game.live.current:
             self._mission = game.live.current
+            self._commanded = None
             self._retries = {}
             self._removals = {}
             self._unsure = {}

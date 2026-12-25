@@ -74,6 +74,9 @@ loggers:
   qt_ui.repairer:
     # A repair that was refused, or not sent because the mission changed.
     level: INFO
+  qt_ui.marshal:
+    # An order that a battle group did not get.
+    level: INFO
   qt_ui.flightremover:
     # One or two lines per flight removed from the running mission.
     level: INFO

@@ -364,6 +364,7 @@ class CampaignMission(QObject):
             )
         else:
             record.written(LiveUnitMap.from_generation(unit_map, game))
+        game.war.army.written()
         record.retire()
 
     def _load(self, file: str) -> None:

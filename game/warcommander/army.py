@@ -184,6 +184,16 @@ class Army:
     raised: bool = False
     #: By the ids of blue's and of red's base.
     fronts: dict[tuple[UUID, UUID], FrontState] = field(default_factory=dict)
+    #: The order that each DCS group has for certain, in the mission below. One whose
+    #: order is on its way, or was not answered, is not in it.
+    confirmed: dict[str, GroupOrder] = field(default_factory=dict)
+    #: The mission (boot, session) last given orders.
+    confirmed_in: Optional[tuple[str, int]] = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        # A mission that runs on after the save gets orders that the save lacks, so
+        # after a load every group is given its order again.
+        return self.__dict__ | {"confirmed": {}}
 
     def raise_armies(self, game: Game) -> None:
         """Makes the starting armies of both sides. What a base has goes into its

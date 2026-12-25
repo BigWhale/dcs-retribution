@@ -6,7 +6,8 @@ in the middle between the main bodies of both sides.
 
 `command` then picks the tactic of every battle group and works out the one order that
 it should have (`BattleGroup.wanted`). An order stays the same by value until there is a
-reason for another one, as each new one is sent to the mission. Nothing is sent here.
+reason for another one, as each new one is sent to the mission
+(`game.companionlink.ordering`). Nothing is sent here.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from dcs.vehicles import vehicle_map
 from game.dcs.groundunittype import GroundUnitType
 from game.theater.player import Player
 from game.warcommander.army import (
+    Army,
     ARTILLERY,
     BattleGroup,
     Duty,
@@ -118,6 +120,7 @@ def follow(
 ) -> None:
     """Brings the armies' places, the arrivals and the front lines up to date."""
     _note_places(game, snapshot)
+    _start_afresh(game.war.army, (snapshot.boot, snapshot.session), now)
     fronts = list(game.theater.conflicts())
     for front in fronts:
         for player in (Player.BLUE, Player.RED):
@@ -155,6 +158,18 @@ def _note_places(game: Game, snapshot: LiveSnapshot) -> None:
                 unit.place = Point(live.x, live.y, game.theater.terrain)
 
 
+def _start_afresh(army: Army, mission: tuple[str, int], now: datetime) -> None:
+    """In another mission than the last one given orders, every group gets its order
+    again: what is timed from an order starts now. The clock may have gone back."""
+    if army.confirmed_in in (None, mission):
+        return
+    for group in army.groups:
+        if group.wanted is not None:
+            group.wanted_since, group.wanted_from = now, group.place
+    for state in army.fronts.values():
+        state.steps = {player: (at, now) for player, (at, _) in state.steps.items()}
+
+
 def _note_arrivals(game: Game, front: FrontLine, player: Player) -> None:
     body = main_body(front, player)
     for group in game.war.army.groups:
@@ -186,7 +201,10 @@ def _follow_line(
     line = _line_between_armies(front)
     if line is not None and abs(line - state.line) >= TOLD_AFTER:
         state.line = line
-    state.history = [(at, was) for at, was in state.history if now - at < HISTORY]
+    # Nor what came later than now: a mission written again from a save goes back.
+    state.history = [
+        (at, was) for at, was in state.history if at < now and now - at < HISTORY
+    ]
     state.history.append((now, state.line))
 
     # Also when it has not moved: the front may be a new one, made by a capture.
