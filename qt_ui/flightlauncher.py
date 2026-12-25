@@ -782,6 +782,12 @@ class FlightLauncher(QObject):
         self._sent_names.add(request.name)
         return request
 
+    def ids_for(self, game: Game, snapshot: LiveSnapshot) -> IdAllocator:
+        """The ids of the snapshot's mission, for what else is spawned into it: ids
+        of its own could be those of a launch."""
+        self._enter_mission(game, (snapshot.boot, snapshot.session))
+        return self._ids
+
     def _enter_mission(self, game: Game, mission: tuple[str, int]) -> None:
         """Another mission than before starts the ids, names and claims afresh."""
         if mission == self._mission:

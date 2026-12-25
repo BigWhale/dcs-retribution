@@ -412,7 +412,7 @@ def prepare_spawn(
     if reservation is None:
         raise RuntimeError(f"{flight} has no group id reserved")
     intercepted = _intercepted(flight, snapshot)
-    group = _plain(generated.table)
+    group = plain(generated.table)
     escorts = _escort_params(group)
     escorted = _escorted(flight, snapshot, ids) if escorts else None
 
@@ -444,7 +444,7 @@ def prepare_spawn(
                     value,
                 )
 
-    _walk(group, reid)
+    walk(group, reid)
     _attack_above_ground(group, snapshot)
     if escorted is not None:
         for params in escorts:
@@ -460,7 +460,7 @@ def prepare_spawn(
             if isinstance(value, str) and old_name in value:
                 container[key] = value.replace(old_name, name)
 
-        _walk(group, rename)
+        walk(group, rename)
 
     for u in units:
         if u.get("skill") in _HUMAN_SKILLS:
@@ -478,7 +478,7 @@ def prepare_spawn(
         ):
             value["time"] += model_time
 
-    _walk(group, shift)
+    walk(group, shift)
 
     replace_triggers(
         group,
@@ -542,7 +542,7 @@ def _escort_params(group: dict[str, Any]) -> list[dict[str, Any]]:
         if key == "params" and container.get("id") == _ESCORT:
             found.append(value)
 
-    _walk(group, collect)
+    walk(group, collect)
     return found
 
 
@@ -653,7 +653,7 @@ def _drop_gone_members(group: dict[str, Any], there: Collection[int]) -> None:
         if len(kept) < len(entries):
             container[key] = _like(value, kept)
 
-    _walk(group, drop)
+    walk(group, drop)
 
 
 def unit_names(request: SpawnRequest) -> list[str]:
@@ -688,7 +688,7 @@ def _free_name(name: str, taken: Collection[str]) -> str:
     raise RuntimeError(f"no free name for {name}")
 
 
-def _plain(v: Any) -> Any:
+def plain(v: Any) -> Any:
     """A copy of a pydcs table with JSON values only.
 
     pydcs leaves a few Python objects in `Group.dict()` that its Lua writer
@@ -696,11 +696,11 @@ def _plain(v: Any) -> Any:
     same text here.
     """
     if isinstance(v, dict):
-        return {k: _plain(x) for k, x in v.items()}
+        return {k: plain(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
-        return [_plain(x) for x in v]
+        return [plain(x) for x in v]
     if isinstance(v, Enum):
-        return _plain(v.value)
+        return plain(v.value)
     if isinstance(v, TargetType):
         return v.id
     if v is None or isinstance(v, (bool, int, float, str)):
@@ -708,14 +708,14 @@ def _plain(v: Any) -> Any:
     raise TypeError(f"a {type(v).__name__} in a group table: {v!r}")
 
 
-def _walk(v: Any, fn: Callable[[Any, Any, Any], None]) -> None:
+def walk(v: Any, fn: Callable[[Any, Any, Any], None]) -> None:
     """Calls fn(container, key, value) for every field at any depth."""
     items: Iterable[tuple[Any, Any]] = (
         v.items() if isinstance(v, dict) else enumerate(v)
     )
     for k, x in list(items):
         if isinstance(x, (dict, list)):
-            _walk(x, fn)
+            walk(x, fn)
         fn(v, k, x)
 
 

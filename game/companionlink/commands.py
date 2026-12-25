@@ -10,6 +10,9 @@ now (`200` with its `units`, `404` when there is no such group).
 `POST /v1/damage` brings a restored mission's ground units and statics back
 down to the life they had (`200` with what the hook did; `409` when the
 mission is not the one named).
+`POST /v1/repair` puts a building, or a group with some of its dead units, back into the
+mission (`200` with what Skynet did; `409` as for the damage, `502` when the hook
+refused it).
 `POST /v1/mission/load` asks the server to load a mission from its `Missions/`
 (`202` with the mission it replaces; the load itself is not awaited).
 `POST /v1/ask` puts a prompt to the general's model (`200` with its answer; `503`
@@ -94,6 +97,16 @@ class SpawnRequest:
         if self.at is not None:
             body["at"] = self.at
         return json.dumps(body, separators=(",", ":")).encode("utf-8")
+
+
+@dataclass(frozen=True)
+class RepairRequest:
+    kind: str  # "static" or "group"
+    country: int
+    name: str
+    table: dict[str, Any]  # sent as "object" or "group"
+    revived: tuple[str, ...] = ()  # a group's units that come back
+    skynet: Optional[str] = None  # a building's name in Skynet
 
 
 @dataclass(frozen=True)
@@ -294,6 +307,49 @@ class CompanionCommands:
         ):
             raise CommandError(resp.status_code, "the damage answer is not the hook's")
         return DamageAnswer(applied, skipped, tuple(done))
+
+    def repair(self, boot: str, session: int, request: RepairRequest) -> str:
+        """Puts the building or the group back into the mission (boot, session)
+        (`POST /v1/repair`); what Skynet did: "done", "none" or "failed: <why>".
+
+        Any other answer than `200` (`409` another mission, `502` refused by the hook,
+        `503` link down or mission changing, `504` no answer in time: whether it was
+        repaired is not known), no answer, or a `200` that is not the hook's answer
+        raises CommandError. The caller logs it.
+        """
+        body: dict[str, Any] = {
+            "boot": boot,
+            "session": session,
+            "kind": request.kind,
+            "name": request.name,
+            "country": request.country,
+        }
+        if request.kind == "group":
+            body["group"] = request.table
+            body["revived"] = list(request.revived)
+        else:
+            body["object"] = request.table
+            if request.skynet is not None:
+                body["skynet"] = request.skynet
+        resp = self._send(
+            "POST",
+            "/v1/repair",
+            content=json.dumps(body, separators=(",", ":")).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        if resp.status_code != 200:
+            raise self._refusal(resp, quiet=True)
+        skynet = self._json(resp).get("skynet")
+        if not isinstance(skynet, str):
+            raise CommandError(resp.status_code, "the repair answer is not the hook's")
+        # The user is told when the event log has it.
+        log.log(
+            logging.WARNING if skynet.startswith("failed") else logging.DEBUG,
+            "companion repaired: %r, skynet %s",
+            request.name,
+            skynet,
+        )
+        return skynet
 
     def load_mission(self, file: str) -> tuple[str, int]:
         """Asks the companion to load `file` from the server's `Missions/`;

@@ -19,6 +19,7 @@ import logging
 import os
 import threading
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -50,9 +51,11 @@ from game.theater.theatergroundobject import (  # noqa: E402
     SamGroundObject,
     TheaterGroundObject,
 )
+from game.theater.theatergroup import SceneryUnit, TheaterUnit  # noqa: E402
 from game.warcommander import decide  # noqa: E402
 from game.warcommander.general import GeneralEvent  # noqa: E402
 from game.warcommander.needs import Need, NeedKey, NeedKind  # noqa: E402
+from game.warcommander.repairs import Order, repair  # noqa: E402
 from game.warcommander.warstate import NeedStatus, Reason  # noqa: E402
 from game.warcommander.watch import WarWatch  # noqa: E402
 from qt_ui import (  # noqa: E402
@@ -885,6 +888,119 @@ def test_lost_aircraft_are_replaced(
         None,
     )
     assert "Replaced: 1" in dialog.aircraft_stats_label.text()
+
+
+def damage(airborne: Airborne, seq: int, *units: TheaterUnit) -> None:
+    """The units die, in the event log from `seq` on."""
+    names = {
+        id(mapping.theater_unit): name
+        for name, mapping in airborne.game.live.name_map.theater_objects.items()
+    }
+    dead = [
+        entry(n, "dead", unit={"name": names[id(unit)], "type": "Unit", "side": 1})
+        for n, unit in enumerate(units, start=seq)
+    ]
+    airborne.entries(*dead)
+    assert not any(unit.alive for unit in units)
+
+
+def red_target(game: Game, category: str) -> TheaterGroundObject:
+    """Red's first target of the kind that the mission has as buildings of its own."""
+    return next(
+        tgo
+        for cp in game.theater.control_points_for(RED)
+        for tgo in cp.connected_objectives
+        if tgo.category == category
+        and not any(isinstance(unit, SceneryUnit) for unit in tgo.units)
+    )
+
+
+def test_repairs_run(
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="game.warcommander")
+    power = red_target(game, "power")
+    units = list(power.units)
+    damage(airborne, 1, *units)
+    airborne.fly(200)
+    airborne.fly(200 + 44 * 60)
+    assert commands.repairs == []
+
+    loaded = save_and_load(game, tmp_path / "repairs.retribution")
+    shot = LiveStateContext.get()
+    assert shot is not None and shot.abs_time is not None
+    [order] = repair(loaded, RED, shot.abs_time + timedelta(seconds=65), shot)
+    assert [unit.id for unit in order.units] == [units[0].id]
+
+    done = 205 + 45 * 60  # the clock runs on during a check
+    airborne.fly(done)
+    airborne.w.wait_for(lambda: len(commands.repairs) == 1)
+    [body] = commands.repairs
+    assert (body["boot"], body["session"], body["kind"]) == ("b1", 1, "static")
+    assert body["name"] == f"{units[0].unit_name} object"
+    assert body["skynet"] == units[0].unit_name
+    airborne.fly(done + 110)
+    assert len(commands.repairs) == 1
+    airborne.fly(done + 125)
+    airborne.w.wait_for(lambda: len(commands.repairs) == 2)
+    assert commands.repairs[1]["name"] == body["name"]
+    assert not any(unit.alive for unit in units)
+    assert "repaired" not in caplog.text
+
+    seq = len(units) + 1
+    back = {"name": body["name"], "type": "Unit", "side": 1, "category": "static"}
+    airborne.entries(entry(seq, "repaired", unit=back))
+
+    assert [unit for unit in units if unit.alive] == units[:1]
+    assert (
+        f"Commander: red: repaired {units[0].name} of {power.name} (power) at "
+        f"{power.control_point.name}" in caplog.messages
+    )
+
+
+def test_repairs_go_one_at_a_time(
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="qt_ui.repairer")
+    first, second, third, *_ = red_target(game, "power").units
+    damage(airborne, 1, first, second, third)
+    orders = [Order((unit,), None) for unit in (first, second, third)]
+    names = [f"{unit.unit_name} object" for unit in (first, second, third)]
+    shot = LiveStateContext.get()
+    assert shot is not None
+    commands.repair_gate = threading.Event()
+    commands.repair_refuse = (502, "campaign_repair: it stands")
+    repairer = airborne.commander.repairer
+
+    repairer.send(game, orders[:2], shot)
+    airborne.w.wait_for(lambda: len(commands.repairs) == 1)
+    repairer.send(game, orders[:2], shot)  # the first is on its way, the second waits
+    commands.repair_gate.set()
+    airborne.w.wait_for(lambda: len(commands.repairs) == 2 and not repairer.busy)
+    assert [body["name"] for body in commands.repairs] == names[:2]
+    ids = {body["object"]["unitId"] for body in commands.repairs}
+    assert len(ids) == 2, "from one snapshot"
+
+    # Refused for the same reason again: not told again.
+    repairer.send(game, orders[:1], shot)
+    airborne.w.wait_for(lambda: len(commands.repairs) == 3 and not repairer.busy)
+    assert len([m for m in caplog.messages if "it stands" in m]) == 2
+
+    # Another mission: what waits is not sent.
+    commands.repair_gate.clear()
+    repairer.send(game, orders[1:], shot)
+    airborne.w.wait_for(lambda: len(commands.repairs) == 4)
+    repairer.send(game, [], replace(shot, session=2))
+    commands.repair_gate.set()
+    airborne.w.wait_for(lambda: not repairer.busy)
+    assert len(commands.repairs) == 4
 
 
 def choose(

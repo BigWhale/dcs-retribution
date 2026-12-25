@@ -16,11 +16,14 @@ in groups that have a living unit. While an enemy aircraft is near, a launcher t
 due waits, and the next one's time begins only when it is given.
 
 Time is counted as in `supply.py`: from the last call, also when that is hours ago, and
-never twice after the clock was set back. Damage found at a call counts from that call.
+never twice after the clock was set back. A building found dead at a call is lost from
+that call on. For launchers the time runs for the whole site, from the call that first
+finds one missing; one lost while an older one is due may come back with it.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
@@ -39,6 +42,8 @@ if TYPE_CHECKING:
     from game.companionlink.snapshot import LiveSnapshot
     from game.theater.player import Player
     from game.theater.theatergroup import TheaterGroup, TheaterUnit
+
+log = logging.getLogger("game.warcommander")
 
 #: The repair crews of a side.
 CREWS = 2
@@ -60,7 +65,7 @@ _KINDS: dict[str, tuple[int, timedelta]] = {
 }
 
 #: Those that do nothing without the Skynet plugin.
-_FOR_SKYNET = frozenset({"power", "commandcenter", "comms"})
+FOR_SKYNET = frozenset({"power", "commandcenter", "comms"})
 
 #: From one launcher of a site to the next, with all ammo depots working and with none.
 LAUNCHER_EVERY = timedelta(hours=1)
@@ -143,6 +148,29 @@ def note_repaired(game: Game, unit: TheaterUnit) -> None:
         state.hit_at.pop(unit.id, None)
 
 
+def describe(unit: TheaterUnit) -> str:
+    """What comes back, such as "Tech combine of BONITO (factory) at Merseburg" or
+    "launcher for STAGHORN at Bindersleben"."""
+    site = unit.ground_object
+    base = site.control_point.name
+    if _is_launcher(unit):
+        return f"launcher for {site.name} at {base}"
+    return f"{unit.name} of {site.name} ({site.category}) at {base}"
+
+
+def log_repaired(unit: TheaterUnit) -> None:
+    """Tells the user that the unit lives again."""
+    site = unit.ground_object
+    what = describe(unit)
+    if _is_launcher(unit):
+        launchers = [u for u in site.units if _is_launcher(u)]
+        living = sum(u.alive for u in launchers)
+        what += f", {living} of {len(launchers)}"
+    else:
+        what = f"repaired {what}"
+    log.info(f"Commander: {site.control_point.captured.name.lower()}: {what}")
+
+
 def waiting(game: Game, player: Player) -> list[TheaterGroundObject]:
     """The side's damaged targets without a crew, in the order they get one."""
     state = game.war.side(player).repairs
@@ -178,7 +206,7 @@ def _targets(game: Game, player: Player) -> list[TheaterGroundObject]:
         tgo
         for cp in game.theater.control_points_for(player)
         for tgo in cp.connected_objectives
-        if tgo.category in _KINDS and (skynet or tgo.category not in _FOR_SKYNET)
+        if tgo.category in _KINDS and (skynet or tgo.category not in FOR_SKYNET)
     ]
 
 

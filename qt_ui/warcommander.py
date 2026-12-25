@@ -50,7 +50,8 @@ group (`Redirector.unsure`) is removed when the first snapshot read after that d
 show it. A flight being redirected is left alone. Every check also frees the aircraft of
 both sides whose turnaround is over, those of flights planned by hand too, and gives
 both the replacements of their lost aircraft and pilots (`game.warcommander.supply`),
-whether or not a commander is switched on.
+whether or not a commander is switched on. The same goes for the repairs of both
+(`game.warcommander.repairs`), which `Repairer` sends to the mission.
 
 A commander that is switched off cancels and removes nothing. Its packages go on:
 they are still held to the limit, released when they fit, and a failed launch is
@@ -107,6 +108,7 @@ from game.warcommander.limit import (
 from game.warcommander.menu import package_label
 from game.warcommander.needs import NeedKey, describe_package
 from game.warcommander.orders import update_statuses
+from game.warcommander.repairs import repair
 from game.warcommander.supply import replace_lost
 from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
@@ -116,6 +118,7 @@ from qt_ui.livelosses import LiveLosses, shown_in_dialog
 from qt_ui.modelato import ModelAto, show_moved
 from qt_ui.models import AtoModel, GameModel, PackageModel
 from qt_ui.redirector import Redirector
+from qt_ui.repairer import Repairer
 
 log = logging.getLogger(__name__)
 
@@ -207,6 +210,7 @@ class WarCommander(QObject):
         self.redirector = Redirector(launcher, losses, remover, self)
         self.redirector.done.connect(self._on_redirected)
         self.redirector.unsure.connect(self._on_unsure)
+        self.repairer = Repairer(launcher, self)
         self.general = General(
             lambda player: ModelAto(self._ato_model(player)), self.redirector, self
         )
@@ -248,6 +252,7 @@ class WarCommander(QObject):
         game = game_model.game
         if game is self._game:
             return
+        self.repairer.stop()
         self._game = game
         self._mission = None
         self._times = {}
@@ -265,13 +270,14 @@ class WarCommander(QObject):
         """Stops checking: the window closes."""
         self._timer.stop()
         self.redirector.stop()
+        self.repairer.stop()
 
     @Slot()
     def check(self) -> None:
-        """Ends turnarounds, replaces lost aircraft, removes stuck and astray flights
-        and sees to the launches of both sides' packages, then sees to the generals,
-        then runs the pass of the first side that is due, red's before blue's. What
-        goes wrong in one step is logged, and the next goes on."""
+        """Ends turnarounds, replaces lost aircraft, sends repairs, removes stuck and
+        astray flights and sees to the launches of both sides' packages, then sees to
+        the generals, then runs the pass of the first side that is due, red's before
+        blue's. What goes wrong in one step is logged, and the next goes on."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -288,6 +294,10 @@ class WarCommander(QObject):
         with _logged("replacing lost aircraft"):
             for player in (Player.BLUE, Player.RED):
                 replace_lost(game, player, now)
+        with _logged("repairing"):
+            snapshot = LiveStateContext.get()
+            for player in (Player.BLUE, Player.RED):
+                self._repair(game, player, now, snapshot)
         with _logged("removing stuck and astray flights"):
             self._remove_lost(game, now)
         self._retried = False
@@ -303,6 +313,19 @@ class WarCommander(QObject):
             if why is not None and mode is not CommanderMode.OFF:
                 self._pass(game, player, now, why)
                 return
+
+    def _repair(
+        self,
+        game: Game,
+        player: Player,
+        now: datetime,
+        snapshot: Optional[LiveSnapshot],
+    ) -> None:
+        """Orders what the side gets back now and has it sent."""
+        if snapshot is None or (snapshot.boot, snapshot.session) != game.live.current:
+            return
+        orders = repair(game, player, now, snapshot)
+        self.repairer.send(game, orders, snapshot)
 
     def _see_to_generals(self, game: Game, now: datetime) -> bool:
         """The generals look, are asked and have their orders carried out. Whether

@@ -68,7 +68,7 @@ from game.squadrons import Squadron
 from game.theater import Airfield, Carrier, ControlPoint, Lha, OffMapSpawn, TheaterUnit
 from game.unitmap import FlyingUnit, TheaterUnitMapping
 from game.warcommander.industry import turnaround
-from game.warcommander.repairs import note_repaired
+from game.warcommander.repairs import log_repaired, note_repaired
 
 if TYPE_CHECKING:
     from game import Game
@@ -164,6 +164,7 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
             if not unit.alive:
                 unit.revive(events)
                 aa_repaired |= unit.ground_object.has_aa
+            log_repaired(unit)
             revived.append(back)
         else:
             lost = _lost(e, record)

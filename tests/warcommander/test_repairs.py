@@ -8,6 +8,7 @@ needs (`spare_targets`).
 
 from __future__ import annotations
 
+import logging
 import pickle
 from datetime import datetime, timedelta
 from typing import cast
@@ -300,6 +301,20 @@ def test_launcher_asked_for_just_before(war: War) -> None:
     assert war.until(60) == [(60, [first.id])]
     assert [ids(order) for order in war.at(119)] == [[first.id]]
     assert [ids(order) for order in war.at(120)] == [[first.id, second.id]]
+
+
+def test_launcher_told(war: War, caplog: pytest.LogCaptureFixture) -> None:
+    [site] = build_sites(war.game, RED, SA_2)
+    first, second, *_ = launchers(site)
+    war.hit(first, second)
+    caplog.set_level(logging.INFO, logger="game.warcommander")
+    ref = LogRef(first.unit_name, "", None, "ground")
+
+    apply_entries(war.game, [LogEntry(1, "repaired", "b1", 1, unit=ref)])
+
+    base = site.control_point.name
+    line = f"Commander: red: launcher for {site.name} at {base}, 5 of 6"
+    assert line in caplog.messages
 
 
 def repaired_and_destroyed(game: Game, unit: TheaterUnit) -> None:  # noqa: F811

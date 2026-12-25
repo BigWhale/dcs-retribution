@@ -6,7 +6,7 @@ The link fake (`FakeCompanion`) serves `GET /v1/hello`, `GET /v1/stream` and
 connection, with the field names of the companion's minute snapshots and of
 its event log. The command fake (`FakeCommands`) answers `POST /v1/spawn`,
 `GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn`, `POST /v1/damage`,
-`POST /v1/mission/load` and `POST /v1/ask` as the companion does
+`POST /v1/repair`, `POST /v1/mission/load` and `POST /v1/ask` as the companion does
 (`docs/reference/campaign.md`, Command port).
 
 A game is generated from a campaign shipped with Retribution, created as the
@@ -403,6 +403,12 @@ class FakeCommands:
         #: answered 200, or None for 200 always.
         self.damage_refuse: Optional[tuple[int, str]] = None
         self.damage_ok = 0
+        #: The bodies of POST /v1/repair, in order.
+        self.repairs: list[dict[str, Any]] = []
+        #: The answer to every POST /v1/repair, or None for 200.
+        self.repair_refuse: Optional[tuple[int, str]] = None
+        #: POST /v1/repair answers only once this is set, if there is one.
+        self.repair_gate: Optional[threading.Event] = None
         #: The bodies of POST /v1/ask, in order.
         self.asks: list[dict[str, Any]] = []
         #: What the model answers to such a body, or the status and error the
@@ -440,6 +446,9 @@ class FakeCommands:
                     return
                 if self.path == "/v1/damage":
                     self.damage(json.loads(raw))
+                    return
+                if self.path == "/v1/repair":
+                    self.repair(json.loads(raw))
                     return
                 if self.path == "/v1/ask":
                     self.ask(json.loads(raw))
@@ -564,6 +573,28 @@ class FakeCommands:
                         "applied": applied,
                         "skipped": len(entries) - applied,
                         "entries": entries,
+                    },
+                )
+
+            def repair(self, body: dict[str, Any]) -> None:
+                with fake.lock:
+                    fake.repairs.append(body)
+                    refuse = fake.repair_refuse
+                    gate = fake.repair_gate
+                if gate is not None:
+                    gate.wait(10)
+                if refuse is not None:
+                    self.answer(refuse[0], {"error": refuse[1]})
+                    return
+                known = body["kind"] == "group" or "skynet" in body
+                self.answer(
+                    200,
+                    {
+                        "boot": body["boot"],
+                        "session": body["session"],
+                        "modelTime": 3601.2,
+                        "name": body["name"],
+                        "skynet": "done" if known else "none",
                     },
                 )
 

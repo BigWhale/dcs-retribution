@@ -2,8 +2,8 @@
 
 The fake (`FakeCommands`, in conftest) answers `POST /v1/spawn`,
 `GET /v1/spawns`, `GET /v1/spawns/{id}`, `POST /v1/despawn`, `POST /v1/damage`,
-`POST /v1/mission/load` and `POST /v1/ask` from a real HTTP server on 127.0.0.1 as the
-companion does (`docs/reference/campaign.md`, Command port): `202 {"id":"s-1"}`,
+`POST /v1/repair`, `POST /v1/mission/load` and `POST /v1/ask` from a real HTTP server
+on 127.0.0.1 as the companion does (`docs/reference/campaign.md`, Command port): `202 {"id":"s-1"}`,
 the mission's spawns under `spawns`, the spawn record under `spawn`, a
 despawn's `group` and `units`, a damage's `applied`, `skipped` and `entries`,
 a load's `202 {"file","boot","session"}`, errors as `{"error": "..."}` and a
@@ -24,6 +24,7 @@ from game.companionlink.commands import (
     CommandError,
     CompanionCommands,
     DamageAnswer,
+    RepairRequest,
     SpawnFailed,
     SpawnPending,
     SpawnInfo,
@@ -320,6 +321,40 @@ def test_damage_refused(fake: FakeCommands) -> None:
     assert refused.value.message == (
         "mission changed: the hook is at boot b3 session 1"
     )
+
+
+def test_repair(fake: FakeCommands) -> None:
+    commands = CompanionCommands(fake.address, TOKEN)
+    depot = {"name": "7 | Depot object", "x": 1.5, "y": 2.5}
+    site = {"name": "8 | SAM", "units": {"1": {"name": "SAM 1-1"}}}
+
+    building = RepairRequest(
+        "static", 81, "7 | Depot object", depot, skynet="7 | Depot"
+    )
+    assert commands.repair("b2", 3, building) == "done"
+    without_skynet = RepairRequest("static", 81, "7 | Depot object", depot)
+    assert commands.repair("b2", 3, without_skynet) == "none"
+    commands.repair("b2", 3, RepairRequest("group", 81, "8 | SAM", site, ("SAM 1-1",)))
+
+    common = {"boot": "b2", "session": 3, "country": 81}
+    static = {**common, "kind": "static", "name": "7 | Depot object", "object": depot}
+    assert fake.repairs == [
+        {**static, "skynet": "7 | Depot"},
+        static,
+        {
+            **common,
+            "kind": "group",
+            "name": "8 | SAM",
+            "group": site,
+            "revived": ["SAM 1-1"],
+        },
+    ]
+
+    fake.repair_refuse = (502, "campaign_repair: 7 | Depot object stands")
+    with pytest.raises(CommandError) as refused:
+        commands.repair("b2", 3, building)
+    assert refused.value.status == 502
+    assert refused.value.message == "campaign_repair: 7 | Depot object stands"
 
 
 def test_reachable(fake: FakeCommands) -> None:
