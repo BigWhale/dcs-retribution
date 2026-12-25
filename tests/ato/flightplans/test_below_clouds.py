@@ -88,9 +88,13 @@ def route(game: Game, flight: Flight) -> dict[str, dict[str, Any]]:
 
 
 def attacks(point: dict[str, Any]) -> list[dict[str, Any]]:
+    tasks = [
+        t["params"]["task"] if t["id"] == "ControlledTask" else t
+        for t in point["task"]["params"]["tasks"].values()
+    ]
     return [
         t["params"]
-        for t in point["task"]["params"]["tasks"].values()
+        for t in tasks
         if t["id"] in ("AttackGroup", "Bombing", "BombingRunway", "CarpetBombing")
     ]
 

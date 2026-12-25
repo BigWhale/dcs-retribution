@@ -46,7 +46,7 @@ from dcs.unitgroup import FlyingGroup, Group
 from game.ato.flightstate import Uninitialized, WaitingForStart
 from game.ato.flighttype import FlightType
 from game.ato.starttype import StartType
-from game.companionlink.attackheight import Ground, above_ground
+from game.companionlink.attackheight import Ground, above_ground, attack_of
 from game.companionlink.commands import SpawnRequest
 from game.companionlink.engage import attack_places, attacks
 from game.companionlink.resume import ResumePlan
@@ -607,7 +607,8 @@ def _attack_above_ground(group: dict[str, Any], snapshot: LiveSnapshot) -> None:
     for point in _values(group.get("route", {}).get("points")):
         if point.get("alt_type") == "BARO":
             for t in _values(point.get("task", {}).get("params", {}).get("tasks")):
-                above_ground(t["id"], t["params"], ground, lambda i: names.get(i, ""))
+                inner = attack_of(t["id"], t["params"])
+                above_ground(*inner, ground, lambda i: names.get(i, ""))
 
 
 def _drop_gone_tasks(group: dict[str, Any], there: Collection[int]) -> None:

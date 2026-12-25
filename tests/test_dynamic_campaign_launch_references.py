@@ -146,11 +146,19 @@ def launch(
     return generated, request.group
 
 
+def unwrapped(point: dict[str, Any]) -> list[dict[str, Any]]:
+    """The point's tasks, without their stop conditions."""
+    return [
+        t["params"]["task"] if t["id"] == "ControlledTask" else t
+        for t in point["task"]["params"]["tasks"].values()
+    ]
+
+
 def attacked(group: dict[str, Any]) -> set[int]:
     return {
         task["params"]["groupId"]
         for point in group["route"]["points"].values()
-        for task in point["task"]["params"]["tasks"].values()
+        for task in unwrapped(point)
         if task["id"] == "AttackGroup"
     }
 

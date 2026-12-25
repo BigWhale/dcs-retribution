@@ -54,6 +54,13 @@ class Ground:
         return alt if distance <= _SAME_GROUND else 0
 
 
+def attack_of(task: str, params: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The task's id and parameters, or those of the one it controls."""
+    if task == "ControlledTask":
+        return params["task"]["id"], params["task"]["params"]
+    return task, params
+
+
 def above_ground(
     task: str, params: dict[str, Any], ground: Ground, group_name: Callable[[int], str]
 ) -> None:
@@ -87,4 +94,5 @@ def above_ground_again(
         for point in group.points:
             if point.alt_type == "BARO":
                 for task in point.tasks:
-                    above_ground(task.id, task.params, ground, group_name)
+                    inner = attack_of(task.id, task.params)
+                    above_ground(*inner, ground, group_name)

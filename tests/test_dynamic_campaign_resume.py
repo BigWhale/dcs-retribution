@@ -461,7 +461,10 @@ def test_resumed_attack_counts_from_the_ground_at_the_target(
 
     points = written_group(mission, flight).points
     [point] = [p for p in points if str(p.name) == "INGRESS"]
-    attacks = [t.params for t in point.tasks if t.id == "AttackGroup"]
+    tasks = [
+        t.params["task"] if t.id == "ControlledTask" else t.dict() for t in point.tasks
+    ]
+    attacks = [t["params"] for t in tasks if t["id"] in ("AttackGroup", "Bombing")]
     assert attacks
     planned = ingress.alt.meters
     assert point.alt == pytest.approx(planned, abs=1)
