@@ -1,3 +1,5 @@
+from typing import Type
+
 from dcs.ships import (
     ALBATROS,
     CVN_71,
@@ -21,8 +23,10 @@ from dcs.ships import (
     USS_Arleigh_Burke_IIa,
     VINSON,
 )
+from dcs.unittype import VehicleType
 from dcs.vehicles import AirDefence
 
+from game.utils import Distance, nautical_miles
 from pydcs_extensions import highdigitsams as hds
 from pydcs_extensions import iranmilitaryassetspack as imap
 from pydcs_extensions import vietnamwarvessels as vwv
@@ -170,6 +174,18 @@ LAUNCHER_TRACKER_PAIRS = {
         usamap.CH_MIM104_LTAMDS_HEMTT,
     ),
     usamap.CH_THAAD_M1120: (usamap.CH_THAAD_ANTPY2,),
+}
+
+#: How far launchers reach at most when their tracking radar works but their group has
+#: no living search radar, as measured in DCS on lake on 2026-12-25: an SA-2 and an
+#: SA-3 fired at 2.7 NM and not at 5.9, a Hawk never. Launchers that are not here
+#: keep their range.
+RANGE_WITHOUT_SEARCH_RADAR: dict[Type[VehicleType], Distance] = {
+    AirDefence.S_75M_Volhov: nautical_miles(5),
+    hds.SAM_SA_2__V759__LN_SM_90: nautical_miles(5),
+    AirDefence.x_5p73_s_125_ln: nautical_miles(5),
+    hds.SAM_SA_3__V_601P__LN_5P73: nautical_miles(5),
+    AirDefence.Hawk_ln: nautical_miles(0),
 }
 
 UNITS_WITH_RADAR = {

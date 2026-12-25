@@ -10,8 +10,11 @@ import json
 import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Type
 
 import pytest
+from dcs.unittype import VehicleType
+from dcs.vehicles import AirDefence
 
 from game.ato.flight import Flight
 from game.ato.flighttype import FlightType
@@ -21,6 +24,7 @@ from game.commander.missionproposals import ProposedFlight
 from game.companionlink.liverecord import LiveTick
 from game.dcs.groundunittype import GroundUnitType
 from game.game import Game
+from game.sim import GameUpdateEvents
 from game.squadrons import Squadron
 from game.theater import Airfield, ControlPoint, NavalControlPoint, Player
 from game.theater.theatergroundobject import (
@@ -29,9 +33,20 @@ from game.theater.theatergroundobject import (
 )
 from game.transfers import Convoy, TransferOrder
 from game.unitmap import ConvoyUnit
-from game.utils import meters
+from game.utils import meters, nautical_miles
 from game.warcommander.needs import Need, NeedKey, NeedKind, find_needs, propose
 from tests.conftest import new_game, plan_by_hand
+from tests.warcommander.sites import (
+    HAWK,
+    PATRIOT,
+    SA_2,
+    SA_6,
+    SA_10,
+    SA_11,
+    Layout,
+    build_sites,
+    lose,
+)
 
 
 @pytest.fixture
@@ -140,6 +155,89 @@ def test_site_blocks_and_opens(wargames: Game) -> None:
     assert dead_key not in found
     for strike in under:
         assert dead_key not in found[strike.key].blocked_by
+
+
+def test_a_site_without_its_search_radar(wargames: Game) -> None:
+    [site] = build_sites(wargames, Player.RED, SA_2)
+    dead_key = NeedKey(NeedKind.DEAD, str(site.id))
+    strikes = [n for k, n in needs(wargames).items() if k.kind is NeedKind.STRIKE]
+    far, near = strikes[:2]
+    for strike, miles in ((far, 8), (near, 2)):
+        assert isinstance(strike.target, TheaterGroundObject)
+        away = nautical_miles(miles).meters
+        strike.target.position = site.position.point_from_heading(0, away)
+
+    assert site.max_threat_range() == meters(43000)
+    found = needs(wargames)
+    assert dead_key in found[far.key].blocked_by
+    assert dead_key in found[near.key].blocked_by
+
+    lose(site, AirDefence.p_19_s_125_sr)
+
+    assert site.max_threat_range() == nautical_miles(5)
+    assert site.max_threat_range(whole=True) == meters(43000)
+    found = needs(wargames)
+    assert dead_key not in found[far.key].blocked_by
+    assert dead_key in found[near.key].blocked_by
+    assert FlightType.SEAD in {f.task for f in propose(found[dead_key])}
+
+    lose(site, AirDefence.SNR_75V)
+
+    guns = AirDefence.ZSU_57_2.threat_range
+    assert site.max_threat_range() == meters(guns) > meters(0)
+
+
+def test_a_hawk_without_its_search_radar(wargames: Game) -> None:
+    [site] = build_sites(wargames, Player.BLUE, HAWK)
+    group = site.groups[0]
+    dead_key = NeedKey(NeedKind.DEAD, str(site.id))
+
+    def tasks() -> set[FlightType]:
+        return {f.task for f in propose(needs(wargames, Player.RED)[dead_key])}
+
+    assert group.max_threat_range() == meters(45000)
+    assert FlightType.SEAD in tasks()
+
+    lose(site, AirDefence.Hawk_sr)
+
+    assert group.max_threat_range() == meters(0)
+    assert FlightType.SEAD not in tasks()
+
+    # A second kind of search radar.
+    group.units[-1].type = AirDefence.Hawk_cwar
+    assert group.max_threat_range() == meters(45000)
+
+
+@pytest.mark.parametrize(
+    "layout, radar, lost, reach",
+    [
+        (SA_10, AirDefence.S_300PS_40B6MD_sr_19J6, 2, 120000),
+        (SA_11, AirDefence.SA_11_Buk_SR_9S18M1, 1, 50000),
+        (PATRIOT, AirDefence.Patriot_str, 1, 100000),
+        (SA_6, AirDefence.Kub_1S91_str, 1, 0),
+    ],
+)
+def test_other_sites_keep_their_range(
+    wargames: Game, layout: Layout, radar: Type[VehicleType], lost: int, reach: int
+) -> None:
+    [site] = build_sites(wargames, Player.RED, layout)
+    lose(site, radar, lost)
+    assert site.groups[0].max_threat_range() == meters(reach)
+
+
+def test_a_repaired_radar_brings_the_range_back(wargames: Game) -> None:
+    [site] = build_sites(wargames, Player.RED, SA_2)
+    radar = site.groups[0].units[0]
+    whole = site.threat_poly()
+
+    radar.kill(GameUpdateEvents())
+    weak = site.threat_poly()
+    assert whole and weak and weak.area < whole.area
+
+    radar.revive(GameUpdateEvents())
+    back = site.threat_poly()
+    assert site.max_threat_range() == meters(43000)
+    assert back and back.area == whole.area
 
 
 def test_hand_planned_package_covers(wargames: Game) -> None:

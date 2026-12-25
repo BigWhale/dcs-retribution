@@ -202,9 +202,12 @@ class TheaterGroundObject(MissionTarget, SidcDescribable, ABC):
         """Calculate the maximum detection range of the ground object"""
         return max((g.max_detection_range() for g in self.groups), default=meters(0))
 
-    def max_threat_range(self) -> Distance:
-        """Calculate the maximum threat range of the ground object"""
-        return max((g.max_threat_range() for g in self.groups), default=meters(0))
+    def max_threat_range(self, whole: bool = False) -> Distance:
+        """Calculate the maximum threat range of the ground object, with `whole` as if
+        all its units lived"""
+        return max(
+            (g.max_threat_range(whole=whole) for g in self.groups), default=meters(0)
+        )
 
     def threat_poly(self) -> ThreatPoly | None:
         if self._threat_poly is None:

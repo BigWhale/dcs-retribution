@@ -7,7 +7,12 @@ from dcs import Point
 from dcs.triggers import TriggerZone
 from dcs.unittype import ShipType, StaticType, UnitType as DcsUnitType, VehicleType
 
-from game.data.radar_db import LAUNCHER_TRACKER_PAIRS, TELARS, TRACK_RADARS
+from game.data.radar_db import (
+    LAUNCHER_TRACKER_PAIRS,
+    RANGE_WITHOUT_SEARCH_RADAR,
+    TELARS,
+    TRACK_RADARS,
+)
 from game.data.units import ANTI_AIR_UNIT_CLASSES, UnitClass
 from game.dcs.groundunittype import GroundUnitType
 from game.dcs.shipunittype import ShipUnitType
@@ -20,6 +25,15 @@ if TYPE_CHECKING:
     from game.layout.layout import LayoutUnit
     from game.sim import GameUpdateEvents
     from game.theater.theatergroundobject import TheaterGroundObject
+
+#: The classes of the radars that find aircraft for a site.
+_SEARCH_RADAR_CLASSES = frozenset(
+    {
+        UnitClass.SEARCH_RADAR,
+        UnitClass.SEARCH_TRACK_RADAR,
+        UnitClass.SPECIALIZED_RADAR,
+    }
+)
 
 FIXED_POS_ARG = "--fix-pos"
 FIXED_HDG_ARG = "--fix-hdg"
@@ -96,7 +110,7 @@ class TheaterUnit:
 
     def revive(self, events: GameUpdateEvents) -> None:
         self.alive = True
-        self.ground_object.threat_poly()
+        self.ground_object.invalidate_threat_poly()
         events.update_tgo(self.ground_object)
         if self.ground_object.is_iads:
             iads = self.ground_object.control_point.coalition.game.theater.iads_network
@@ -134,6 +148,21 @@ class TheaterUnit:
         return (
             self.unit_type is not None
             and self.unit_type.unit_class in ANTI_AIR_UNIT_CLASSES
+        )
+
+    @property
+    def is_track_radar(self) -> bool:
+        """Whether it guides the missiles of a site's launchers, dead or alive."""
+        return self.type in TRACK_RADARS
+
+    @property
+    def is_search_radar(self) -> bool:
+        """Whether it finds aircraft for a site, dead or alive. An early warning radar
+        does not."""
+        return (
+            self.unit_type is not None
+            and self.unit_type.unit_class in _SEARCH_RADAR_CLASSES
+            and (getattr(self.type, "detection_range", None) or 0) > 0
         )
 
     @property
@@ -238,9 +267,15 @@ class TheaterGroup:
         ranges = (u.detection_range for u in self.units if u.is_anti_air)
         return max(ranges, default=meters(0))
 
-    def max_threat_range(self, radar_only: bool = False) -> Distance:
+    def max_threat_range(
+        self, radar_only: bool = False, whole: bool = False
+    ) -> Distance:
         """Calculate the maximum threat range of the TheaterGroup.
-        This also checks for Launcher and Tracker Pairs and if they are functioning or not. Allows to also use only radar emitting units for the calculation with the parameter.
+
+        A launcher that needs a tracking radar reaches nothing without a living one that
+        fits. Without a living search radar some reach less, as tested on lake on
+        2026-12-25 (`RANGE_WITHOUT_SEARCH_RADAR`). `radar_only` leaves out what shoots
+        without a radar. `whole` counts every unit as living.
         """
         max_non_radar = meters(0)
         max_telar_range = meters(0)
@@ -248,23 +283,30 @@ class TheaterGroup:
         live_trs = set()
         launchers: dict[Type[VehicleType], Distance] = {}
         for unit in self.units:
-            if not unit.alive or not unit.is_anti_air:
+            if not (unit.alive or whole) or not unit.is_anti_air:
                 continue
+            # The unit's own property is 0 when it is dead.
+            threat_range = meters(getattr(unit.type, "threat_range", None) or 0)
             if unit.type in TRACK_RADARS:
                 live_trs.add(unit.type)
             elif unit.type in TELARS:
-                max_telar_range = max(max_telar_range, unit.threat_range)
+                max_telar_range = max(max_telar_range, threat_range)
             elif (
                 issubclass(unit.type, VehicleType)
                 and unit.type in LAUNCHER_TRACKER_PAIRS
             ):
-                launchers[unit.type] = unit.threat_range
+                launchers[unit.type] = threat_range
             else:
-                max_non_radar = max(max_non_radar, unit.threat_range)
+                max_non_radar = max(max_non_radar, threat_range)
         for launcher, threat_range in launchers.items():
-            for tr in LAUNCHER_TRACKER_PAIRS[launcher]:
-                if tr in live_trs:
-                    max_tel_range = max(max_tel_range, threat_range)
+            if live_trs.isdisjoint(LAUNCHER_TRACKER_PAIRS[launcher]):
+                continue
+            weak = RANGE_WITHOUT_SEARCH_RADAR.get(launcher)
+            if weak is not None and not any(
+                (unit.alive or whole) and unit.is_search_radar for unit in self.units
+            ):
+                threat_range = min(threat_range, weak)
+            max_tel_range = max(max_tel_range, threat_range)
         if radar_only:
             return max(max_tel_range, max_telar_range)
         return max(max_tel_range, max_telar_range, max_non_radar)
