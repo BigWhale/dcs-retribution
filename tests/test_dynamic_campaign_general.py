@@ -669,6 +669,7 @@ class OnStation:
         self.commands.despawn_gate = self.gate
         self.a.commander.check()
         self.a.w.wait_for(lambda: not asking())
+        self.a.w.pump()  # the answer may have come since the last one
         self.a.commander.check()
         [result] = of(self.a.game).results
         assert " to CAP " in result and result.endswith(": done")
