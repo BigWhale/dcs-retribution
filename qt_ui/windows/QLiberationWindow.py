@@ -128,6 +128,7 @@ class QLiberationWindow(QMainWindow):
         # A dynamic campaign is autosaved after each launch, removal and redirect: a
         # save from before a removal would hold a flight the mission has not.
         self.flight_launcher.launched.connect(self.dynamic_autosave.autosave_now)
+        self.flight_launcher.made_way.connect(self.dynamic_autosave.autosave_now)
         self.live_losses.removed_flight_left.connect(self.dynamic_autosave.autosave_now)
         self.war_commander.redirector.seen.connect(self.dynamic_autosave.autosave_now)
         # A dynamic campaign's Begin and Continue, and whether the companion's
@@ -505,16 +506,19 @@ class QLiberationWindow(QMainWindow):
 
             self.updateWindowTitle(file[0])
 
+    def _halfway(self) -> bool:
+        return self.war_commander.redirector.halfway or self.flight_launcher.making_way
+
     def _may_save(self) -> bool:
-        """Waits for a flight that is out of the mission to be redirected, as the
-        autosave on quit does; says so when that takes too long."""
-        redirector = self.war_commander.redirector
-        if wait_while(lambda: redirector.halfway, dynamicautosave.QUIT_WAIT_S):
+        """Waits for a flight that is out of the mission (redirected, or making way for a
+        landed plane), as the autosave on quit does; says so when that takes too
+        long."""
+        if wait_while(self._halfway, dynamicautosave.QUIT_WAIT_S):
             return True
         QMessageBox.warning(
             self,
             "Not saved",
-            "A flight in the mission gets new orders just now. Save again in a few "
+            "A flight in the mission is being replaced just now. Save again in a few "
             "seconds.",
             QMessageBox.StandardButton.Ok,
         )
@@ -857,7 +861,7 @@ class QLiberationWindow(QMainWindow):
         if result in [QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No]:
             if result == QMessageBox.StandardButton.Yes:
                 self.saveGame()
-                if self.war_commander.redirector.halfway:
+                if self._halfway():
                     event.ignore()  # it was not saved
                     return
             # A dynamic campaign that has begun keeps its own record, whatever

@@ -57,6 +57,20 @@ hands it over (`held`) for the ATO to show it unable to take off. Launch now
 refuses a held flight with the reason (`launch_failed`), without failing it:
 after Continue the runway is whole again, and it is overdue like any other.
 
+A flight that is to start on stands waits while a landed plane still taxies in at its
+field (`taxiin.waits`). It is noted (`Flight.waited`), so it is due as soon as the field
+is clear and never overdue. If no flight of
+its package is launched then, the package's time over target moves, so that its flights
+still go together. Launch now is refused meanwhile, as for a held flight.
+
+When a launched flight stands in the way of a landed plane all the same
+(`taxiin.in_the_way`; a runway start's spot is DCS's choice), its group is despawned on
+a worker thread, the flight busy meanwhile, and it is as if it had never been launched
+(`Flight.made_way`): it waits until the field is clear and launches again. It keeps its
+place under the limit (`Package.begun`), and makes way once only. When the removal
+fails, only its answer may have been lost: the first snapshot read after it decides
+whether the group is gone.
+
 A flight starts as planned when it is a plane leaving an airfield: Cold, Warm,
 Runway or In flight; anything else (a helicopter, a FOB, a ship, off-map)
 starts in the air over its departure. A Cold or Warm flight takes the spots of
@@ -134,11 +148,12 @@ from game.companionlink.launching import due_flights, overdue_flights
 from game.companionlink.linkstatus import LinkStatus
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.parking import ParkingClaims, ParkingPlan, plan_parking
-from game.companionlink.snapshot import LiveSnapshot
+from game.companionlink.snapshot import LiveSnapshot, oldest_read
+from game.companionlink.taxiin import in_the_way, waits
 from game.server import EventStream
 from game.sim.gameupdateevents import GameUpdateEvents
 from game.theater.controlpoint import Airfield
-from game.warcommander.limit import end_standby, may_begin
+from game.warcommander.limit import earliest_tot, end_standby, may_begin
 from game.warcommander.redirect import Redirect
 from qt_ui import liberation_install
 from qt_ui.companionlinkcontroller import CompanionLinkController
@@ -183,9 +198,12 @@ def flight_locked(flight: Flight, launcher: Optional[FlightLauncher] = None) -> 
 
 def being_redirected(flight: Flight) -> bool:
     """Whether the flight, launched already, gets new orders just now (by the
-    `Redirector`): then nobody else takes or changes it."""
+    `Redirector`) or makes way for a landed plane: then nobody else takes or changes
+    it."""
     launcher = FlightLauncher.current()
-    return launcher is not None and flight in launcher.redirecting
+    return launcher is not None and (
+        flight in launcher.redirecting or (flight.launched and launcher.is_busy(flight))
+    )
 
 
 def package_locked(package: Package, launcher: Optional[FlightLauncher] = None) -> bool:
@@ -212,6 +230,10 @@ class FlightLauncher(QObject):
     #: A Flight held at a runway the mission destroyed, the first tick past
     #: its start in a mission; it is not launched.
     held = Signal(object)
+    #: A Flight that waits for a landed plane to park, the first tick it is due.
+    waiting = Signal(object)
+    #: A Flight that has left the mission to let a landed plane pass; it launches again.
+    made_way = Signal(object)
     #: A commander's Package that was due and is on standby now.
     standby = Signal(object)
 
@@ -224,6 +246,9 @@ class FlightLauncher(QObject):
     # From a worker thread: (epoch, spawn id), as soon as the companion
     # accepted the spawn.
     _spawn_asked = Signal(int, str)
+    # From a worker thread: (epoch, flight, its group's name, the mission (boot,
+    # session) it was in, error or None).
+    _way_made = Signal(int, object, str, object, object)
 
     def __init__(
         self, link: CompanionLinkController, parent: Optional[QObject] = None
@@ -262,6 +287,11 @@ class FlightLauncher(QObject):
         # The held flights logged, each with the mission (boot, session) it
         # was held in.
         self._told_held: set[tuple[tuple[str, int], Flight]] = set()
+        # The snapshot last searched for a flight in a landed plane's way.
+        self._searched: Optional[LiveSnapshot] = None
+        # The flights whose removal for one failed: the group's name, the mission it
+        # was in and when.
+        self._maybe_gone: dict[Flight, tuple[str, tuple[str, int], datetime]] = {}
         # Whether the held names could not be had at the last ask (logged).
         self._held_failed = False
         self._timer = QTimer(self)
@@ -273,6 +303,7 @@ class FlightLauncher(QObject):
         queued = Qt.ConnectionType.QueuedConnection
         self._spawn_done.connect(self._on_spawn_done, queued)  # type: ignore[arg-type]
         self._spawn_asked.connect(self._on_spawn_asked, queued)  # type: ignore[arg-type]
+        self._way_made.connect(self._on_way_made, queued)  # type: ignore[arg-type]
 
     @classmethod
     def current(cls) -> Optional[FlightLauncher]:
@@ -302,6 +333,7 @@ class FlightLauncher(QObject):
         self._sent_as.clear()
         self._sent_into.clear()
         self._sent_start.clear()
+        self._maybe_gone.clear()
         self._forget_mission()
         if game is not None and game.dynamic_campaign:
             self._timer.start()
@@ -335,6 +367,12 @@ class FlightLauncher(QObject):
         """Whether any flight is on its way to the live mission."""
         return bool(self._in_progress)
 
+    @property
+    def making_way(self) -> bool:
+        """Whether a launched flight is being removed for a landed plane: a save would
+        not fit the mission."""
+        return any(flight.launched for flight in self._in_progress)
+
     def busy_flights(self) -> frozenset[Flight]:
         """The flights on their way to the live mission, those being redirected too."""
         return frozenset(self._in_progress | self.redirecting)
@@ -359,6 +397,16 @@ class FlightLauncher(QObject):
             log.warning("Launch: %s", message)
             self.launch_failed.emit(flight, message)
             return
+        now = LiveStateContext.clock().now()
+        if game is not None and now is not None and waits(game, flight, now):
+            message = (
+                f"{flight} was not launched: a landed aircraft is still taxiing to "
+                "its stand, which may be the one the flight would get. Press Launch "
+                "again in a few minutes"
+            )
+            log.warning("Launch: %s", message)
+            self.launch_failed.emit(flight, message)
+            return
         self._failed.discard(flight)
         self._launch(flight)
 
@@ -366,7 +414,11 @@ class FlightLauncher(QObject):
         """Launches a commander's flight that failed, if the limit lets its
         package begin; otherwise that is on standby. Whether it was tried."""
         game = self._game
-        if game is None or not self._may_begin(game, flight, now):
+        if (
+            game is None
+            or self._waits(game, flight, now)
+            or not self._may_begin(game, flight, now)
+        ):
             return False
         self._by_user.discard(flight)
         self._failed.discard(flight)
@@ -382,11 +434,28 @@ class FlightLauncher(QObject):
             self.standby.emit(flight.package)
         return False
 
+    def _waits(self, game: Game, flight: Flight, now: datetime) -> bool:
+        """Whether the flight, due at `now`, waits for a landed plane to park; it is
+        noted, and handed over (`waiting`) the first time."""
+        landed = waits(game, flight, now)
+        if not landed:
+            return False
+        if not flight.waited:
+            flight.waited = True
+            log.info(
+                "Launch: %s waits until %s has parked",
+                flight,
+                ", ".join(repr(name) for name in landed),
+            )
+            self.waiting.emit(flight)
+        return True
+
     @Slot()
     def check(self) -> None:
         """Hands over the flights overdue at the mission clock's time and
-        those held past their start, then launches the first flight that is
-        due and that the limit lets begin."""
+        those held past their start, has a flight in a landed plane's way removed,
+        then launches the first flight that is due, does not wait for a landed plane
+        and that the limit lets begin."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -397,15 +466,123 @@ class FlightLauncher(QObject):
             if overdue:
                 self.overdue.emit(overdue)
             self._hand_over_held(game, now)
+            if receiving:
+                self._make_way(game)
         due = due_flights(game, now, receiving, self._in_progress, self._failed)
         # One a tick: each is generated on the GUI thread, and many may be due
         # at once (a reopened save). The others are due again next tick.
         for flight in due:
             assert now is not None
+            if self._waits(game, flight, now):
+                continue
             if self._may_begin(game, flight, now):
                 self._by_user.discard(flight)
                 self._launch(flight)
                 break
+
+    def _make_way(self, game: Game) -> None:
+        """Has the flight removed from the mission that the newest snapshot shows in
+        a landed plane's way, if any."""
+        snapshot = LiveStateContext.get()
+        if (
+            snapshot is None
+            or snapshot is self._searched
+            or (snapshot.boot, snapshot.session) != game.live.current
+        ):
+            return
+        self._searched = snapshot
+        read = oldest_read(snapshot)
+        for asked, (group, mission, at) in list(self._maybe_gone.items()):
+            if read is not None and read > at:
+                del self._maybe_gone[asked]
+                if group not in snapshot.names:
+                    self._made_way(asked, group, mission)
+        found = in_the_way(game, snapshot)
+        if found is None:
+            return
+        flight, landed = found
+        name = flight.live_group_name
+        if name is None or flight in self.busy_flights():
+            return
+        log.warning(
+            "Launch: %s (%r) stands in the way of %r, which has landed and stands "
+            "still; it leaves the mission and launches again",
+            flight,
+            name,
+            landed,
+        )
+        self._in_progress.add(flight)
+        self.launch_started.emit(flight)
+        threading.Thread(
+            target=self._despawn,
+            args=(
+                self._epoch,
+                flight,
+                name,
+                game.live.current,
+                liberation_install.companion_command_address(),
+                liberation_install.companion_command_token(),
+            ),
+            name=f"make way {name}",
+            daemon=True,
+        ).start()
+
+    def _despawn(
+        self,
+        epoch: int,
+        flight: Flight,
+        name: str,
+        mission: tuple[str, int],
+        address: str,
+        token: str,
+    ) -> None:
+        """On a worker thread: removes the group."""
+        error: Optional[str] = None
+        try:
+            if CompanionCommands(address, token).despawn(name) is None:
+                error = "it was not in the mission any more"
+        except Exception as e:
+            error = _text(e)
+        self._way_made.emit(epoch, flight, name, mission, error)
+
+    @Slot(int, object, str, object, object)
+    def _on_way_made(
+        self,
+        epoch: int,
+        flight: Flight,
+        name: str,
+        mission: tuple[str, int],
+        error: Optional[str],
+    ) -> None:
+        if epoch != self._epoch:
+            return
+        self._in_progress.discard(flight)
+        if error is None:
+            self._made_way(flight, name, mission)
+            return
+        log.warning("Launch: %s did not make way: %s", flight, error)
+        now = LiveStateContext.clock().now()
+        if now is not None:
+            self._maybe_gone[flight] = name, mission, now
+
+    def _made_way(self, flight: Flight, name: str, mission: tuple[str, int]) -> None:
+        """The flight's group is gone: it is to be launched again, unless it has left
+        the ATO, as one whose aircraft are all lost, or its mission is over."""
+        if not flightstatus.launched_as(flight, name, mission) or not any(
+            f is flight for f in flight.package.flights
+        ):
+            return
+        # Its names stay in the name map until it launches again: the event log may
+        # still tell of a loss.
+        flight.launched = False
+        flight.launched_at = None
+        flight.live_group_name = None
+        flight.live_status = None
+        flight.made_way = True
+        flight.waited = True
+        flight.package.begun = True
+        EventStream.put_nowait(GameUpdateEvents().update_flight(flight))
+        self.made_way.emit(flight)
 
     def _hand_over_held(self, game: Game, now: Optional[datetime]) -> None:
         """Logs and hands over (`held`) each held flight whose start is at or
@@ -464,6 +641,7 @@ class FlightLauncher(QObject):
             EventStream.put_nowait(
                 GameUpdateEvents().update_flights_in_package(flight.package)
             )
+        self._go_together(flight, now)
         self._unconfirmed.discard(flight)
         self._in_progress.add(flight)
         self.launch_started.emit(flight)
@@ -539,6 +717,19 @@ class FlightLauncher(QObject):
             daemon=True,
         )
         worker.start()
+
+    def _go_together(self, flight: Flight, now: datetime) -> None:
+        """The package of a flight that waited for a landed plane goes as early as it
+        can from `now` on, unless a flight of it is launched or on its way."""
+        package = flight.package
+        if (
+            not flight.waited
+            or flight.flight_plan.startup_time() >= now
+            or any(f.launched or f in self._in_progress for f in package.flights)
+        ):
+            return
+        package.time_over_target = earliest_tot(package, now)
+        EventStream.put_nowait(GameUpdateEvents().update_flights_in_package(package))
 
     def request_for(
         self,

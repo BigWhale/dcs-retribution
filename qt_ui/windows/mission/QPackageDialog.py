@@ -225,6 +225,7 @@ class QPackageDialog(QDialog):
                 launcher.launch_started,
                 launcher.launched,
                 launcher.launch_failed,
+                launcher.made_way,
             ):
                 for slot in slots:
                     signal.connect(slot)

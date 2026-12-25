@@ -126,6 +126,7 @@ from game.companionlink.liverecord import (
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.pickup import adopt_spawns, vanished_flights
 from game.companionlink.snapshot import LiveSnapshot
+from game.companionlink.taxiin import follow_landings
 from game.server import EventStream
 from game.sim import GameUpdateEvents
 from qt_ui import liberation_install
@@ -547,6 +548,7 @@ class CompanionLinkController(QObject):
         before = movements(game)
         game.live.keep(snapshot)
         update_statuses(game, snapshot)
+        follow_landings(game, snapshot)
         LiveStateContext.set(snapshot)
         LiveStateContext.clock().update(snapshot, time.monotonic())
         try:

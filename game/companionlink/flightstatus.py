@@ -9,6 +9,9 @@ status is `UNABLE_TO_TAKE_OFF` for the rest of that mission. Helicopters are
 never held. A new mission of the campaign (Continue) empties `cratered`, so the
 flight is no longer held, and overdue like any other.
 
+A flight that is to start on stands of an airfield waits while a landed plane still
+taxies in there (`game.companionlink.taxiin`): `WAITING_FOR_LANDED`, from its start on.
+
 A launched flight's status (`Flight.live_status`) follows its aircraft. At the
 spawn it is its start type's (`start_status`): a ground start is
 `ON_THE_GROUND`, an air start `IN_FLIGHT`. Each followed snapshot then counts
@@ -54,6 +57,8 @@ from game.ato.flightplans.patrolling import PatrollingFlightPlan
 from game.ato.flighttype import FlightType
 from game.ato.flightwaypointtype import FlightWaypointType
 from game.ato.starttype import StartType
+from game.companionlink.snapshot import oldest_read
+from game.companionlink.taxiin import MOVED_M, field_at, waits
 from game.theater.controlpoint import Airfield, ControlPoint
 from game.utils import meters, nautical_miles
 
@@ -70,10 +75,6 @@ STUCK_AFTER = timedelta(minutes=45)
 #: Mission time without a movement at its airfield after which a flight that has
 #: begun to taxi is stuck.
 QUIET_AFTER = timedelta(minutes=5)
-#: An aircraft on the ground this far (m) from where it stood has moved.
-MOVED_M = 5.0
-#: An aircraft on the ground within this (m) of an airfield is at that field.
-FIELD_RADIUS_M = 5000.0
 #: Snapshots further apart than this may have missed a movement.
 MAX_GAP = timedelta(seconds=90)
 #: This far from its package's routes a flight is astray. Of 81 recorded flights one flew
@@ -87,6 +88,7 @@ OFF_STATION = nautical_miles(10)
 
 class FlightStatus(Enum):
     UNABLE_TO_TAKE_OFF = "Unable to take off"
+    WAITING_FOR_LANDED = "Waiting for landed aircraft to park"
     ON_THE_GROUND = "On the ground"
     TAXIING = "Taxiing"
     IN_FLIGHT = "In Flight"
@@ -179,15 +181,6 @@ def _going_home(flight: Flight, units: Sequence[LiveUnit], now: datetime) -> boo
     )
 
 
-def oldest_read(snapshot: LiveSnapshot) -> Optional[datetime]:
-    """The mission time every record of the snapshot was read at or after."""
-    if snapshot.abs_time is None:
-        return None
-    return snapshot.abs_time - timedelta(
-        seconds=snapshot.model_time - snapshot.read_since
-    )
-
-
 class GroundWatch:
     """When something last moved on the ground or took off at each airfield, from
     the snapshots of the followed mission, each given once (`follow`).
@@ -237,7 +230,7 @@ class GroundWatch:
                 self._taxied.add(u.name)
             self._places[u.name] = u.x, u.y, u.in_air
             # Of an aircraft that took off, the field it left.
-            field = _field_at(game, *((x, y) if u.in_air else (u.x, u.y)))
+            field = field_at(game, *((x, y) if u.in_air else (u.x, u.y)))
             if field is not None:
                 self._moved[field] = now
 
@@ -252,20 +245,6 @@ class GroundWatch:
             return False
         moved = max(self._since, self._moved.get(field, self._since))
         return until - moved >= QUIET_AFTER
-
-
-def _field_at(game: Game, x: float, y: float) -> Optional[ControlPoint]:
-    """The airfield nearest to the place, if it is close enough."""
-    distance, field = min(
-        (
-            (math.hypot(cp.position.x - x, cp.position.y - y), cp)
-            for cp in game.theater.controlpoints
-            if isinstance(cp, Airfield)
-        ),
-        key=lambda found: found[0],
-        default=(math.inf, None),
-    )
-    return field if distance <= FIELD_RADIUS_M else None
 
 
 def stuck(
@@ -353,17 +332,22 @@ def status_of(
     game: Game, flight: Flight, now: datetime | None
 ) -> Optional[FlightStatus]:
     """The flight's status at `now`: a launched flight's `live_status`, or
-    `IN_FLIGHT` without one; `UNABLE_TO_TAKE_OFF` for a held flight whose
-    start is at or before `now`; otherwise none (no time, or a start time that
-    cannot be computed, is none too)."""
+    `IN_FLIGHT` without one; for one whose start is at or before `now`,
+    `UNABLE_TO_TAKE_OFF` when it is held and `WAITING_FOR_LANDED` when it waits for a
+    plane that taxies in (`taxiin.waits`), but not on standby; otherwise none (no
+    time, or a start time that cannot be computed, is none too)."""
     if flight.launched:
         return flight.live_status or FlightStatus.IN_FLIGHT
-    if now is None or not held(game, flight):
+    if now is None:
+        return None
+    if held(game, flight):
+        status = FlightStatus.UNABLE_TO_TAKE_OFF
+    elif flight.package.standby_since is None and waits(game, flight, now):
+        status = FlightStatus.WAITING_FOR_LANDED
+    else:
         return None
     try:
         start = flight.flight_plan.startup_time()
     except Exception:
         return None
-    if start <= now:
-        return FlightStatus.UNABLE_TO_TAKE_OFF
-    return None
+    return status if start <= now else None

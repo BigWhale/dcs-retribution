@@ -397,6 +397,7 @@ def write_restore(game: Game, path: Path) -> RestoreResult:
         flight.launched_at = None
         flight.live_group_name = None
         flight.live_status = None
+        flight.made_way = False
     for coalition in (game.blue, game.red):
         held = [f for package in coalition.ato.packages for f in package.flights]
         for squadron in coalition.air_wing.iter_squadrons():

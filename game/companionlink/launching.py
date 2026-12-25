@@ -8,7 +8,9 @@ flight whose start passed more than `OVERDUE_S` ago while nobody launched it is
 overdue instead: it is never launched, and the campaign deletes it. A flight
 held at a runway the running mission destroyed (`flightstatus.held`) is
 neither due nor overdue: it stays in the ATO, not launched. So are the flights
-of a commander's package on standby (`game.warcommander.limit`).
+of a commander's package on standby (`game.warcommander.limit`). A flight that had to
+wait for a landed plane to park (`Flight.waited`, `game.companionlink.taxiin`) stays
+due from its start on, however late, and is never overdue.
 """
 
 from __future__ import annotations
@@ -45,7 +47,7 @@ def due_flights(
     mission's time is known. Otherwise every flight of both ATOs that is not
     launched, not being launched (`in_progress`), not failed, not held and not
     on standby, whose start time is `now` or earlier and at most `OVERDUE_S`
-    before it. A flight whose start time cannot be computed is skipped.
+    before it, unless the flight had to wait. A flight whose start time cannot be computed is skipped.
     """
     if not game.dynamic_campaign or not receiving or now is None:
         return []
@@ -55,7 +57,9 @@ def due_flights(
     due: list[tuple[datetime, Flight]] = []
     for flight in _waiting(game, in_progress, failed):
         start = _start(flight)
-        if start is not None and earliest <= start <= now:
+        if start is None or start > now:
+            continue
+        if start >= earliest or flight.waited:
             due.append((start, flight))
     due.sort(key=lambda entry: entry[0])
     return [flight for _, flight in due]
@@ -80,7 +84,7 @@ def overdue_flights(
     overdue: list[Flight] = []
     for flight in _waiting(game, in_progress, failed):
         start = _start(flight)
-        if start is not None and start < earliest:
+        if start is not None and start < earliest and not flight.waited:
             overdue.append(flight)
     return overdue
 

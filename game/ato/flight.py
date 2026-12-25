@@ -107,6 +107,12 @@ class Flight(
         self.going_home = False
         # When its landed aircraft are free again, once it has finished.
         self.turned_around_at: Optional[datetime] = None
+        # It was due and had to wait for a landed plane to park
+        # (`game.companionlink.taxiin`): it is never overdue.
+        self.waited = False
+        # It was removed from the live mission to let a landed plane pass, and is to
+        # be launched again.
+        self.made_way = False
         # The group id and name it has or will be launched with in one live
         # mission, taken when the first flight of its package is launched.
         self.reservation: Optional[Reservation] = None

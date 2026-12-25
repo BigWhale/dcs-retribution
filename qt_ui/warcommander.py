@@ -89,12 +89,11 @@ from game.companionlink.flightstatus import (
     FlightStatus,
     GroundWatch,
     astray,
-    oldest_read,
     status_of,
     stuck,
 )
 from game.companionlink.livestate import LiveStateContext
-from game.companionlink.snapshot import LiveSnapshot
+from game.companionlink.snapshot import LiveSnapshot, oldest_read
 from game.settings import CommanderMode
 from game.theater import Player
 from game.warcommander.decide import COOLDOWN, run_pass

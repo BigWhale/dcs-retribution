@@ -31,6 +31,9 @@ from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 
 #: A unit within this of a slot's position stands on that slot.
 PARKING_RADIUS_M = 15.0
+#: A parked plane is within this of its slot's position: in 175 recorded landings and
+#: 397 spawns 5 m at most. One that waited before a taken slot was 16 m from it.
+PARKED_M = 8.0
 #: A spare stands still: slower than this.
 SPARE_MAX_SPEED = 1.0  # m/s
 #: A flight whose slots are all within this of each other stands together. Far
@@ -296,6 +299,11 @@ def _spare_slots(
             return None
         out.append(slot)
     return out
+
+
+def stands_on_slot(airport: Airport, u: LiveUnit) -> bool:
+    """Whether the unit is parked on one of the field's slots, not only near it."""
+    return any(_distance(u, s) <= PARKED_M for s in airport.parking_slots)
 
 
 def _on(u: LiveUnit, slot: ParkingSlot) -> bool:

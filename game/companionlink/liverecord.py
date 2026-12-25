@@ -105,6 +105,7 @@ from game.companionlink.snapshot import LiveSnapshot, parse_snapshot
 if TYPE_CHECKING:
     # Not at run time: the game loads without httpx.
     from game.companionlink.commands import SpawnsView
+    from game.companionlink.taxiin import Arrival
 
 log = logging.getLogger("game.companionlink")
 
@@ -253,6 +254,9 @@ class LiveRecord:
         self.landed: set[str] = set()
         #: Aircraft names a followed snapshot has had in the air.
         self.flown: set[str] = set()
+        #: The mission's planes in the air, and those landed until they have parked, by
+        #: their names (`taxiin.follow_landings`).
+        self.arrivals: dict[str, Arrival] = {}
         #: Airfields whose runway this mission destroyed (an airfield's
         #: death): the launcher starts no flight on the ground there.
         self.cratered: set[str] = set()
@@ -442,6 +446,7 @@ class LiveRecord:
                 self.killers.clear()
                 self.landed.clear()
                 self.flown.clear()
+                self.arrivals.clear()
                 self.cratered.clear()
                 self.deleted_units.clear()
                 # The old map's tick goes with it: the new mission's first

@@ -56,9 +56,9 @@ from game.companionlink.commands import (
     SpawnsView,
 )
 from game.companionlink.flightspawn import LaunchRefused
-from game.companionlink.flightstatus import FlightStatus, launched_as, oldest_read
+from game.companionlink.flightstatus import FlightStatus, launched_as
 from game.companionlink.livestate import LiveStateContext
-from game.companionlink.snapshot import LiveSnapshot
+from game.companionlink.snapshot import LiveSnapshot, oldest_read
 from game.server import EventStream
 from game.sim import GameUpdateEvents
 from game.warcommander.contacts import Incursion

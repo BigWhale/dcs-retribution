@@ -74,7 +74,8 @@ class FlightRemover(QObject):
 
     def may_remove(self, flight: Flight) -> bool:
         """Whether the flight is in the ATO and launched into the mission followed
-        now, and neither being removed nor redirected."""
+        now, and neither being removed nor redirected nor making way for a landed
+        plane."""
         game = flight.coalition.game
         return (
             game.dynamic_campaign

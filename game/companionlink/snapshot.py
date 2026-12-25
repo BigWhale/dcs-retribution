@@ -102,6 +102,15 @@ class LiveSnapshot:
         return sum(1 for u in self.units if u.category != "static")
 
 
+def oldest_read(snapshot: LiveSnapshot) -> Optional[datetime]:
+    """The mission time every record of the snapshot was read at or after."""
+    if snapshot.abs_time is None:
+        return None
+    return snapshot.abs_time - timedelta(
+        seconds=snapshot.model_time - snapshot.read_since
+    )
+
+
 def parse_snapshot(data: str) -> LiveSnapshot:
     """The snapshot in an envelope; ValueError on bad JSON or envelope.
 

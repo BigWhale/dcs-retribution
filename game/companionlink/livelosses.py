@@ -42,6 +42,7 @@ from game.companionlink.eventlog import LogEntry, LogPos, LogRef
 from game.companionlink.liverecord import LiveRecord
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.liveunitmap import LiveUnitMap
+from game.companionlink.taxiin import landed
 from game.debriefing import Debriefing
 from game.ground_forces.ai_ground_planner import plan_ground_war
 from game.sim.gameupdateevents import GameUpdateEvents
@@ -103,6 +104,8 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
     unknown_dead: set[str] = set()  # names the map does not know, dead here
     for e in sorted(entries, key=lambda e: e.seq):
         if e.kind == "land":
+            if e.unit is not None:
+                landed(game, e.unit.name, _mission_time(game, [e.model_time]), e.pos)
             if e.unit is not None and e.unit.name in name_map.aircraft:
                 record.landed.add(e.unit.name)
                 touched[e.unit.name] = e.model_time

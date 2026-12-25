@@ -33,6 +33,7 @@ class FakeFlight:
     def __init__(self, name: str, start: str, launched: bool = False) -> None:
         self.name = name
         self.launched = launched
+        self.waited = False
         # A plane leaving no airfield: never held at a destroyed runway.
         self.unit_type = SimpleNamespace(helicopter=False)
         self.departure = None

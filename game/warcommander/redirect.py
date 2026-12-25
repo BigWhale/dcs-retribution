@@ -37,9 +37,9 @@ from game.ato.flighttype import FlightType
 from game.ato.packagewaypoints import PackageWaypoints
 from game.companionlink.commands import SpawnRequest
 from game.companionlink.flightspawn import Reservation, unit_names, without_units
-from game.companionlink.flightstatus import LOW_FUEL, oldest_read
+from game.companionlink.flightstatus import LOW_FUEL
 from game.companionlink.resume import Resumed, ResumedUnit, ResumePlan, plan_resume
-from game.companionlink.snapshot import LiveSnapshot, LiveUnit
+from game.companionlink.snapshot import LiveSnapshot, LiveUnit, oldest_read
 from game.navmesh import NavMeshError
 from game.theater import MissionTarget, Player
 from game.utils import Distance, meters, nautical_miles
