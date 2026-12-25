@@ -87,6 +87,9 @@ def assert_books_hold(game: Game) -> None:
     flights = {f for c in game.coalitions for p in c.ato.packages for f in p.flights}
     for flight in flights:
         held[flight.squadron] += flight.count
+        if flight.launched:
+            names = game.live.name_map.flight_units(flight)
+            held[flight.squadron] -= len(game.live.dead.intersection(names))
     for squadron, count in held.items():
         assert squadron.untasked_aircraft == squadron.owned_aircraft - count
         assert len(squadron.available_pilots) == len(squadron.active_pilots) - count

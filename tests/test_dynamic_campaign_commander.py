@@ -588,6 +588,38 @@ def test_limit_holds(airborne: Airborne, game: Game, commands: FakeCommands) -> 
     assert low.time_over_target == planned, "not released and sent back again"
 
 
+def test_losses_make_room(airborne: Airborne, game: Game) -> None:
+    """An aircraft shot down gives its place and its squadron's count back at once,
+    while the rest of its flight still flies; so does one lost on the ramp."""
+    game.settings.commander_limit_blue = 5
+    first = airborne.cap(0, 200)
+    low = airborne.cap(1, 201, pairs=1)
+    airborne.fly(210)
+    assert (up(first), up(low)) == ([True] * 2, [False])
+    flight, other = first.flights
+    squadron = flight.squadron
+    assert other.squadron is squadron and low.flights[0].squadron is squadron
+    free, owned = squadron.untasked_aircraft, squadron.owned_aircraft
+    lead, wing = game.live.name_map.flight_units(flight)
+
+    airborne.entries(plane(1, "land", lead))
+    airborne.fly(215)
+    assert up(low) == [False], "one that landed counts until its flight is over"
+    assert squadron.untasked_aircraft == free
+
+    airborne.entries(plane(2, "dead", lead))
+    assert flight in first.flights
+    assert (squadron.owned_aircraft, squadron.untasked_aircraft) == (owned - 1, free)
+    airborne.fly(220)
+    assert up(low) == [True]
+
+    squadron.add_replacement()
+    airborne.entries(plane(3, "dead", wing))
+    assert first.flights == [other]
+    assert squadron.owned_aircraft == owned - 1
+    assert squadron.untasked_aircraft == free + 1
+
+
 def test_limit_lowered_to_zero(airborne: Airborne, game: Game) -> None:
     begun = airborne.cap(0, 200)
     begun.flights[1].flight_plan.tot_offset += timedelta(minutes=5)

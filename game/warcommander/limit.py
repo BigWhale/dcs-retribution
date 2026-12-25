@@ -1,8 +1,10 @@
 """How many aircraft a side of a dynamic campaign has in use.
 
 The limit (`commander_limit_blue`, `commander_limit_red`) is on a side's AI
-aircraft in the air: whole packages, from the launch of their first flight until
-each flight leaves the ATO (`aircraft_up`). The launcher asks `may_begin` for
+aircraft in the air (`aircraft_up`). A package counts from the launch of its first
+flight, its flights still to come too; an aircraft counts until it is dead or its
+flight leaves the ATO (`Flight.aircraft_in_use`), so one that landed counts until its
+whole flight is over. The launcher asks `may_begin` for
 each flight that is due. A package of the commander that does not fit goes on
 standby as a whole (`Package.standby_since`): its flights are neither due nor
 overdue. Once it fits, `release` lets it go at the earliest time from then on.
@@ -238,7 +240,8 @@ def has_begun(package: Package, launching: Collection[Flight]) -> bool:
 
 
 def ai_aircraft(package: Package) -> int:
-    return sum(f.count - f.client_count for f in package.flights)
+    """The package's AI aircraft, without the dead ones of its launched flights."""
+    return sum(f.aircraft_in_use(ai_only=True) for f in package.flights)
 
 
 def earliest_tot(package: Package, now: datetime) -> datetime:

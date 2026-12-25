@@ -280,14 +280,15 @@ class Squadron:
 
         A dynamic campaign keeps its ATO across turn initializations: its flights,
         launched or not, keep their aircraft and pilots, the rest is free again, but
-        for the aircraft in turnaround.
+        for the aircraft in turnaround. The dead aircraft of a launched flight are not
+        held: the squadron does not own them any more.
         """
         held_aircraft = 0
         held_pilots: set[int] = set()
         for flight in flights:
             if flight.squadron is not self:
                 continue
-            held_aircraft += flight.count
+            held_aircraft += flight.aircraft_in_use()
             held_pilots.update(
                 id(p) for p in flight.roster.iter_pilots() if p is not None
             )
@@ -327,7 +328,7 @@ class Squadron:
             return
         self.turnaround = [entry for entry in self.turnaround if entry[1] > now]
         held = sum(
-            flight.count
+            flight.aircraft_in_use()
             for package in self.coalition.ato.packages
             for flight in package.flights
             if flight.squadron is self

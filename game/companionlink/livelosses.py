@@ -24,7 +24,8 @@ unit is dead or landed is finished, and a flight not launched whose base was
 captured is stranded (its package notes it, `Package.stranded_at`, when no main
 flight is left); both are returned for the caller to remove (the GUI
 through its models, `finish_flight` headless), then `settle` frees the
-squadrons' aircraft and pilots and redraws the threat zones. A finished
+squadrons' aircraft and pilots and redraws the threat zones. A flight still
+flying holds its dead aircraft no more (`Flight.aircraft_in_use`). A finished
 flight's landed aircraft keep no pilot in the map: the pilots went home with
 the flight, so one destroyed on the ramp later costs the aircraft only, as a
 parked aircraft does. They are not free for `TURNAROUND` (`begin_turnaround`).

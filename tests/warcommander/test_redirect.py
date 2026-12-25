@@ -34,6 +34,7 @@ from game.squadrons import Squadron
 from game.theater import ControlPoint, Player
 from game.warcommander import menu as menu_module
 from game.warcommander.contacts import Contact, Incursion
+from game.warcommander.limit import aircraft_up
 from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
 from game.warcommander.needs import (
     Need,
@@ -652,6 +653,8 @@ def test_aircraft_lost_before_the_removal(patrol: Patrol, dead: int) -> None:
         pilot = members[n].pilot
         assert pilot is not None
         pilot.kill()
+    patrol.fighters.return_all_but_held_by([flight])
+    assert_books_hold(game)
     spawn = plan.apply(game, request, patrol.now, PlainAto(game, BLUE), ())
     if dead == 2:
         assert spawn is None and flight.live_group_name == "A"
@@ -662,6 +665,7 @@ def test_aircraft_lost_before_the_removal(patrol: Patrol, dead: int) -> None:
     assert left == units(request.group)[1]
     assert flight.roster.members == members[1:]
     assert game.live.name_map.flight_units(flight) == [left["name"]]
+    assert aircraft_up(game, BLUE, ()) == 1
     assert_books_hold(game)
 
 

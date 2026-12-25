@@ -1122,18 +1122,18 @@ def test_new_package_dialog_keeps_what_it_holds(
 
     def free_of(flights: int) -> bool:
         """Whether the squadron has free what these many aircraft in flights
-        leave; one lost counts in its flight until that ends."""
+        leave."""
         return squadron.untasked_aircraft == squadron.owned_aircraft - flights
 
-    def held() -> bool:
-        return free_of(3 + 2) and not any(
+    def held(flying: int) -> bool:
+        return free_of(flying + 2) and not any(
             p in squadron.available_pilots for p in chosen
         )
 
-    assert held()
+    assert held(3)
 
     f.entries(plane(1, "dead", "LIVE 1-1"))
-    assert held()
+    assert held(2)
 
     captured = next(
         cp
@@ -1143,12 +1143,12 @@ def test_new_package_dialog_keeps_what_it_holds(
     place = captured.airport.name
     f.entries(entry(2, "base_captured", place=place, side=2))
     assert captured.captured.is_blue
-    assert held()
+    assert held(2)
 
     # Gone with its window, neither saved nor cancelled.
     shiboken6.delete(dialog)
     f.entries(plane(3, "dead", "LIVE 1-2"))
-    assert free_of(3)
+    assert free_of(1)
     assert all(p in squadron.available_pilots for p in chosen)
 
 

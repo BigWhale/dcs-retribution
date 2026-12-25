@@ -78,6 +78,7 @@ from game.theater import (
 )
 from game.transfers import CargoShip, Convoy, TransferOrder
 from game.unitmap import SceneryObjectMapping
+from game.warcommander.limit import ai_aircraft
 from qt_ui.dialogs import planning_locked
 from tests.conftest import (
     generate_starting_mission,
@@ -1312,6 +1313,28 @@ def test_flight_finished_when_rest_landed(live: Live) -> None:
         f.count for f in ato_flights(game, Player.BLUE) if f.squadron is squadron
     )
     assert squadron.untasked_aircraft == squadron.owned_aircraft - held
+
+
+def test_dead_player_frees_no_ai_place(live: Live) -> None:
+    game = live.game
+    flight = plan_by_hand(game, 4)
+    first = flight.roster.pilot_at(0)
+    assert first is not None
+    first.player = True
+    flight.launched = True
+    names = [f"LIVE 2-{n}" for n in range(1, 5)]
+    game.live.name_map.add_launched(flight, names)
+    squadron = flight.squadron
+    free = squadron.untasked_aircraft
+
+    def lose(seq: int, name: str) -> tuple[int, int]:
+        settle(game, apply_entries(game, [log(seq, "dead", name, category="plane")]))
+        return ai_aircraft(flight.package), squadron.untasked_aircraft
+
+    assert ai_aircraft(flight.package) == 3
+    assert lose(1, names[0]) == (3, free)
+    assert lose(2, names[1]) == (2, free)
+    assert lose(3, names[1]) == (2, free)
 
 
 def test_relaunch_replaces_names(live: Live) -> None:

@@ -39,7 +39,7 @@ from game import persistency
 from game.ato.flight import Flight
 from game.companionlink.commands import SpawnsView
 from game.companionlink.eventlog import EventBatch, LogEntry, LogPos, LogRef
-from game.companionlink.livelosses import apply_entries
+from game.companionlink.livelosses import apply_entries, settle
 from game.companionlink.liverecord import MARKER_PREFIX, MissionVerdict
 from game.companionlink.liveunitmap import LiveUnitMap
 from game.companionlink.restore import (
@@ -58,6 +58,7 @@ from game.squadrons import Squadron
 from game.theater import Airfield, ControlPoint, Fob, Player
 from game.theater.theatergroundobject import ShipGroundObject
 from game.transfers import TransferOrder
+from game.warcommander.limit import ai_aircraft
 from qt_ui.dialogs import planning_locked
 from tests.conftest import (
     generate_starting_mission,
@@ -676,6 +677,50 @@ def test_restore_writes_only_airborne_flights(
     [(_, free_at)] = squadron.turnaround
     assert free_at == tick.abs_time + timedelta(minutes=30)
     assert all(any(p is q for q in squadron.available_pilots) for p in landed_pilots)
+
+
+def test_losses_counted_once_after_continue(
+    own: Game, start_miz: Path, tmp_path: Path
+) -> None:
+    """Three of a flight of four are lost, the last flies on: before Continue, until
+    its mission is followed and from then on it holds one aircraft."""
+    record = own.live
+    squadron = red_squadron(own)
+    flight, again = plan_by_hand(own, 4, squadron), plan_by_hand(own, 2, squadron)
+    launch(own, flight, "LIVE 1")
+    launch(own, again, "LIVE 2")
+    owned = squadron.owned_aircraft
+
+    def lose(seq: int, boot: str, *names: str) -> None:
+        entries = [
+            LogEntry(n, "dead", boot, 1, unit=LogRef(name))
+            for n, name in enumerate(names, start=seq)
+        ]
+        settle(own, apply_entries(own, entries))
+
+    def counts() -> tuple[int, int, int]:
+        in_use = ai_aircraft(flight.package)
+        return in_use, squadron.owned_aircraft, squadron.untasked_aircraft
+
+    lose(1, "b1", "LIVE 1-1", "LIVE 1-2", "LIVE 1-4", "LIVE 2-1")
+    assert counts() == (1, owned - 4, owned - 4 - 1 - 1)
+
+    tick_of(own, start_miz, in_air={"LIVE 1-3"}, launched=[flight, again])
+    result = write_restore(own, tmp_path / "retribution_dynamic.miz")
+    assert flight.count == 1 and not again.launched
+    # The other is launched again as it was planned, with two.
+    after = 1, owned - 4, owned - 4 - 1 - 2
+    assert counts() == after
+    own.red.air_wing.reset_keeping_ato(own.red.ato)
+    assert counts() == after
+
+    restored = snapshot_of(own, result.path, boot="b2", at=result.start)
+    assert record.decide(restored) is MissionVerdict.OWN
+    own.red.air_wing.reset_keeping_ato(own.red.ato)
+    assert counts() == after
+    [name] = record.name_map.flight_units(flight)
+    lose(5, "b2", name)
+    assert counts() == (0, owned - 5, owned - 5 - 2)
 
 
 def test_failed_restore_changes_nothing(

@@ -264,6 +264,26 @@ class Flight(
     def client_count(self) -> int:
         return self.roster.player_count
 
+    def aircraft_in_use(self, ai_only: bool = False) -> int:
+        """How many aircraft the flight holds, or with `ai_only` how many of them no
+        human flies: all until it is launched, then those that are not dead. One that
+        landed is held until the flight leaves the ATO."""
+        count = self.count - (self.client_count if ai_only else 0)
+        if not self.launched:
+            return count
+        live = self.coalition.game.live
+        names = live.name_map.flight_units(self)
+        if not names:
+            return count
+        living = 0
+        for name in names:
+            pilot = live.name_map.aircraft[name].pilot
+            if name not in live.dead and not (ai_only and pilot and pilot.player):
+                living += 1
+        # After Continue the roster has only the aircraft that fly on, but the name map
+        # is the old mission's until the new one is followed.
+        return min(count, living)
+
     @property
     def unit_type(self) -> AircraftType:
         return self.squadron.aircraft
@@ -321,7 +341,7 @@ class Flight(
 
     def return_pilots_and_aircraft(self) -> None:
         self.roster.clear()
-        self.squadron.claim_inventory(-self.count)
+        self.squadron.claim_inventory(-self.aircraft_in_use())
 
     def initialize_fuel(self) -> None:
         unit_type = self.unit_type.dcs_unit_type
