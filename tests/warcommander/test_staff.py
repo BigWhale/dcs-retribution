@@ -618,6 +618,18 @@ def test_enemy_behind_the_line_is_attacked(
     assert group_of(game, near).target is None
 
 
+def test_a_spearhead_stays_the_second_attacker(game: Game) -> None:
+    weak, spearhead, *_ = tanks(game, 10, 40, 10, player=Player.BLUE)
+    tanks(game, 10, 0, 0, player=Player.RED)
+    places = armies(game, [50, 45, 30], [60])
+    raid = enemies_at("Raid", 30, point_at(the_front(game), 54 * KM))
+
+    for minute in range(3):
+        check(game, places, minute, raid)
+        targets = [group_of(game, n).target for n in (weak, spearhead)]
+        assert (minute, targets) == (minute, ["Raid", "Raid"])
+
+
 def test_attack_follows_its_target(game: Game) -> None:
     even_tanks(game)
     places = armies(game, [40] * 3, [50] * 3)
@@ -689,6 +701,21 @@ def test_line_stops_a_moving_group(game: Game, open_land: None, player: Player) 
         assert km_apart(end_of(game, order), point_at(front, at(42.1))) < 0.02
     places = dict.fromkeys(ours, at(42.1)) | reds
     assert check(game, places, 6) == stopped
+
+
+def test_a_group_does_not_stop_in_water(
+    game: Game, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ours = tanks(game, 10, 10, 10, player=Player.BLUE)
+    tanks(game, 10, 10, 0, player=Player.RED)
+    check(game, armies(game, [40] * 3, [55] * 2))
+
+    tanks(game, 10, 5, 5, player=Player.BLUE)
+    monkeypatch.setattr(game.theater, "is_on_land", lambda *_, **__: False)
+    stopped = check(game, armies(game, [42] * 3, [55] * 2), 5)
+    for name in ours:
+        here = point_at(the_front(game), 42 * KM)
+        assert km_apart(end_of(game, stopped[name]), here) < 0.01
 
 
 @pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
@@ -776,6 +803,12 @@ def test_a_group_on_its_way_only_drives(game: Game) -> None:
     # From the end of its way on to the main body.
     order = check(game, places | {coming: 14.5 * KM}, 60)[coming]
     assert km_apart(end_of(game, order), point_at(front, 60 * KM)) < 0.05
+
+    # The main body has moved on meanwhile.
+    moved_on = armies(game, [40, 70, 70], [80] * 3)
+    assert check(game, moved_on, 80)[coming] == order
+    order = check(game, moved_on | {coming: 59.8 * KM}, 100)[coming]
+    assert km_apart(end_of(game, order), point_at(front, 70 * KM)) < 0.05
 
 
 def test_a_front_without_armies(game: Game) -> None:

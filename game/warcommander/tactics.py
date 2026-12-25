@@ -169,10 +169,13 @@ def _still_attacking(
     spearheads: Collection[str],
     limit: float,
 ) -> list[BattleGroup]:
-    """Those that attack it and are within the limit, with one more where one alone is
-    not strong enough."""
+    """Those that attack it, with one more where one alone is not strong enough. One
+    of them must be within the limit; the other may be as far as it was picked at."""
     nearest = _nearest(enemy, free)
-    sent = [g for d, g in nearest if g.target == enemy.name and d <= limit]
+    attacking = [(d, g) for d, g in nearest if g.target == enemy.name]
+    if not attacking or attacking[0][0] > limit:
+        return []
+    sent = [g for _, g in attacking]
     if len(sent) == 1 and sent[0].strength < ALONE_FROM * enemy.strength:
         sent += [g for _, g in nearest if g not in sent and g.name not in spearheads][
             :1

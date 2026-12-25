@@ -536,7 +536,8 @@ class _Side:
         place = _place(group)
         towards = direction_at(self.front, self.front.progress_of(place))
         ahead = place.point_from_heading(towards.degrees, self.sign * STOP_AHEAD)
-        _order(group, _move_to(ahead), self.now)
+        on_land = self.game.theater.is_on_land(ahead)
+        _order(group, _move_to(ahead if on_land else place), self.now)
 
     def _heads_for_enemies(self, group: BattleGroup) -> bool:
         order = group.wanted
@@ -623,6 +624,8 @@ def _go_to_the_front(group: BattleGroup, enemies: list[Point], now: datetime) ->
     group.duty = Duty.WAY
     route = rest_of(group.way, place) if group.way else []
     if not route or place.distance_to_point(route[-1]) <= THERE_WITHIN:
+        # Driven to its end, or the group would come back to it.
+        group.way = ()
         body = None if front is None else main_body(front, group.player)
         if front is None or body is None:
             return
