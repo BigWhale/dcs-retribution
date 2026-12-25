@@ -24,8 +24,8 @@ def replace_triggers(
     `flag` is the user flag the escorted flight sets at its split point, and
     `escorted` its group's name in the running mission, None when the group has
     no `Escort` task. The table's times are the running mission's model times.
-    - An orbit stops at its time, by a condition: the plain `time`, which it
-      keeps, does not work in DCS.
+    - An orbit with a time stops then, by a condition: the plain `time`, which it
+      keeps, does not work in DCS. One with a condition of its own keeps that.
     - An escort stops once the flag is set or the escorted group is gone, and
       the group then switches to its split point.
     - The `SwitchWaypoint` that a trigger would push goes from the group's own
@@ -41,8 +41,8 @@ def replace_triggers(
             if task["id"] != "ControlledTask":
                 continue
             kind = task["params"]["task"]["id"]
-            if kind == "Orbit":
-                stop = task["params"]["stopCondition"]
+            stop = task["params"].get("stopCondition", {})
+            if kind == "Orbit" and "time" in stop:
                 _stop_if(task, f"return timer.getTime() >= {stop['time']}")
             elif kind == "Escort" and escorted is not None:
                 _stop_if(task, _escort_over(flag, escorted))

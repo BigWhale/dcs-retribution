@@ -535,6 +535,10 @@ def test_no_stop_condition_needs_a_trigger(saved_games: Path, tmp_path: Path) ->
         assert "userFlag" not in json.dumps(group)
         for orbit in controlled(group, "Orbit"):
             stop = orbit["stopCondition"]
+            if "time" not in stop:  # it waits near a site, for the bombers
+                assert flight.flight_type is FlightType.SEAD
+                assert "timer.getTime()" in stop["condition"]
+                continue
             assert stop == {
                 "time": stop["time"],
                 "condition": f"return timer.getTime() >= {stop['time']}",

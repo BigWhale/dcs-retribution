@@ -148,6 +148,20 @@ def tasks(point: dict[str, Any]) -> list[dict[str, Any]]:
     return list(t.values()) if isinstance(t, dict) else list(t)
 
 
+def test_an_orbit_that_ends_by_a_condition_keeps_it() -> None:
+    """A SEAD flight's wait near a site has no time to end at."""
+    generated = make_table()
+    waiting = task.ControlledTask(task.OrbitAction(6000, 500))
+    waiting.stop_if_lua_predicate("return over")
+    at_strike = points(generated.table)[2]["task"]["params"]["tasks"]
+    at_strike[len(at_strike) + 1] = {**waiting.dict(), "number": len(at_strike) + 1}
+
+    group = spawn(generated, snapshot(), IdAllocator(), set()).group
+
+    [*_, orbit] = tasks(points(group)[2])
+    assert orbit["params"]["stopCondition"] == {"condition": "return over"}
+
+
 def test_ids_above_snapshot_and_gap() -> None:
     request = spawn(make_table(), snapshot(), IdAllocator(), set())
 

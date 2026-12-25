@@ -1,10 +1,11 @@
-"""The attack orders of DEAD flights, in the group table the mission generator writes.
+"""The attack orders of DEAD and SEAD flights, in the group table the mission generator writes.
 
 DCS never starts an attack on a radar that does not transmit when the flight has
 anti-radar missiles aboard."""
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from game.ato.starttype import StartType
 from game.companionlink.flightspawn import generate_flight_table
 from game.data.weapons import Weapon
 from game.game import Game
+from game.missiongenerator.aircraft.waypoints.seadingress import WAIT_DISTANCE
 from game.sim import GameUpdateEvents
 from game.theater.theatergroundobject import SamGroundObject
 from tests.conftest import new_game
@@ -46,17 +48,25 @@ def site(game: Game) -> SamGroundObject:
 
 
 def orders(game: Game, site: SamGroundObject, *weapons: str) -> list[dict[str, Any]]:
-    """The attack orders, each in its conditions, of two jets with these weapons."""
+    """The attack orders, each in its conditions, of a DEAD flight with these weapons."""
+    tasks = at_ingress(game, site, FlightType.DEAD, *weapons)
+    return [t["params"] for t in tasks if t["id"] == "ControlledTask"]
+
+
+def at_ingress(
+    game: Game, site: SamGroundObject, task: FlightType, *weapons: str
+) -> list[dict[str, Any]]:
+    """The tasks at the ingress point of two jets with these weapons."""
     package = Package(site, game.db.flights, auto_asap=True)
     squadron = next(
         s
         for s in game.blue.air_wing.iter_squadrons()
-        if s.capable_of(FlightType.DEAD)
+        if s.capable_of(task)
         and not s.aircraft.helicopter
         and s.location.runway_is_operational()
         and s.untasked_aircraft >= 2
     )
-    flight = Flight(package, squadron, 2, FlightType.DEAD, StartType.COLD, None)
+    flight = Flight(package, squadron, 2, task, StartType.COLD, None)
     package.add_flight(flight)
     flight.recreate_flight_plan()
     package.set_tot_asap(game.conditions.start_time)
@@ -69,8 +79,7 @@ def orders(game: Game, site: SamGroundObject, *weapons: str) -> list[dict[str, A
     [ingress] = [
         p for p in table["route"]["points"].values() if p.get("name") == "INGRESS"
     ]
-    tasks = ingress["task"]["params"]["tasks"].values()
-    return [t["params"] for t in tasks if t["id"] == "ControlledTask"]
+    return list(ingress["task"]["params"]["tasks"].values())
 
 
 def test_with_anti_radar_missiles_the_places_of_the_living_units_are_attacked(
@@ -111,3 +120,31 @@ def test_every_attack_ends(
             "duration" in order["stopCondition"]
             or "timer.getTime()" in order["stopCondition"]["condition"]
         )
+
+
+def test_sead_with_anti_radar_missiles_waits_near_the_site(
+    game: Game, site: SamGroundObject
+) -> None:
+    tasks = at_ingress(game, site, FlightType.SEAD, HARM)
+
+    # It engages only with the orbit after the engagement.
+    [engagement, waiting] = [t["params"] for t in tasks if t["id"] == "ControlledTask"]
+    assert engagement["task"]["id"] == "EngageTargetsInZone"
+    zone = engagement["task"]["params"]
+    assert (zone["x"], zone["y"]) == (site.position.x, site.position.y)
+    assert waiting["task"]["id"] == "Orbit"
+    place = waiting["task"]["params"]["point"]
+    away = math.dist((place["x"], place["y"]), (site.position.x, site.position.y))
+    assert away <= WAIT_DISTANCE.meters + 1
+    # Until the bombers turn for home, or its time is over.
+    for task in (engagement, waiting):
+        condition = task["stopCondition"]["condition"]
+        assert "getUserFlag('split-" in condition and "timer.getTime()" in condition
+
+
+def test_sead_without_them_attacks_the_groups(
+    game: Game, site: SamGroundObject
+) -> None:
+    kinds = {t["id"] for t in at_ingress(game, site, FlightType.SEAD, MAVERICK)}
+
+    assert "AttackGroup" in kinds and "ControlledTask" not in kinds

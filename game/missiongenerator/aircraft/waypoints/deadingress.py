@@ -27,19 +27,15 @@ from dcs.task import (
     WeaponType,
 )
 
-from game.ato.traveltime import GroundSpeed
 from game.data.units import UnitClass
 from game.data.weapons import WeaponType as LoadoutWeaponType
 from game.theater import TheaterGroundObject, TheaterUnit
 from game.theater.theatergroup import TheaterGroup
-from .pydcswaypointbuilder import PydcsWaypointBuilder
+from .pydcswaypointbuilder import PydcsWaypointBuilder, lua_string
 
 #: How long a flight tries its anti-radar missiles on a group, in seconds. HARM went
 #: within that time; a longer one kept the flight from its other weapons.
 ANTI_RADAR_TIME = 30
-
-#: How long after the time it takes to the target an attack may last, in seconds.
-ATTACK_TIME = 240
 
 #: What a flight attacks a place with: any guided weapon but an anti-radar missile.
 #: `WeaponType.ASM` has those too.
@@ -85,7 +81,7 @@ class DeadIngressBuilder(PydcsWaypointBuilder):
                 continue
             groups.append((group, miz_group.id))
 
-        over = self._attack_over(waypoint, target)
+        over = self.attack_over(waypoint, target)
         for task in self._attacks(waypoint, target, groups):
             if not isinstance(task, ControlledTask):
                 task = ControlledTask(task)
@@ -171,26 +167,13 @@ class DeadIngressBuilder(PydcsWaypointBuilder):
                 direction=direction, directionEnabled=True, altitudeEnabled=False
             )
         task = ControlledTask(bombing)
-        name = _lua(unit.unit_name)
+        name = lua_string(unit.unit_name)
         task.start_if_lua_predicate(
             f"return Unit.getByName({name}) ~= nil "
             f"or StaticObject.getByName({name}) ~= nil"
         )
-        task.stop_if_lua_predicate(self._attack_over(waypoint, unit.ground_object))
+        task.stop_if_lua_predicate(self.attack_over(waypoint, unit.ground_object))
         return task
-
-    def _attack_over(self, waypoint: MovingPoint, target: TheaterGroundObject) -> str:
-        """The Lua condition that the flight has had its time. The clock starts when
-        DCS first asks, at the first attack order."""
-        speed = GroundSpeed.for_flight(self.flight, self.waypoint.alt).meters_per_second
-        distance = waypoint.position.distance_to_point(target.position)
-        name = _lua(str(self.group.name))
-        return (
-            "DEAD_BEGAN = DEAD_BEGAN or {} "
-            f"local n = {name} "
-            "DEAD_BEGAN[n] = DEAD_BEGAN[n] or timer.getTime() "
-            f"return timer.getTime() - DEAD_BEGAN[n] > {distance / speed + ATTACK_TIME:.0f}"
-        )
 
 
 def _worst_first(units: Iterable[TheaterUnit]) -> list[TheaterUnit]:
@@ -205,9 +188,3 @@ def _worst_first(units: Iterable[TheaterUnit]) -> list[TheaterUnit]:
 
 def _class(unit: TheaterUnit) -> UnitClass:
     return UnitClass.UNKNOWN if unit.unit_type is None else unit.unit_type.unit_class
-
-
-def _lua(text: str) -> str:
-    """The text as a Lua string."""
-    escaped = text.replace("\\", "\\\\").replace("'", "\\'")
-    return f"'{escaped}'"

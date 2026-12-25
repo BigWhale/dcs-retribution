@@ -34,6 +34,16 @@ STRUCTURAL_WAYPOINT_NAMES = frozenset(
 )
 
 
+#: How long after the time it takes to the target an attack may last, in seconds.
+ATTACK_TIME = 240
+
+
+def lua_string(text: str) -> str:
+    """The text as a Lua string."""
+    escaped = text.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
 class PydcsWaypointBuilder:
     def __init__(
         self,
@@ -118,6 +128,20 @@ class PydcsWaypointBuilder:
         if waypoint.alt_type != "BARO" or not WaypointBuilder(self.flight).is_overcast:
             return None
         return waypoint.alt
+
+    def attack_over(self, waypoint: MovingPoint, target: MissionTarget) -> str:
+        """The Lua condition that the flight has had its time to attack from here. The
+        clock starts when DCS first asks, at the first attack order."""
+        speed = GroundSpeed.for_flight(self.flight, self.waypoint.alt).meters_per_second
+        distance = waypoint.position.distance_to_point(target.position)
+        name = lua_string(str(self.group.name))
+        return (
+            "ATTACK_BEGAN = ATTACK_BEGAN or {} "
+            f"local n = {name} "
+            "ATTACK_BEGAN[n] = ATTACK_BEGAN[n] or timer.getTime() "
+            "return timer.getTime() - ATTACK_BEGAN[n] > "
+            f"{distance / speed + ATTACK_TIME:.0f}"
+        )
 
     def switch_to_baro_if_in_sea(self, waypoint: MovingPoint) -> None:
         if waypoint.alt_type == "RADIO" and (
