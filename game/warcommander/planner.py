@@ -7,7 +7,8 @@ which flights to do without then, is the caller's `trim`.
 
 Of the SEAD flights proposed for a package only one is required, the first of
 `_SEAD` that can fly now; the others come with it when aircraft are left
-(`PackagePlanner.proposals`), as far as there is room (`drop_sead`).
+(`PackagePlanner.proposals`), as far as there is room (`drop_sead`), but not with a
+`FINISH`, which has only the one.
 
 The proposals are a package of size `NORMAL`; `resized` makes the others of them.
 """
@@ -31,13 +32,20 @@ from game.commander.missionproposals import (
     ProposedMission,
 )
 from game.commander.packagefulfiller import EscortNeeds, PackageFulfiller, Refusal
+from game.data.weapons import WeaponType
 from game.orderedset import OrderedSet
 from game.profiling import MultiEventTracer
 from game.settings import AutoAtoBehavior, Settings
 from game.squadrons import Pilot, Squadron
 from game.theater import Player
 from game.warcommander.limit import ai_aircraft, earliest_tot
-from game.warcommander.needs import Need, NeedKey, NeedKind, propose
+from game.warcommander.needs import (
+    Need,
+    NeedKey,
+    NeedKind,
+    is_main_flight,
+    propose,
+)
 from game.warcommander.warstate import Reason, escort_name
 
 if TYPE_CHECKING:
@@ -147,7 +155,7 @@ class PackagePlanner:
                 + [
                     dataclasses.replace(f, optional=True)
                     for f in flights
-                    if f.task in tasks
+                    if f.task in tasks and need.key.kind is not NeedKind.FINISH
                 ]
                 for tasks in optional or [set()]
             ]
@@ -188,6 +196,8 @@ class PackagePlanner:
             if package is None:
                 assert fulfiller.refusal is not None
                 return Planned(None, REFUSALS[fulfiller.refusal], missing)
+            if need.key.kind is NeedKind.FINISH:
+                _leave_anti_radar_missiles(package)
             trim(package)
             package.time_over_target = earliest_tot(package, self.now)
             if need.on_station_until is not None:
@@ -312,6 +322,15 @@ def drop_sead(package: Package, fits: Callable[[Package], bool]) -> None:
         if fits(package):
             return
         package.remove_flight(flight)
+
+
+def _leave_anti_radar_missiles(package: Package) -> None:
+    """Takes them off the attackers of a `FINISH`: DCS never starts an attack on a radar
+    that does not transmit when the flight has some aboard."""
+    for flight in package.flights:
+        if is_main_flight(flight, NeedKind.FINISH):
+            for member in flight.iter_members():
+                member.loadout = member.loadout.without(WeaponType.ARM)
 
 
 def _least_aircraft(flights: list[ProposedFlight]) -> int:

@@ -12,12 +12,14 @@ end of its route it has arrived and is no target any more: nothing in a dynamic
 campaign takes it off the map.
 
 A need is covered while a package of any origin has its kind and target
-(`covers`). One that keeps a station (`CAP`, `AWACS`) covers its need until
-`HANDOVER` before its station time ends, or half the station time when that is
-shorter, so that the next package can be there when it leaves.
+(`covers`); `DEAD` and `FINISH`, the two attacks on a site, cover each other. One
+that keeps a station (`CAP`, `AWACS`) covers its need until `HANDOVER` before its
+station time ends, or half the station time when that is shorter, so that the next
+package can be there when it leaves.
 
 A target is blocked by every living air-defence site and warship whose weighted
-threat range (`weighted_distance_to_threat`) reaches it.
+threat range (`weighted_distance_to_threat`) reaches it. A site does not block its own
+`FINISH`, whose `opens` are those of its `DEAD` and which stands in the `opens` of none.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from game.ato.flightplans.patrolling import PatrollingFlightPlan
 from game.ato.flighttype import FlightType
 from game.ato.starttype import StartType
 from game.commander.battlepositions import BattlePositions
-from game.commander.missionproposals import ProposedFlight
+from game.commander.missionproposals import EscortType, ProposedFlight
 from game.commander.objectivefinder import ObjectiveFinder
 from game.commander.tasks.packageplanningtask import (
     PackagePlanningTask,
@@ -69,6 +71,7 @@ from game.theater.theatergroundobject import (
 )
 from game.transfers import CargoShip, Convoy, MultiGroupTransport
 from game.utils import meters
+from game.warcommander.condition import is_crippled
 
 if TYPE_CHECKING:
     from game import Game
@@ -96,6 +99,9 @@ class NeedKind(Enum):
     CONVOY = auto()
     SHIPPING = auto()
     DEAD = auto()
+    #: A light attack on a crippled site (`is_crippled`), beside its `DEAD`. Only a
+    #: general orders it: the fixed order plans none.
+    FINISH = auto()
     ARMOR = auto()
     RUNWAY = auto()
     STRIKE = auto()
@@ -112,6 +118,7 @@ _TASKS: dict[NeedKind, frozenset[FlightType]] = {
     NeedKind.CONVOY: frozenset({FlightType.BAI}),
     NeedKind.SHIPPING: frozenset({FlightType.ANTISHIP}),
     NeedKind.DEAD: frozenset({FlightType.DEAD}),
+    NeedKind.FINISH: frozenset({FlightType.BAI}),
     NeedKind.ARMOR: frozenset({FlightType.BAI}),
     NeedKind.RUNWAY: frozenset({FlightType.OCA_RUNWAY, FlightType.OCA_AIRCRAFT}),
     NeedKind.STRIKE: frozenset({FlightType.STRIKE}),
@@ -125,8 +132,14 @@ STATIONS = frozenset({NeedKind.AWACS, NeedKind.CAP})
 #: and their packages never wait on standby.
 SCRAMBLED = frozenset({NeedKind.INTERCEPT, NeedKind.DRONE})
 
+#: The kinds that stand for the enemy's air-defence sites and warships, one need each.
+SITES = frozenset({NeedKind.DEAD, NeedKind.ANTISHIP})
+
+#: The two kinds of attack on an air-defence site, of which one at a time is flown.
+_OTHER_ATTACK = {NeedKind.DEAD: NeedKind.FINISH, NeedKind.FINISH: NeedKind.DEAD}
+
 #: The kinds no air defence blocks.
-_NEVER_BLOCKED = STATIONS | {NeedKind.DEAD, NeedKind.ANTISHIP}
+_NEVER_BLOCKED = STATIONS | SITES
 
 #: The buildings worth a strike, by category. Power plants, communications
 #: towers and command centres are targets only while the Skynet plugin is on
@@ -185,18 +198,26 @@ def find_needs(
     sites = [
         (key, target)
         for key, (target, _) in targets.items()
-        if isinstance(target, (IadsGroundObject, NavalGroundObject))
+        if key.kind in SITES
+        and isinstance(target, (IadsGroundObject, NavalGroundObject))
     ]
     blocked_by: dict[NeedKey, tuple[NeedKey, ...]] = {}
     opens: dict[NeedKey, list[NeedKey]] = defaultdict(list)
-    for key, (_, place) in targets.items():
+    for key, (target, place) in targets.items():
         if key.kind in _NEVER_BLOCKED:
             continue
         blocked_by[key] = tuple(
-            site_key for site_key, site in sites if reaches(game, player, site, place)
+            site_key
+            for site_key, site in sites
+            if site is not target and reaches(game, player, site, place)
         )
+        if key.kind is NeedKind.FINISH:
+            continue
         for site_key in blocked_by[key]:
             opens[site_key].append(key)
+    for key in targets:
+        if key.kind is NeedKind.FINISH:
+            opens[key] = opens[NeedKey(NeedKind.DEAD, key.target)]
 
     needs = [
         Need(
@@ -251,7 +272,9 @@ def _scrambled_need(kind: NeedKind, prey: Union[Incursion, Drone]) -> Need:
 
 
 def propose(need: Need) -> list[ProposedFlight]:
-    """The flights Retribution's planner proposes for the need."""
+    """The flights Retribution's planner proposes for the need; it knows no `FINISH`."""
+    if need.key.kind is NeedKind.FINISH:
+        return _finishing_flights(need.target)
     task = _planner_task(need)
     task.propose_flights()
     if need.key.kind is NeedKind.CAP:
@@ -260,16 +283,53 @@ def propose(need: Need) -> list[ProposedFlight]:
     return task.flights
 
 
+def _finishing_flights(site: MissionTarget) -> list[ProposedFlight]:
+    """A few attackers and a light escort, as far as the route needs it. One of the
+    SEAD flights goes (`PackagePlanner.proposals`), and no helicopters."""
+    assert isinstance(site, TheaterGroundObject)
+    attackers = min(4, max(2, site.alive_unit_count // 4 + 1))
+    flights = [
+        ProposedFlight(FlightType.BAI, attackers),
+        ProposedFlight(FlightType.SEAD_ESCORT, 2, EscortType.Sead),
+        ProposedFlight(FlightType.SEAD_SWEEP, 2, EscortType.Sead),
+        ProposedFlight(FlightType.SEAD, 2, EscortType.Sead),
+        ProposedFlight(FlightType.ESCORT, 2, EscortType.AirToAir),
+    ]
+    return [dataclasses.replace(f, no_helicopters=True) for f in flights]
+
+
 def covers(package: Package, need: Need) -> bool:
+    """Whether the need gets no other package while this one is under way: it is for the
+    need, or for the other kind of attack on the same site. One planned by hand is for a
+    `FINISH` only while the site is crippled."""
+    if is_for(package, need):
+        return True
+    other_kind = _OTHER_ATTACK.get(need.key.kind)
+    if other_kind is None:
+        return False
+    other, site = NeedKey(other_kind, need.key.target), need.target
+    if package.need == other:
+        return True
+    return (
+        isinstance(site, TheaterGroundObject)
+        and is_crippled(site)
+        and _is_for(package, other, site)
+    )
+
+
+def is_for(package: Package, need: Need) -> bool:
     """Whether the package, the commander's or planned by hand, is for the
     need. Every package with an AEW&C flight is for `AWACS`."""
-    if package.need == need.key:
+    return _is_for(package, need.key, need.target)
+
+
+def _is_for(package: Package, key: NeedKey, target: MissionTarget) -> bool:
+    if package.need == key:
         return True
-    kind = need.key.kind
-    if kind is NeedKind.AWACS:
+    if key.kind is NeedKind.AWACS:
         return any(f.flight_type is FlightType.AEWC for f in package.flights)
-    return package.primary_task in _TASKS[kind] and _same_target(
-        package.target, need.target
+    return package.primary_task in _TASKS[key.kind] and _same_target(
+        package.target, target
     )
 
 
@@ -347,6 +407,8 @@ def _fixed_targets(
 
     for site in finder.enemy_air_defenses():
         yield NeedKind.DEAD, site
+        if is_crippled(site):
+            yield NeedKind.FINISH, site
 
     for cp in finder.enemy_control_points():
         for position in BattlePositions.for_control_point(cp).in_priority_order:
@@ -471,6 +533,8 @@ def _planner_task(need: Need) -> PackagePlanningTask[Any]:
             return PlanBarcap(target, max_orders=1)
         case NeedKind.INTERCEPT | NeedKind.DRONE:
             raise ValueError("Retribution's planner has no interceptions")
+        case NeedKind.FINISH:
+            raise ValueError("Retribution's planner has no light attack on a site")
         case NeedKind.CAS:
             return PlanCas(target)
         case NeedKind.CONVOY:

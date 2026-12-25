@@ -273,6 +273,30 @@ def test_menu_tells_a_sites_condition(game: Game) -> None:
     assert not [p for p in parts if p.startswith(("no ", "left:"))]
 
 
+def test_menu_finishes_off_a_crippled_site(game: Game) -> None:
+    """Beside its `DEAD`, each with the attempts of its own kind."""
+    unblock_all(game)
+    game.settings.commander_limit_blue = 200
+    only(game, NeedKind.DEAD, NeedKind.FINISH)
+    crippled, _ = build_sites(game, Player.RED, SA_2, SA_2)
+    lose(crippled, AirDefence.p_19_s_125_sr)
+    lose(crippled, AirDefence.S_75M_Volhov, 4)
+    attempts = side(game).general.attempts
+    for kind in (NeedKind.DEAD, NeedKind.FINISH):
+        attempts[NeedKey(kind, str(crippled.id))] = [f"13:10: {kind.name} failed"]
+
+    texts = [line.text for line in menu_of(game).lines]
+
+    [finish] = [text for text in texts if text.startswith("FINISH ")]
+    condition = (
+        "no search radar | left: 1 of 1 track radar, 2 of 6 launchers, 5 of 10 units"
+    )
+    name = crippled.name
+    assert finish == f"FINISH {name} | {condition} | tried 13:10: FINISH failed"
+    dead = f"DEAD {name} | {condition} | tried 13:10: DEAD failed"
+    assert texts[texts.index(finish) - 1] == dead
+
+
 def test_menu_stops_trying(game: Game, monkeypatch: pytest.MonkeyPatch) -> None:
     """Not so for pinned needs, which go past the last line too."""
     monkeypatch.setattr(menu_module, "MENU_BUDGET_S", 0)

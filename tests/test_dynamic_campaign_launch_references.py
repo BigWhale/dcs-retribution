@@ -163,8 +163,9 @@ def attacked(group: dict[str, Any]) -> set[int]:
     }
 
 
-def test_dead_flight_after_losses_attacks_its_own_target(
-    saved_games: Path, tmp_path: Path
+@pytest.mark.parametrize("task", [FlightType.DEAD, FlightType.BAI])
+def test_flight_after_losses_attacks_its_own_target(
+    saved_games: Path, tmp_path: Path, task: FlightType
 ) -> None:
     game = new_game(
         dynamic=True,
@@ -177,10 +178,10 @@ def test_dead_flight_after_losses_attacks_its_own_target(
     squadron = next(
         s
         for s in game.blue.air_wing.iter_squadrons()
-        if s.capable_of(FlightType.DEAD) and s.untasked_aircraft >= 2
+        if s.capable_of(task) and s.untasked_aircraft >= 2
     )
     package = Package(target, game.db.flights, auto_asap=True)
-    flight = Flight(package, squadron, 2, FlightType.DEAD, StartType.COLD, None)
+    flight = Flight(package, squadron, 2, task, StartType.COLD, None)
     package.add_flight(flight)
     flight.recreate_flight_plan()
     package.set_tot_asap(game.conditions.start_time)

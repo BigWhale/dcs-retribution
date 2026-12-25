@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from dcs.vehicles import AirDefence, Unarmed
 
 from game.ato.flight import Flight
 from game.ato.flightplans.patrolling import PatrollingFlightPlan
@@ -31,10 +32,18 @@ from game.theater import Airfield, ControlPoint, Player
 from game.theater.theatergroundobject import SamGroundObject, TheaterGroundObject
 from game.unitmap import TheaterUnitMapping
 from game.warcommander.menu import Menu, package_label
-from game.warcommander.needs import Need, NeedKind, find_needs, relief_due, station_of
+from game.warcommander.needs import (
+    Need,
+    NeedKey,
+    NeedKind,
+    find_needs,
+    relief_due,
+    station_of,
+)
 from game.warcommander.report import write_report
 from game.warcommander.watch import WarWatch
 from tests.conftest import save_and_load
+from tests.warcommander.sites import SA_2, build_sites, lose
 from tests.warcommander.test_contacts import NM, aircraft
 from tests.warcommander.test_decide import (
     blue_squadron,
@@ -296,6 +305,53 @@ def test_attack_destroyed_its_target(war: Watching) -> None:
     ]
     kept = f"{clock(game, 90):%H:%M}: destroyed, none lost"
     assert side(game).general.attempts[need.key] == ["second", kept]
+
+
+@pytest.mark.parametrize(
+    "left, by_hand",
+    [
+        ("trucks", False),
+        ("all, repaired", False),
+        ("all, repaired", True),
+        ("nothing", False),
+    ],
+)
+def test_crippled_site_finished_off(war: Watching, left: str, by_hand: bool) -> None:
+    """Destroyed is only a site with nothing left, also when it could not be finished
+    off any more."""
+    game = war.game  # noqa: F811
+    [site] = build_sites(game, RED, SA_2)
+    lose(site, AirDefence.p_19_s_125_sr)
+    [need] = [s.need for s in only(game, NeedKind.DEAD) if s.need.target is site]
+    striker = blue_squadron(game, FlightType.STRIKE)
+    equip(game, striker, 4, FlightType.BAI)
+    key = NeedKey(NeedKind.FINISH, str(site.id))
+    package = let_wait(game, replace(need, key=key), striker, 2, FlightType.BAI)
+    if by_hand:
+        package.need = None
+    package.time_over_target = clock(game, 60)
+    package.flights[0].recreate_flight_plan()
+    war.look(clock(game, 0))
+    launch(game, package.flights[0], "A")
+    war.look(clock(game, 1), A=at(package, -30, 0))
+
+    for unit in site.units:
+        if left == "all, repaired":
+            unit.alive = True
+        else:
+            unit.alive = left == "trucks" and unit.type is Unarmed.UAZ_469
+    war.log("land", "A-1", "A-2")
+    texts = war.look(clock(game, 90))
+
+    outcome = {
+        "trucks": "not destroyed, 8 of its 9 units destroyed, "
+        "it reaches 0 NM and no longer 5",
+        "all, repaired": "not destroyed, nothing of it hit",
+        "nothing": "destroyed",
+    }[left]
+    assert texts[-1] == f"F1 FINISH {site.name}: {outcome}, none lost"
+    [attempt] = side(game).general.attempts[key]
+    assert attempt.endswith(f": {outcome}, none lost")
 
 
 def test_attack_missed_says_how(war: Watching) -> None:

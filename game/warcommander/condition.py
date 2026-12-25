@@ -1,4 +1,5 @@
-"""The condition of an air-defence site in words, as the generals read it.
+"""The condition of an air-defence site: in words, as the generals read it, and whether
+it is crippled.
 
 It is worked out from the site's units: all it has, the dead ones too, in all its groups.
 """
@@ -13,6 +14,10 @@ from game.data.radar_db import LAUNCHER_TRACKER_PAIRS, TELARS
 from game.data.units import UnitClass
 from game.theater.theatergroundobject import TheaterGroundObject
 from game.theater.theatergroup import TheaterUnit
+from game.utils import Distance, meters, nautical_miles
+
+#: How far the radar-guided missiles of a crippled site reach at most.
+_CRIPPLED_REACH = nautical_miles(5)
 
 
 class _Kind(Enum):
@@ -29,6 +34,20 @@ class _Kind(Enum):
 
 
 _RADARS = (_Kind.TRACK_RADAR, _Kind.SEARCH_RADAR, _Kind.RADAR)
+
+
+def is_crippled(site: TheaterGroundObject) -> bool:
+    """Whether losses left the site's radar-guided missiles little or no reach. A site
+    that never had any is not; nor is one with point defence that reaches farther."""
+    reach = _radar_guided_reach(site)
+    return reach <= _CRIPPLED_REACH and reach < _radar_guided_reach(site, whole=True)
+
+
+def _radar_guided_reach(site: TheaterGroundObject, whole: bool = False) -> Distance:
+    return max(
+        (g.max_threat_range(radar_only=True, whole=whole) for g in site.groups),
+        default=meters(0),
+    )
 
 
 def what_is_missing(site: TheaterGroundObject) -> str:

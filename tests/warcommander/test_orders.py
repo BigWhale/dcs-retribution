@@ -7,10 +7,13 @@ from collections.abc import Callable, Collection
 from typing import Any, Optional, cast
 
 import pytest
+from dcs.planes import AV8BNA
+from dcs.vehicles import AirDefence
 
 from game.ato.flight import Flight
 from game.ato.flighttype import FlightType
 from game.ato.package import Package
+from game.data.weapons import WeaponType
 from game.game import Game
 from game.squadrons import Squadron
 from game.theater import Player
@@ -20,6 +23,7 @@ from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
 from game.warcommander.needs import NeedKind
 from game.warcommander.orders import RedirectPort, carry_out, read_answer
 from game.warcommander.planner import Size
+from tests.warcommander.sites import SA_2, build_sites, lose
 from tests.warcommander.test_contacts import snapshot
 from tests.warcommander.test_decide import (
     PlainAto,
@@ -306,6 +310,58 @@ def test_attack_ordered_again(game: Game) -> None:
     ]
 
     assert first is game.blue.ato.packages[0] and len(planned(game)) == 2
+
+
+def test_finish_off_a_crippled_site(game: Game) -> None:
+    """A few attackers without anti-radar missiles, which the Harrier's load for BAI
+    has, and a light escort. No DEAD on the site goes at the same time."""
+    unblock_all(game)
+    disband_all(game)
+    game.settings.commander_limit_blue = 200
+    harriers = next(
+        s
+        for s in game.blue.air_wing.iter_squadrons()
+        if s.aircraft.dcs_unit_type is AV8BNA
+    )
+    equip(
+        game,
+        harriers,
+        12,
+        FlightType.BAI,
+        FlightType.DEAD,
+        FlightType.SEAD_ESCORT,
+        FlightType.SEAD_SWEEP,
+        FlightType.SEAD,
+    )
+    equip(game, blue_squadron(game, FlightType.BARCAP), 4, FlightType.ESCORT)
+    [site] = build_sites(game, Player.RED, SA_2)
+    lose(site, AirDefence.p_19_s_125_sr)
+    only(game, NeedKind.DEAD, NeedKind.FINISH)
+    menu = menu_of(game)
+    lines = {
+        line.need.key.kind: line
+        for line in menu.lines
+        if line.need and line.need.target is site
+    }
+    finish, dead = lines[NeedKind.FINISH], lines[NeedKind.DEAD]
+
+    results = carry(game, menu, (finish.id, "NORMAL"), (dead.id, "NORMAL"))
+
+    assert results == [
+        f"FINISH {site.name} NORMAL: done",
+        f"DEAD {site.name} NORMAL: refused, a package is planned for it already",
+    ]
+    [package] = game.blue.ato.packages
+    flights = {f.flight_type: f for f in package.flights}
+    assert len(flights) == len(package.flights)
+    sizes = {task: flight.count for task, flight in flights.items()}
+    escort = sizes.pop(FlightType.ESCORT, 2)  # by where the site is
+    assert escort == 2
+    assert sizes == {FlightType.BAI: 3, FlightType.SEAD_ESCORT: 2}
+    attackers = flights[FlightType.BAI]
+    assert not attackers.any_member_has_weapon_of_type(WeaponType.ARM)
+    for member in attackers.iter_members():
+        assert any("GBU-54" in w.name for w in member.loadout.pylons.values() if w)
 
 
 def cancel_menu(game: Game) -> tuple[Package, Menu]:

@@ -51,6 +51,7 @@ from game.game import Game
 from game.theater import Airfield
 from game.theater.theatergroundobject import SamGroundObject
 from game.utils import meters
+from tests.ato.flightplans.test_below_clouds import OVERCAST
 from tests.conftest import plan_by_hand, squadrons
 from tests.test_dynamic_campaign_restore import (  # noqa: F401
     aircraft_groups,
@@ -428,14 +429,17 @@ def test_resumed_fighters_attack_again(
     )
 
 
+@pytest.mark.parametrize("task", [FlightType.DEAD, FlightType.BAI])
 def test_resumed_attack_counts_from_the_ground_at_the_target(
-    own: Game, start_miz: Path, tmp_path: Path
+    own: Game, start_miz: Path, tmp_path: Path, task: FlightType
 ) -> None:
-    """As a launched one's: DCS adds the target's ground to the altitude of an attack."""
+    """As a launched one's: DCS adds the target's ground to the altitude of an attack.
+    The clouds are high enough for a flight below them to count from sea level."""
+    own.conditions.weather.clouds = OVERCAST
     squadron = next(
         s
         for s in own.blue.air_wing.iter_squadrons()
-        if s.capable_of(FlightType.DEAD) and s.untasked_aircraft >= 2
+        if s.capable_of(task) and s.untasked_aircraft >= 2
     )
     target = next(
         tgo
@@ -444,7 +448,7 @@ def test_resumed_attack_counts_from_the_ground_at_the_target(
         if isinstance(tgo, SamGroundObject) and not tgo.is_dead
     )
     package = Package(target, own.db.flights, auto_asap=True)
-    flight = Flight(package, squadron, 2, FlightType.DEAD, StartType.COLD, None)
+    flight = Flight(package, squadron, 2, task, StartType.COLD, None)
     package.add_flight(flight)
     flight.recreate_flight_plan()
     package.set_tot_asap(own.conditions.start_time)
@@ -469,6 +473,7 @@ def test_resumed_attack_counts_from_the_ground_at_the_target(
     planned = ingress.alt.meters
     assert point.alt == pytest.approx(planned, abs=1)
     ordered = [a["altitude"] for a in attacks if a["altitudeEnabled"]]
+    assert ordered
     assert ordered == pytest.approx([planned - 600] * len(ordered), abs=1)
 
 

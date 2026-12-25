@@ -64,9 +64,9 @@ from game.warcommander.needs import (
     STATIONS,
     NeedKey,
     NeedKind,
-    covers,
     describe_package,
     find_needs,
+    is_for,
     is_main_flight,
     relief_due,
     station_of,
@@ -275,7 +275,7 @@ class WarWatch:
                 (
                     need.key
                     for need in find_needs(game, self.player, now)
-                    if covers(package, need)
+                    if is_for(package, need)
                 ),
                 None,
             )
@@ -322,7 +322,10 @@ class WarWatch:
             if not _has_flown(game, package, key.kind):
                 package.attackers_gone = True
                 continue
-            outcome = self._outcome(game, watched, key.kind, key in needs)
+            # A repaired site needs no `FINISH` any more, but it stands.
+            kind = NeedKind.DEAD if key.kind is NeedKind.FINISH else key.kind
+            still_needed = NeedKey(kind, key.target) in needs
+            outcome = self._outcome(game, watched, key.kind, still_needed)
             if watched.from_start and outcome != "destroyed":
                 outcome += _not_fired(game, watched)
             aircraft, lost = _losses(game, package)

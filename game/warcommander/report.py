@@ -42,12 +42,13 @@ from game.warcommander.menu import cap_label, package_label, target_names
 from game.warcommander.needs import (
     CAP_SIZE,
     SCRAMBLED,
+    SITES,
     STATIONS,
     Need,
     NeedKind,
-    covers,
     describe_package,
     find_needs,
+    is_for,
     reaches,
     station_of,
 )
@@ -189,7 +190,8 @@ class _Report:
                 ],
             )
             for need in self.needs
-            if isinstance(need.target, (IadsGroundObject, NavalGroundObject))
+            if need.key.kind in SITES
+            and isinstance(need.target, (IadsGroundObject, NavalGroundObject))
         ]
 
     def write(self) -> str:
@@ -357,7 +359,7 @@ class _Report:
         if package.need is not None:
             return package.need.kind
         for need in self.needs:
-            if covers(package, need):
+            if is_for(package, need):
                 return need.key.kind
         # A CAP over a base that is not in danger covers no need.
         return NeedKind.CAP if package.primary_task is FlightType.BARCAP else None
