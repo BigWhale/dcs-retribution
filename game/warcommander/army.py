@@ -3,7 +3,8 @@
 At its first turn after the start each side gets at each of its fronts the battle
 groups of its setting (`battle_groups_blue`, `battle_groups_red`) and one support group
 (`Army.raise_armies`). Their vehicles count in the armor of the group's `home`; what
-the base has beyond them is its reserve.
+the base has beyond them is its reserve. Each base with a front begins with `STOCK`
+fighting vehicles there.
 
 When a base falls, its groups leave for their side's nearest base (`Army.leave`), and
 the groups that took it move in and get a front (`Army.settle_in`). At every step the
@@ -46,6 +47,9 @@ log = logging.getLogger("game.warcommander")
 
 #: The fighting vehicles of a battle group at the start.
 GROUP_SIZE = 10
+#: The fighting vehicles that a base with a front has in reserve when it is full, as it
+#: is at the start.
+STOCK = 30
 #: A battle group with fewer fighting vehicles joins another one of its front.
 SMALLEST_GROUP = 3
 #: The artillery, and as many air-defence vehicles, of a support group at the start.
@@ -229,7 +233,7 @@ class Army:
 
     def raise_armies(self, game: Game) -> None:
         """Makes the starting armies of both sides. What a base has goes into its
-        groups first; what they lack is added to its armor."""
+        groups first, then into its stock; what these lack is added to its armor."""
         self.raised = True
         settings = game.settings
         for player, count in (
@@ -271,6 +275,8 @@ class Army:
             for i, enemy in enumerate(fronts, start=1)
         ]
         _deal(pool.support(SUPPORT_OF_EACH_KIND * len(fronts)), support_groups)
+        # In no group, so they are its reserve.
+        pool.fighting(STOCK)
         self.groups += battle_groups
         self.groups += [g for g in support_groups if g.units]
 

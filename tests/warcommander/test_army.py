@@ -61,6 +61,10 @@ def a_tank(game: Game, player: Player) -> GroundUnitType:
     )
 
 
+def fighting_reserve(cp: ControlPoint) -> int:
+    return sum(n for t, n in reserve_armor_for(cp).items() if weight(t) > 0)
+
+
 def only_has(cp: ControlPoint, armor: dict[GroundUnitType, int]) -> None:
     """The base has that armor, and nothing comes with the turn."""
     cp.base.armor = dict(armor)
@@ -96,6 +100,8 @@ def test_starting_armies(saved_games: Path, tmp_path: Path) -> None:
     for home in {g.home for g in army.groups}:
         for unit_type, count in army.count_at(home).items():
             assert home.base.armor[unit_type] >= count
+    at_the_front = [cp for cp in loaded.theater.controlpoints if cp.has_frontline]
+    assert [fighting_reserve(cp) for cp in at_the_front] == [30, 30, 30]
 
 
 def test_bought_units_count_towards_the_army(saved_games: Path) -> None:
@@ -108,15 +114,17 @@ def test_bought_units_count_towards_the_army(saved_games: Path) -> None:
     begin(game)
     army = game.war.army
 
-    assert few.base.total_armor == 36
+    assert few.base.total_armor == 66
     assert few.base.armor[tank] >= 12
-    assert army.count_at(few) == few.base.armor
-    assert not reserve_armor_for(few)
+    assert army.count_at(few)[tank] >= 12
+    assert fighting_reserve(few) == 30
 
-    assert fighting(many) == 50
-    assert many.base.total_armor == 56
+    # The 20 left over are in the stock, so that only 10 are new.
+    assert fighting(many) == 60
+    assert many.base.total_armor == 66
     assert many.deployable_front_line_units == 30
-    assert reserve_armor_for(many) == {tank: 20}
+    assert fighting_reserve(many) == 30
+    assert reserve_armor_for(many)[tank] >= 20
 
 
 def test_battle_groups_do_not_leave_with_the_reserve(
@@ -131,22 +139,22 @@ def test_battle_groups_do_not_leave_with_the_reserve(
     bases = {cp.name: cp for cp in game.theater.controlpoints}
     base = bases["Schweinfurt"]
     tank = a_tank(game, Player.BLUE)
-    only_has(base, {tank: 50})
+    only_has(base, {tank: 60})
     begin(game)
     army = game.war.army
     model = GameModel(game, SimController(game))
     dialogs = [NewUnitTransferDialog(model, base) for _ in range(2)]
     for dialog in dialogs:
         (add,) = [b for b in dialog.findChildren(QPushButton) if b.text() == "->"]
-        for _ in range(25):
+        for _ in range(35):
             add.click()
-        assert dialog.transfer_panel.transfers == {tank: 20}
+        assert dialog.transfer_panel.transfers == {tank: 30}
 
     for dialog in dialogs:
         dialog.submit_button.click()
 
     (transfer,) = game.blue.transfers.pending_transfers
-    assert transfer.units == {tank: 20}
+    assert transfer.units == {tank: 30}
     assert len(warnings) == 1, "the second finds the reserve gone"
     assert base.base.armor == army.count_at(base)
 
@@ -170,7 +178,7 @@ def test_two_fronts(saved_games: Path) -> None:
     base = next(cp for cp in game.theater.controlpoints if len(cp.front_lines) == 2)
     only_has(base, {})
     begin(game)
-    assert base.base.total_armor == 72
+    assert base.base.total_armor == 102
     names = names_at(game, base)
     assert len(names) == len(set(names)) == 8
     letters = [n[-1] for n in names if re.search(r" [A-Z]$", n)]

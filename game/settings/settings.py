@@ -918,6 +918,28 @@ class Settings:
         max=60,
         detail="See Aircraft replaced per hour for OWNFOR",
     )
+    vehicle_rate_blue: int = bounded_int_option(
+        "Vehicles made per hour and front for OWNFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=12,
+        min=0,
+        max=60,
+        detail=(
+            "Dynamic campaigns only. New vehicles for the front are made at this rate "
+            "for each front the side has when the campaign begins, with all its "
+            "factories working, and at a quarter of it with none. 0: no new vehicles."
+        ),
+    )
+    vehicle_rate_red: int = bounded_int_option(
+        "Vehicles made per hour and front for OPFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=12,
+        min=0,
+        max=60,
+        detail="See Vehicles made per hour and front for OWNFOR",
+    )
     battle_groups_blue: int = bounded_int_option(
         "Battle groups at each front for OWNFOR",
         CAMPAIGN_MANAGEMENT_PAGE,
@@ -927,8 +949,8 @@ class Settings:
         max=6,
         detail=(
             "Dynamic campaigns only. How many battle groups of 10 vehicles the side has "
-            "at each of its fronts when the campaign begins. Changing it later does "
-            "nothing."
+            "at each of its fronts when the campaign begins. Changing it later only "
+            "changes how many vehicles its fronts are kept at."
         ),
     )
     battle_groups_red: int = bounded_int_option(

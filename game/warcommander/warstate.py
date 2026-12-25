@@ -3,8 +3,8 @@
 It is saved with the game (`Game.war`): the user's pins and forbids, the needs
 that wait, the packages the commander planned, what became of each need in the
 newest pass, the state of the general (`general.py`), how far the replacements of lost
-aircraft (`supply.py`) and the repairs (`repairs.py`) are, what industry the side had
-(`industry.py`), and the battle groups of both sides (`army.py`).
+aircraft (`supply.py`) and the repairs (`repairs.py`) are, what industry and how many
+fronts the side had (`industry.py`), and the battle groups of both sides (`army.py`).
 """
 
 from __future__ import annotations
@@ -94,6 +94,8 @@ class SideWar:
     repairs: Repairs = field(default_factory=Repairs)
     #: The side's working targets of each kind when it was first counted (`note_start`).
     industry_at_start: Optional[dict[Industry, int]] = None
+    #: The side's fronts then; a base with two counts twice.
+    fronts_at_start: Optional[int] = None
 
     def forbids(self, need: NeedKey) -> bool:
         """Whether the user forbids the need's target or its kind."""
