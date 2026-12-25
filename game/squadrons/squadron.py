@@ -85,6 +85,8 @@ class Squadron:
     destroyed_aircraft: int = field(init=False, hash=False, compare=False, default=0)
     #: Cumulative aircraft purchased and delivered over the whole campaign.
     purchased_aircraft: int = field(init=False, hash=False, compare=False, default=0)
+    #: Lost aircraft that came back in a dynamic campaign (`game.warcommander.supply`).
+    replaced_aircraft: int = field(init=False, hash=False, compare=False, default=0)
 
     use_livery_set: bool = False  # if livery-set should be used when present
 
@@ -332,6 +334,26 @@ class Squadron:
         )
         most = max(0, self.owned_aircraft - held - self.aircraft_in_turnaround)
         self.untasked_aircraft = min(self.untasked_aircraft + over, most)
+
+    @property
+    def missing_aircraft(self) -> int:
+        """How many aircraft it is short of those it started with and was bought."""
+        full = self.initial_aircraft + self.purchased_aircraft
+        return max(0, full - self.owned_aircraft)
+
+    def add_replacement(self) -> None:
+        """One lost aircraft comes back, free at once."""
+        self.owned_aircraft += 1
+        self.untasked_aircraft += 1
+        self.replaced_aircraft += 1
+
+    def crew_aircraft(self) -> None:
+        """Recruits pilots until there is a living one for each aircraft."""
+        if not self.pilot_limits_enabled:
+            return
+        short = self.owned_aircraft - len(self.living_pilots)
+        if short > 0:
+            self._recruit_pilots(short)
 
     @staticmethod
     def send_on_leave(pilot: Pilot) -> None:

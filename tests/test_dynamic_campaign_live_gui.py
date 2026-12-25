@@ -119,10 +119,12 @@ def app() -> QApplication:
 @pytest.fixture
 def game(saved_games: Path, tmp_path: Path) -> Game:
     """Begin Campaign's game: its mission written with a marker. Both sides have the
-    fixed order."""
+    fixed order, and lost aircraft do not come back."""
     game = new_game(dynamic=True, squadrons_start_full=True, campaign_file=CAMPAIGN)
     game.settings.commander_mode_blue = CommanderMode.FIXED
     game.settings.commander_mode_red = CommanderMode.FIXED
+    game.settings.replacement_rate_blue = 0
+    game.settings.replacement_rate_red = 0
     game.pass_turn(no_action=True)
     game.live.new_marker()
     sim = generate_starting_mission(game, tmp_path)

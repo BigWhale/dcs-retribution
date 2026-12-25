@@ -827,6 +827,26 @@ def test_dead_aircraft_do_not_turn_around(airborne: Airborne, game: Game) -> Non
     assert squadron.untasked_aircraft == free - 2, "gone, and not turning any more"
 
 
+def test_lost_aircraft_are_replaced(
+    airborne: Airborne, game: Game, tmp_path: Path
+) -> None:
+    game.settings.replacement_rate_red = 8
+    squadron = next(
+        s for s in game.red.air_wing.iter_squadrons() if s.owned_aircraft == 12
+    )
+    squadron.owned_aircraft -= 2
+    squadron.untasked_aircraft -= 2
+    airborne.fly(200)
+    airborne.fly(560)
+    assert squadron.owned_aircraft == 10
+
+    loaded = save_and_load(game, tmp_path / "supply.retribution")
+    assert loaded.war.side(RED).replacements == game.war.side(RED).replacements
+
+    airborne.fly(680)
+    assert (squadron.owned_aircraft, squadron.untasked_aircraft) == (11, 11)
+
+
 def choose(
     war: War, flight: Flight, monkeypatch: pytest.MonkeyPatch, entry: str = ""
 ) -> dict[str, bool]:

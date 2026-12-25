@@ -48,8 +48,9 @@ under the limit for good. One that cannot be removed is tried again after
 first try may be all that was lost. A CAP that a redirect may have left without a
 group (`Redirector.unsure`) is removed when the first snapshot read after that does not
 show it. A flight being redirected is left alone. Every check also frees the aircraft of
-both sides whose turnaround is over, those of flights planned by hand too, whether or
-not a commander is switched on.
+both sides whose turnaround is over, those of flights planned by hand too, and gives
+both the replacements of their lost aircraft and pilots (`game.warcommander.supply`),
+whether or not a commander is switched on.
 
 A commander that is switched off cancels and removes nothing. Its packages go on:
 they are still held to the limit, released when they fit, and a failed launch is
@@ -106,6 +107,7 @@ from game.warcommander.limit import (
 from game.warcommander.menu import package_label
 from game.warcommander.needs import NeedKey, describe_package
 from game.warcommander.orders import update_statuses
+from game.warcommander.supply import replace_lost
 from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
@@ -266,10 +268,10 @@ class WarCommander(QObject):
 
     @Slot()
     def check(self) -> None:
-        """Ends turnarounds, removes stuck and astray flights and sees to the launches
-        of both sides' packages, then sees to the generals, then runs the pass of the
-        first side that is due, red's before blue's. What goes wrong in one step is
-        logged, and the next goes on."""
+        """Ends turnarounds, replaces lost aircraft, removes stuck and astray flights
+        and sees to the launches of both sides' packages, then sees to the generals,
+        then runs the pass of the first side that is due, red's before blue's. What
+        goes wrong in one step is logged, and the next goes on."""
         game = self._game
         if game is None or not game.dynamic_campaign:
             return
@@ -283,6 +285,9 @@ class WarCommander(QObject):
             for coalition in (game.blue, game.red):
                 for squadron in coalition.air_wing.iter_squadrons():
                     squadron.end_turnaround(now)
+        with _logged("replacing lost aircraft"):
+            for player in (Player.BLUE, Player.RED):
+                replace_lost(game, player, now)
         with _logged("removing stuck and astray flights"):
             self._remove_lost(game, now)
         self._retried = False

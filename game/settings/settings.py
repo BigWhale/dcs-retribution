@@ -896,6 +896,28 @@ class Settings:
         max=200,
         detail="See Most AI aircraft in the air for OWNFOR",
     )
+    replacement_rate_blue: int = bounded_int_option(
+        "Aircraft replaced per hour for OWNFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=8,
+        min=0,
+        max=60,
+        detail=(
+            "Dynamic campaigns only. Lost aircraft come back one at a time while the "
+            "mission runs, at this rate with all the side's factories working and at a "
+            "quarter of it with none. 0: no replacements."
+        ),
+    )
+    replacement_rate_red: int = bounded_int_option(
+        "Aircraft replaced per hour for OPFOR",
+        CAMPAIGN_MANAGEMENT_PAGE,
+        WAR_COMMANDER_SECTION,
+        default=8,
+        min=0,
+        max=60,
+        detail="See Aircraft replaced per hour for OWNFOR",
+    )
     commander_debug: bool = boolean_option(
         "Commander debug mode",
         CAMPAIGN_MANAGEMENT_PAGE,
