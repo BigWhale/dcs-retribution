@@ -14,6 +14,7 @@ from game.game import Game
 from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.theater.theatergroundobject import SamGroundObject, TheaterGroundObject
+from game.warcommander.army import Tactic
 from game.warcommander.general import GeneralEvent
 from game.warcommander.industry import Industry, turnaround, working
 from game.warcommander.limit import aircraft_committed
@@ -21,7 +22,7 @@ from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
 from game.warcommander.needs import NeedKind, find_needs
 from game.warcommander.report import answer_schema, system_text, write_report
 from game.warcommander.supply import replace_lost
-from tests.conftest import plan_by_hand
+from tests.conftest import new_game, plan_by_hand
 from tests.warcommander.sites import (
     PATRIOT,
     SA_2,
@@ -50,6 +51,14 @@ from tests.warcommander.test_repairs import (
     target,
     targets,
 )
+from tests.warcommander.test_staff import (
+    FULDA,
+    armies,
+    group_of,
+    look,
+    lose as lose_groups,
+    the_front,
+)
 from tests.warcommander.test_watch import launch
 
 HEADINGS = (
@@ -60,6 +69,7 @@ HEADINGS = (
     "YOUR LAST ORDERS: ",
     "INCURSIONS",
     "BASES",
+    "FRONTS",
     "READY AIRCRAFT",
     "REPLACEMENTS",
     "REPAIRS",
@@ -154,16 +164,10 @@ def test_report(game: Game) -> None:
     ]
 
     bases = part(report, "BASES")
-    [front] = [line for line in bases if "front with" in line]
-    ours, enemy = [
-        next(cp for cp in game.theater.controlpoints if cp.name == name)
-        for name in ("FOB Ras Al Khaimah", "Al Minhad AFB")
-    ]
-    assert front.startswith("  FOB Ras Al Khaimah ours | no runway | ")
-    assert (
-        f"front with Al Minhad AFB, {ours.deployable_front_line_units} of our units "
-        f"against {enemy.deployable_front_line_units}"
-    ) in front
+    assert not any("front" in line for line in bases)
+    enemy = next(cp for cp in game.theater.controlpoints if cp.name == "Al Minhad AFB")
+    [ours] = [line for line in bases if line.startswith("  FOB Ras Al Khaimah ")]
+    assert ours.startswith("  FOB Ras Al Khaimah ours | no runway | ")
     [covered] = [line for line in bases if line.startswith("  Al Minhad AFB ENEMY")]
     assert f"| runway ok | {enemy.base.total_armor} units | under " in covered
 
@@ -205,6 +209,55 @@ def test_report(game: Game) -> None:
     assert part(report, "MENU") == [*offered, "  (12 more targets left out)"]
     assert "MENU (a CAP has no size: always 2 aircraft)" in lines
     assert any("tried 13:10: not destroyed, 3 of 8 lost" in line for line in offered)
+
+
+def test_report_tells_of_fronts(saved_games: Path) -> None:
+    game = new_game(dynamic=True, squadrons_start_full=True, campaign_file=FULDA)
+    game.pass_turn(no_action=True)
+
+    def told(player: Player) -> str:
+        report = write_report(
+            game, player, clock(game, 60), Menu([], 0), in_the_air(game), launching=()
+        )
+        bases = {"Fulda", "Bindersleben"}
+        [line] = [
+            line
+            for line in part(report, "FRONTS")
+            if set(line.split(" | ")[0].strip().split("-")) == bases
+        ]
+        return line
+
+    route = the_front(game).route_length / 1000
+    blue = "ours 30, theirs 30 | Fulda A LINE, Fulda B LINE, Fulda C LINE"
+    # Before the staff's first look.
+    start, line, rest = told(Player.BLUE).split(" | ", 2)
+    assert start == "  Fulda-Bindersleben" and rest == blue
+    assert line.startswith("line ") and line.endswith(" km from Fulda")
+
+    group_of(game, "Fulda C").arrived = False
+    places = armies(game, [37, 37, 0], [47, 47, 47])
+    del places["Fulda C"]
+    look(game, places)
+    assert "| line 42 km from Fulda, not moved in the last hour |" in told(Player.BLUE)
+
+    look(game, {name: at + 6000 for name, at in places.items()}, 59)
+    group_of(game, "Fulda A").tactic = Tactic.ADVANCE
+    group_of(game, "Fulda B").tactic = Tactic.SPEARHEAD
+    lose_groups(game, ["Bindersleben F"])
+    dead = [u.name for u in group_of(game, "Fulda A").units[:3]]
+    game.war.army.forget(
+        dead + [u.name for u in group_of(game, "Bindersleben D").units[:6]]
+    )
+
+    assert told(Player.BLUE) == (
+        "  Fulda-Bindersleben | line 48 km from Fulda, 6 km won in the last hour | "
+        "ours 17, theirs 14 | Fulda A ADVANCE, Fulda B SPEARHEAD, Fulda C on its way"
+    )
+    assert told(Player.RED) == (
+        f"  Bindersleben-Fulda | line {route - 48:.0f} km from Bindersleben, "
+        "6 km lost in the last hour | ours 14, theirs 17 | "
+        "Bindersleben D LINE, Bindersleben E LINE"
+    )
 
 
 def test_report_tells_a_sites_condition(game: Game) -> None:
@@ -306,6 +359,7 @@ def test_report_has_no_empty_parts(game: Game) -> None:
     assert headings(report) == [
         "SIDE ",
         "BASES",
+        "FRONTS",
         "READY AIRCRAFT",
         "REPLACEMENTS",
         "ENEMY AIR DEFENCES AND TARGETS",
@@ -505,6 +559,16 @@ def test_system_text() -> None:
     text = system_text()
     assert text.startswith("You are the general of one side's air force")
     assert text == Path("resources/commander/orders.md").read_text(encoding="utf-8")
+
+
+def test_system_text_tells_of_the_army() -> None:
+    text = " ".join(system_text().split())
+    assert "Your army moves by itself" not in text
+    assert "Your staff commands the army" in text
+    assert "advance from odds of 1.5" in text
+    assert "from odds of 3 some drive for the enemy's base" in text
+    assert "CAS at a front changes the odds" in text
+    assert "You cannot order a group" in text
 
 
 def test_system_text_tells_of_replacements() -> None:

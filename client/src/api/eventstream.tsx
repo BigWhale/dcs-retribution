@@ -1,5 +1,6 @@
 import { AppDispatch } from "../app/store";
 import { gameUnloaded } from "./actions";
+import { armyGroupsReplaced } from "./armyGroupsSlice";
 import Combat from "./combat";
 import { endCombats, newCombats, updateCombats } from "./combatSlice";
 import { updateControlPoint } from "./controlPointsSlice";
@@ -17,6 +18,7 @@ import {
 } from "./frontLinesSlice";
 import reloadGameState from "./gamestate";
 import {
+  ArmyGroup,
   ControlPoint,
   Flight,
   FrontLine,
@@ -58,6 +60,7 @@ interface GameUpdateEvents {
   deleted_iads: string[];
   updated_supply_routes: SupplyRoute[];
   live_units: LiveUnit[] | null;
+  army_groups: ArmyGroup[] | null;
   reset_on_map_center: LatLng | null;
   game_unloaded: boolean;
   new_turn: boolean;
@@ -147,6 +150,10 @@ export const handleStreamedEvents = (
 
   if (events.live_units != null) {
     dispatch(liveUnitsReplaced(events.live_units));
+  }
+
+  if (events.army_groups != null) {
+    dispatch(armyGroupsReplaced(events.army_groups));
   }
 
   if (events.reset_on_map_center != null) {

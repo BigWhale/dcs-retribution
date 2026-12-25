@@ -130,6 +130,7 @@ def follow(
         )
         for front in fronts
     }
+    events.update_army()
 
 
 def _note_places(game: Game, snapshot: LiveSnapshot) -> None:

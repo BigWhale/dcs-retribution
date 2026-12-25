@@ -1,3 +1,4 @@
+import armyGroupsReducer from "../api/armyGroupsSlice";
 import { baseApi } from "../api/baseApi";
 import combatReducer from "../api/combatSlice";
 import controlPointsReducer from "../api/controlPointsSlice";
@@ -21,6 +22,7 @@ import {
 } from "@reduxjs/toolkit";
 
 const rootReducer = combineReducers({
+  armyGroups: armyGroupsReducer,
   combat: combatReducer,
   controlPoints: controlPointsReducer,
   flights: flightsReducer,

@@ -3,6 +3,7 @@ import { useAppSelector } from "../../app/hooks";
 import AircraftLayer from "../aircraftlayer";
 import AirDefenseRangeLayer from "../airdefenserangelayer";
 import EmitterHighlightToggle from "../airdefenserangelayer/EmitterHighlightToggle";
+import ArmyLayer from "../armylayer";
 import CombatLayer from "../combatlayer";
 import ControlPointsLayer from "../controlpointslayer";
 import CullingExclusionZones from "../cullingexclusionzones/CullingExclusionZones";
@@ -94,6 +95,7 @@ export default function LiberationMap() {
         <LayersControl.Overlay name="Front lines" checked>
           <FrontLinesLayer />
         </LayersControl.Overlay>
+        <ArmyLayer />
         <LayersControl.Overlay name="Enemy SAM threat range" checked>
           <AirDefenseRangeLayer blue={false} />
         </LayersControl.Overlay>

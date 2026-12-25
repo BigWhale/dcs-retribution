@@ -365,9 +365,11 @@ class WarCommander(QObject):
         self._commanded = now
         events = GameUpdateEvents()
         follow(game, snapshot, now, events)
-        if not events.empty:
+        try:
+            command(game, snapshot, now)
+        finally:
+            # After the tactics are picked, as the map shows them with the places.
             EventStream.put_nowait(events)
-        command(game, snapshot, now)
         orders = due(game, snapshot)
         drones: list[tuple[str, Orbit]] = []
         with _logged("moving CAS and drones"):

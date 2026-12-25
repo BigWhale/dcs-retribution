@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from game.companionlink.follow import Movement, marker_movement, movements
+from game.server.armygroups.models import ArmyGroupJs
 from game.server.combat.models import FrozenCombatJs
 from game.server.controlpoints.models import ControlPointJs
 from game.server.flights.models import FlightJs
@@ -73,6 +74,8 @@ class GameUpdateEventsJs(BaseModel):
     game_unloaded: bool
     new_turn: bool
     live_units: list[LiveUnitJs] | None
+    #: All of them; None without news.
+    army_groups: list[ArmyGroupJs] | None
 
     @classmethod
     def from_events(
@@ -89,6 +92,7 @@ class GameUpdateEventsJs(BaseModel):
         updated_supply_routes = []
         updated_front_lines = []
         live_units = None
+        army_groups = None
         moves: dict[UUID, Movement] = {}
         if game is not None:
             if events.updated_tgos or events.updated_control_points:
@@ -121,6 +125,8 @@ class GameUpdateEventsJs(BaseModel):
             ]
             if events.live_units is not None:
                 live_units = _live_units_or_none(events, game)
+            if events.updated_army:
+                army_groups = ArmyGroupJs.all_in_game(game)
 
         return GameUpdateEventsJs(
             updated_flight_positions={
@@ -159,4 +165,5 @@ class GameUpdateEventsJs(BaseModel):
             game_unloaded=events.game_unloaded,
             new_turn=events.new_turn,
             live_units=live_units,
+            army_groups=army_groups,
         )

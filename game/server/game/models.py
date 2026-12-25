@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
+from game.server.armygroups.models import ArmyGroupJs
 from game.server.controlpoints.models import ControlPointJs
 from game.server.flights.models import FlightJs
 from game.server.frontlines.models import FrontLineJs
@@ -37,6 +38,7 @@ class GameJs(BaseModel):
     unculled_zones: list[UnculledZoneJs]
     map_zones: MapZonesJs
     live_units: list[LiveUnitJs]
+    army_groups: list[ArmyGroupJs]
 
     class Config:
         title = "Game"
@@ -58,4 +60,5 @@ class GameJs(BaseModel):
             unculled_zones=UnculledZoneJs.from_game(game),
             map_zones=MapZonesJs.from_game(game),
             live_units=LiveUnitJs.all_for(LiveStateContext.get(), game),
+            army_groups=ArmyGroupJs.all_in_game(game),
         )

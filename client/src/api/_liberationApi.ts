@@ -552,6 +552,13 @@ export type LiveUnit = {
   sidc: string;
   flight_id: string | null;
 };
+export type ArmyGroup = {
+  name: string;
+  blue: boolean;
+  tactic: string;
+  position: LatLng;
+  units: number;
+};
 export type Game = {
   control_points: ControlPoint[];
   tgos: Tgo[];
@@ -565,6 +572,7 @@ export type Game = {
   unculled_zones: UnculledZone[];
   map_zones: MapZones;
   live_units: LiveUnit[];
+  army_groups: ArmyGroup[];
 };
 export type MapZones = {
   inclusion: LatLng[][][];

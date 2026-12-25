@@ -155,6 +155,11 @@ class BattleGroup:
         return self.home.front_lines.get(self.enemy)
 
     @property
+    def activity(self) -> str:
+        """What it does in a word, for the generals and the map."""
+        return self.tactic.name if self.arrived else "on its way"
+
+    @property
     def strength(self) -> float:
         return sum(weight(u.unit_type) for u in self.units)
 

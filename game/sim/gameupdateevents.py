@@ -43,6 +43,7 @@ class GameUpdateEvents:
     reset_on_map_center: LatLng | None = None
     # The running mission's newest snapshot, which replaces the last; None: no change.
     live_units: LiveSnapshot | None = None
+    updated_army: bool = False
     game_unloaded: bool = False
     new_turn: bool = False
     shutting_down: bool = False
@@ -163,6 +164,11 @@ class GameUpdateEvents:
 
     def update_live_units(self, snapshot: LiveSnapshot) -> GameUpdateEvents:
         self.live_units = snapshot
+        return self
+
+    def update_army(self) -> GameUpdateEvents:
+        """The battle groups moved, or changed in any other way."""
+        self.updated_army = True
         return self
 
     def game_loaded(self, game: Game | None) -> GameUpdateEvents:

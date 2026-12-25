@@ -24,6 +24,7 @@ from game.companionlink.flightstatus import runway_destroyed
 from game.theater import (
     Airfield,
     ControlPoint,
+    FrontLine,
     NavalControlPoint,
     OffMapSpawn,
     Player,
@@ -217,7 +218,8 @@ class _Report:
             ),
             *self._command(),
             *_part("INCURSIONS", [self._incursion(i) for i in self.incursions]),
-            *_part("BASES", [*map(self._base, self.bases), *self._no_front()]),
+            *_part("BASES", list(map(self._base, self.bases))),
+            *_part("FRONTS", self._fronts()),
             *_part("READY AIRCRAFT (+ landed, not ready yet)", self._ready()),
             *_part("REPLACEMENTS", self._replacements()),
             *_part("REPAIRS", self._repairs()),
@@ -282,21 +284,44 @@ class _Report:
             else:
                 parts.append("runway closed")
             parts.append(f"{cp.base.total_armor} units")
-        if cp.captured is self.player:
-            parts += [
-                f"front with {enemy.name}, {cp.deployable_front_line_units} of our "
-                f"units against {enemy.deployable_front_line_units}"
-                for enemy in cp.front_lines
-            ]
         if under := [site.name for site, _, bases in self.sites if cp in bases]:
             parts.append(f"under {', '.join(under)}")
         return " | ".join(parts)
 
-    def _no_front(self) -> list[str]:
-        """Said in so many words: that no base has a front is easily overlooked."""
-        if any(cp.front_lines for cp in self.bases if cp.captured is self.player):
-            return []
-        return ["We have no front with the enemy: no CAS, and our army cannot advance"]
+    def _fronts(self) -> list[str]:
+        """Where each front's line is and which way it went, both sides' fighting
+        vehicles there, and what our battle groups do."""
+        # Said in so many words: that there is no front is easily overlooked.
+        return [self._front(front) for front in self.game.theater.conflicts()] or [
+            "We have no front with the enemy: no CAS, and our army cannot advance"
+        ]
+
+    def _front(self, front: FrontLine) -> str:
+        army = self.game.war.army
+        base = front.control_point_friendly_to(self.player)
+        enemy = front.control_point_hostile_to(self.player)
+        # All of it is measured from blue's base.
+        line = front.blue_route_progress
+        distance = line if self.player.is_blue else front.route_length - line
+        where = f"line {distance / 1000:.0f} km from {base.name}"
+        state = army.fronts.get((front.blue_cp.id, front.red_cp.id))
+        if state is not None:
+            won = line - state.history[0][1]
+            if self.player.is_red:
+                won = -won
+            if abs(won) < 1000:
+                went = "not moved"
+            else:
+                went = f"{abs(won) / 1000:.0f} km {'won' if won > 0 else 'lost'}"
+            where += f", {went} in the last hour"
+        ours, theirs = (
+            sum(g.fighting_units for g in army.at_front(front, side) if g.arrived)
+            for side in (self.player, self.player.opponent)
+        )
+        parts = [f"{base.name}-{enemy.name}", where, f"ours {ours}, theirs {theirs}"]
+        if groups := army.at_front(front, self.player):
+            parts.append(", ".join(f"{g.name} {g.activity}" for g in groups))
+        return " | ".join(parts)
 
     def _ready(self) -> list[str]:
         """The aircraft that can fly now, and those that landed, by base."""
