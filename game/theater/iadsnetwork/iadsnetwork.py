@@ -214,20 +214,20 @@ class IadsNetwork:
         self.nodes.append(node)
         return node
 
-    def _keeps_when_dead(self, group: IadsGroundGroup) -> bool:
-        """Whether the group stays a node with every unit of it dead.
+    def _can_be_node(self, group: IadsGroundGroup) -> bool:
+        """Whether the group may be a node, or a point defense of one.
 
-        A command target of the network does: without any command center Skynet takes
-        the network for one that needs none. One that the network did not start with
-        must stay out, as a dead center turns off the side's IADS: in basic mode, and
-        when the campaign's configuration does not name it.
+        A command target is one whole, damaged or dead: without any command center
+        Skynet takes the network for one that needs none. It never is one in basic mode,
+        nor when the campaign's configuration does not name it: the network does without
+        it, and once dead it would turn off the side's IADS.
         """
-        if not self.advanced_iads or group.iads_role is not IadsRole.COMMAND_CENTER:
-            return False
-        return (
-            not self.iads_config
-            or group.ground_object.original_name in self.iads_config
-        )
+        if group.iads_role is IadsRole.COMMAND_CENTER:
+            return self.advanced_iads and (
+                not self.iads_config
+                or group.ground_object.original_name in self.iads_config
+            )
+        return group.alive_units > 0
 
     def node_for_tgo(self, tgo: TheaterGroundObject) -> Optional[IadsNetworkNode]:
         """Get existing node from the iads network or create a new node"""
@@ -239,9 +239,7 @@ class IadsNetwork:
         node: Optional[IadsNetworkNode] = None
         for group in tgo.groups:
             # TODO Cleanup
-            if isinstance(group, IadsGroundGroup) and (
-                group.alive_units > 0 or self._keeps_when_dead(group)
-            ):
+            if isinstance(group, IadsGroundGroup) and self._can_be_node(group):
                 # The first IadsGroundGroup is always the primary Group
                 if not node and group.iads_role.participate:
                     # Primary Node
@@ -303,8 +301,7 @@ class IadsNetwork:
     def _add_connections_from_config(self, node: IadsNetworkNode) -> None:
         """Add all connections for the given primary node based on the iads_config"""
         primary_node = node.group.ground_object.original_name
-        # Not by index: that would add the node to the configuration
-        connections = self.iads_config.get(primary_node, [])
+        connections = self.iads_config[primary_node]
         for secondary_node in connections:
             try:
                 node.add_connection_for_tgo(self.ground_objects[secondary_node])

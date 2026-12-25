@@ -152,13 +152,17 @@ def test_each_command_building_is_a_centre(theater: Theater) -> None:
     ids=["basic", "not in the campaign's configuration"],
 )
 def test_command_target_outside_the_network_stays_out(theater: Theater) -> None:
-    """A dead center that the network never had would turn off the side's IADS."""
-    assert theater.nodes(IadsRole.COMMAND_CENTER) == []
+    """Once it is dead, a center that the network never had would turn off the side's
+    IADS."""
 
-    theater.kill(theater.command)
+    def names() -> list[str]:
+        network = theater.game.theater.iads_network
+        return [node.dcs_name for node in network.skynet_nodes(theater.game)]
 
-    assert theater.nodes(IadsRole.COMMAND_CENTER) == []
-    assert len(theater.nodes(IadsRole.SAM)) == 1
+    assert names() == ["0001 | SAM"]
+    for unit in theater.command.units:
+        unit.kill(GameUpdateEvents())
+        assert names() == ["0001 | SAM"]
 
 
 def test_dead_sam_is_left_out(theater: Theater) -> None:
