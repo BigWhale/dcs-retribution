@@ -36,6 +36,7 @@ from game.theater.theatergroundobject import (
 from game.transfers import MultiGroupTransport
 from game.warcommander.condition import what_is_left, what_is_missing
 from game.warcommander.contacts import Incursion, types_of
+from game.warcommander.industry import Industry, working
 from game.warcommander.intercept import cap_on_it
 from game.warcommander.limit import aircraft_committed, has_begun, limit_of
 from game.warcommander.menu import cap_label, package_label, target_names
@@ -57,7 +58,6 @@ from game.warcommander.supply import (
     next_at,
     next_squadron,
     replacement_rate,
-    working_factories,
 )
 from game.warcommander.watch import living_names
 
@@ -317,10 +317,10 @@ class _Report:
             return []
         parts = [f"{round(rate, 1):g} an hour"]
         side = self.game.war.side(self.player)
-        if at_start := side.replacements.factories_at_start:
-            working = working_factories(self.game, self.player)
+        if at_start := (side.industry_at_start or {}).get(Industry.FACTORY):
+            works = working(self.game, self.player, Industry.FACTORY)
             # A captured one can make them more than there were.
-            parts[0] += f", {working} of {max(working, at_start)} factories work"
+            parts[0] += f", {works} of {max(works, at_start)} factories work"
         squadrons = self.coalition.air_wing.iter_squadrons()
         if missing := sum(squadron.missing_aircraft for squadron in squadrons):
             parts.append(f"{missing} aircraft missing")

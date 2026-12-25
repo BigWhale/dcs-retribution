@@ -48,6 +48,7 @@ from game.companionlink.linkstatus import LinkStatus
 from game.companionlink.livelosses import (
     REBUILT,
     apply_entries,
+    begin_turnaround,
     finish_flight,
     settle,
 )
@@ -84,6 +85,7 @@ from game.theater import (
 )
 from game.transfers import CargoShip, Convoy, TransferOrder
 from game.unitmap import SceneryObjectMapping
+from game.warcommander.industry import note_start
 from game.warcommander.limit import ai_aircraft
 from qt_ui.dialogs import planning_locked
 from tests.conftest import (
@@ -1341,6 +1343,42 @@ def test_dead_player_frees_no_ai_place(live: Live) -> None:
     assert lose(1, names[0]) == (3, free)
     assert lose(2, names[1]) == (2, free)
     assert lose(3, names[1]) == (2, free)
+
+
+def test_turnaround_grows_without_fuel(live: Live) -> None:
+    """30 minutes with all fuel targets, 75 with none, fixed when the flight ends."""
+    game = live.game
+    # Two are the map's; whether there are others is random.
+    one, other, *rest = [
+        tgo
+        for cp in game.theater.control_points_for(Player.BLUE)
+        for tgo in cp.connected_objectives
+        if tgo.category in ("fuel", "oil", "derrick")
+    ]
+    for tgo in rest:
+        for unit in tgo.units:
+            unit.alive = False
+    note_start(game, Player.BLUE)
+    ended = datetime(2015, 6, 1, 8, 0)
+
+    def turnaround_of(number: int) -> Flight:
+        """A flight of one that came home and ended."""
+        flight = plan_by_hand(game, 1)
+        flight.launched = True
+        name = f"HOME {number}-1"
+        game.live.name_map.add_launched(flight, [name])
+        apply_entries(game, [log(number, "land", name, category="plane")])
+        begin_turnaround(game, flight, ended)
+        return flight
+
+    flights = [turnaround_of(1)]
+    for number, tgo in enumerate((one, other), start=2):
+        for unit in tgo.units:
+            unit.alive = False
+        flights.append(turnaround_of(number))
+    assert [f.turned_around_at for f in flights] == [
+        ended + timedelta(minutes=minutes) for minutes in (30, 52.5, 75)
+    ]
 
 
 def test_relaunch_replaces_names(live: Live) -> None:

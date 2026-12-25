@@ -2,8 +2,9 @@
 
 It is saved with the game (`Game.war`): the user's pins and forbids, the needs
 that wait, the packages the commander planned, what became of each need in the
-newest pass, the state of the general (`general.py`) and how far the replacements of
-lost aircraft are (`supply.py`).
+newest pass, the state of the general (`general.py`), how far the replacements of lost
+aircraft (`supply.py`) and the repairs (`repairs.py`) are, and what industry the side
+had (`industry.py`).
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from typing import Optional, TYPE_CHECKING
 from game.ato.flighttype import FlightType
 from game.theater.player import Player
 from game.warcommander.general import GeneralState
+from game.warcommander.industry import Industry
+from game.warcommander.repairs import Repairs
 from game.warcommander.supply import Replacements
 
 if TYPE_CHECKING:
@@ -86,6 +89,10 @@ class SideWar:
     general: GeneralState = field(default_factory=GeneralState)
     #: How far the side's next replacement of a lost aircraft is.
     replacements: Replacements = field(default_factory=Replacements)
+    #: How far the side's repairs are.
+    repairs: Repairs = field(default_factory=Repairs)
+    #: The side's working targets of each kind when it was first counted (`note_start`).
+    industry_at_start: Optional[dict[Industry, int]] = None
 
     def forbids(self, need: NeedKey) -> bool:
         """Whether the user forbids the need's target or its kind."""

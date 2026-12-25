@@ -24,6 +24,7 @@ from typing import Optional, TYPE_CHECKING
 from game.companionlink.flightstatus import runway_destroyed
 from game.theater import NavalControlPoint, ParkingType
 from game.theater.player import Player
+from game.warcommander.industry import Industry, note_start, share
 
 if TYPE_CHECKING:
     from game import Game
@@ -46,17 +47,6 @@ class Replacements:
     progress: float = 0.0
     #: The latest mission time counted so far.
     counted_to: Optional[datetime] = None
-    #: The side's working factories when it was first counted.
-    factories_at_start: Optional[int] = None
-
-
-def working_factories(game: Game, player: Player) -> int:
-    """The side's factories of which any building stands."""
-    return sum(
-        tgo.is_factory and not tgo.is_dead
-        for cp in game.theater.control_points_for(player)
-        for tgo in cp.connected_objectives
-    )
 
 
 def replacement_rate(game: Game, player: Player) -> float:
@@ -67,12 +57,8 @@ def replacement_rate(game: Game, player: Player) -> float:
         if player.is_blue
         else settings.replacement_rate_red
     )
-    at_start = game.war.side(player).replacements.factories_at_start
-    if not at_start:
-        # It had none, or is not counted yet.
-        return rate
-    share = min(1.0, working_factories(game, player) / at_start)
-    return rate * (FACTORY_FLOOR + (1 - FACTORY_FLOOR) * share)
+    works = share(game, player, Industry.FACTORY)
+    return rate * (FACTORY_FLOOR + (1 - FACTORY_FLOOR) * works)
 
 
 def next_squadron(game: Game, player: Player) -> Optional[Squadron]:
@@ -102,8 +88,7 @@ def replace_lost(game: Game, player: Player, now: datetime) -> list[Squadron]:
     """Gives the side the pilots its aircraft lack and the aircraft that are due at
     `now`. The squadrons that got one, once for each."""
     state = game.war.side(player).replacements
-    if state.factories_at_start is None:
-        state.factories_at_start = working_factories(game, player)
+    note_start(game, player)
     for squadron in game.coalition_for(player).air_wing.iter_squadrons():
         squadron.crew_aircraft()
 

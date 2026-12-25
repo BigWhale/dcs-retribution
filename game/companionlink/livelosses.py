@@ -42,7 +42,7 @@ squadrons' aircraft and pilots and redraws the threat zones. A flight still
 flying holds its dead aircraft no more (`Flight.aircraft_in_use`). A finished
 flight's landed aircraft keep no pilot in the map: the pilots went home with
 the flight, so one destroyed on the ramp later costs the aircraft only, as a
-parked aircraft does. They are not free for `TURNAROUND` (`begin_turnaround`).
+parked aircraft does. They are not free for a while (`begin_turnaround`).
 """
 
 from __future__ import annotations
@@ -67,6 +67,7 @@ from game.sim.missionresultsprocessor import MissionResultsProcessor
 from game.squadrons import Squadron
 from game.theater import Airfield, Carrier, ControlPoint, Lha, OffMapSpawn, TheaterUnit
 from game.unitmap import FlyingUnit, TheaterUnitMapping
+from game.warcommander.industry import turnaround
 
 if TYPE_CHECKING:
     from game import Game
@@ -81,9 +82,6 @@ CRASH_MODELS = ("_CRASH", "GENERIC_CRASH_MODEL")
 #: How a building that stands on the rubble of a map building is named: this and
 #: the name of the target's zone.
 REBUILT = "Rebuilt "
-
-#: Mission time from a flight's end until its landed aircraft are free again.
-TURNAROUND = timedelta(minutes=30)
 
 #: Mission time from a runway's destruction until DCS has repaired it (measured on
 #: lake on 2026-12-25; no event tells of it, nor does the airfield's life).
@@ -287,8 +285,9 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
 
 def begin_turnaround(game: Game, flight: Flight, ended: datetime) -> None:
     """The aircraft with which the flight, finished at `ended`, came home are not
-    free before `TURNAROUND` has passed. For a flight that leaves the ATO now:
-    until then it holds them itself. The caller settles its squadron."""
+    free before the side's `turnaround` has passed, as it is now: fuel targets lost
+    later change nothing. For a flight that leaves the ATO now: until then it holds
+    them itself. The caller settles its squadron."""
     record = game.live
     home = [
         n
@@ -296,7 +295,7 @@ def begin_turnaround(game: Game, flight: Flight, ended: datetime) -> None:
         if n in record.landed and n not in record.dead
     ]
     if home:
-        flight.turned_around_at = ended + TURNAROUND
+        flight.turned_around_at = ended + turnaround(game, flight.squadron.player)
         flight.squadron.begin_turnaround(len(home), flight.turned_around_at)
 
 
