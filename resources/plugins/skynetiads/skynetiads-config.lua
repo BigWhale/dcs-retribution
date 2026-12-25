@@ -366,6 +366,11 @@ if dcsRetribution and SkynetIADS then
                     -- cleanUp() would stop its point defences too, and they stay
                     old.pointDefences = {}
                     old:cleanUp()
+                    -- nor does it stop the task that moves a mobile site, and the new group has the same ids
+                    if old.mobilePhaseEvaluateTaskID then
+                        mist.removeFunction(old.mobilePhaseEvaluateTaskID)
+                        old.mobilePhaseEvaluateTaskID = nil
+                    end
                 end
                 addSite(network, site)
                 if site.element then

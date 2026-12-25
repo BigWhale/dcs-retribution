@@ -9,6 +9,8 @@
 -- Buildings and SAM groups respawned in the running mission are told to Skynet.
 
 env = { info = function() end }
+local tasks = {} -- the running mist tasks by id
+mist = { removeFunction = function(id) tasks[id] = nil end }
 
 ---------------------------------------------------------------------------------------------
 -- DCS: a handle is a new table at each getByName, and dies with the object it was given for.
@@ -64,7 +66,11 @@ function Element:getDCSRepresentation() return self.representation end
 function Element:setDCSRepresentation(object) self.representation = object end
 function Element:informChildrenOfStateChange() self.informed = self.informed + 1 end
 function Element:getNatoName() return self.representation.nato end
-function Element:setActMobile(on, emission) self.options.mobile = on and emission end
+function Element:setActMobile(on, emission)
+    self.options.mobile = on and emission
+    self.mobilePhaseEvaluateTaskID = #tasks + 1
+    tasks[self.mobilePhaseEvaluateTaskID] = self
+end
 function Element:setGoLiveRangeInPercent(percent) self.options.range = percent end
 function Element:setActAsEW(on) self.options.ew = on end
 function Element:setCanEngageHARM(on) self.options.harm = on end
@@ -113,7 +119,7 @@ local BLUE, RED = 2, 1
 local red, blue, skynet
 
 local function load()
-    networks, log = {}, {}
+    networks, log, tasks = {}, {}, {}
     for _, name in ipairs({ "Power 1", "Power 2", "Comms", "Command 1", "Command 2" }) do
         statics.spawn(name .. " object", RED)
     end
@@ -253,9 +259,16 @@ function tests.group_is_added_again_as_it_was()
     equal(site(red, "SA-15 PD"), defence)
     equal(defence.cleaned, nil)
 
+    local oldMobile = site(red, "SA-6")
+    local oldTask = oldMobile.mobilePhaseEvaluateTaskID
+    equal(tasks[oldTask], oldMobile)
     groups.spawn("SA-6", RED, "SA-6")
     equal(skynet.group("SA-6"), true)
-    equal(site(red, "SA-6").options.mobile, 120)
+    local newMobile = site(red, "SA-6")
+    equal(newMobile.options.mobile, 120)
+    -- the old site gives no more orders to move
+    for _, element in pairs(tasks) do assert(element ~= oldMobile, "the old mobile task runs") end
+    equal(tasks[newMobile.mobilePhaseEvaluateTaskID], newMobile)
 end
 
 function tests.group_replaces_a_point_defence()

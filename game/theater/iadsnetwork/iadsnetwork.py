@@ -214,6 +214,21 @@ class IadsNetwork:
         self.nodes.append(node)
         return node
 
+    def _keeps_when_dead(self, group: IadsGroundGroup) -> bool:
+        """Whether the group stays a node with every unit of it dead.
+
+        A command target of the network does: without any command center Skynet takes
+        the network for one that needs none. One that the network did not start with
+        must stay out, as a dead center turns off the side's IADS: in basic mode, and
+        when the campaign's configuration does not name it.
+        """
+        if not self.advanced_iads or group.iads_role is not IadsRole.COMMAND_CENTER:
+            return False
+        return (
+            not self.iads_config
+            or group.ground_object.original_name in self.iads_config
+        )
+
     def node_for_tgo(self, tgo: TheaterGroundObject) -> Optional[IadsNetworkNode]:
         """Get existing node from the iads network or create a new node"""
         for cn in self.nodes:
@@ -225,10 +240,7 @@ class IadsNetwork:
         for group in tgo.groups:
             # TODO Cleanup
             if isinstance(group, IadsGroundGroup) and (
-                group.alive_units > 0
-                # Without any command center Skynet takes the network for one that needs
-                # none, so a destroyed one stays
-                or group.iads_role is IadsRole.COMMAND_CENTER
+                group.alive_units > 0 or self._keeps_when_dead(group)
             ):
                 # The first IadsGroundGroup is always the primary Group
                 if not node and group.iads_role.participate:
@@ -291,7 +303,8 @@ class IadsNetwork:
     def _add_connections_from_config(self, node: IadsNetworkNode) -> None:
         """Add all connections for the given primary node based on the iads_config"""
         primary_node = node.group.ground_object.original_name
-        connections = self.iads_config[primary_node]
+        # Not by index: that would add the node to the configuration
+        connections = self.iads_config.get(primary_node, [])
         for secondary_node in connections:
             try:
                 node.add_connection_for_tgo(self.ground_objects[secondary_node])

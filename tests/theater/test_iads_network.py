@@ -6,7 +6,7 @@ Units die as they do in a campaign, by `TheaterUnit.kill`, which updates the net
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any, Type
+from typing import Any, Optional, Type
 
 import pytest
 from dcs.mapping import Point
@@ -39,8 +39,12 @@ COMMAND = ["0031 | Command", "0032 | Command"]
 class Theater:
     """Red's SAM site with a power, a communications and a command target in range."""
 
-    def __init__(self) -> None:
-        network = IadsNetwork(advanced=True, iads_data=[])
+    def __init__(
+        self,
+        advanced: bool = True,
+        config: Optional[list[str | dict[str, list[str]]]] = None,
+    ) -> None:
+        network = IadsNetwork(advanced, config or [])
         self.game: Any = SimpleNamespace(
             iads_considerate_culling=lambda tgo: False,
             theater=SimpleNamespace(iads_network=network),
@@ -140,6 +144,21 @@ def test_each_command_building_is_a_centre(theater: Theater) -> None:
     theater.kill(theater.command)
 
     assert centres() == both
+
+
+@pytest.mark.parametrize(
+    "theater",
+    [Theater(advanced=False), Theater(config=[{"SAM": ["Power"]}])],
+    ids=["basic", "not in the campaign's configuration"],
+)
+def test_command_target_outside_the_network_stays_out(theater: Theater) -> None:
+    """A dead center that the network never had would turn off the side's IADS."""
+    assert theater.nodes(IadsRole.COMMAND_CENTER) == []
+
+    theater.kill(theater.command)
+
+    assert theater.nodes(IadsRole.COMMAND_CENTER) == []
+    assert len(theater.nodes(IadsRole.SAM)) == 1
 
 
 def test_dead_sam_is_left_out(theater: Theater) -> None:
