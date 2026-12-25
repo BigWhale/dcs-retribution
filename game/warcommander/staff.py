@@ -14,7 +14,8 @@ lines in `game.warcommander.aircover`.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import cached_property, lru_cache
@@ -37,6 +38,7 @@ from game.warcommander.army import (
     main_body,
     middle_of,
     Move,
+    steady_body,
     Tactic,
 )
 from game.warcommander.tactics import (
@@ -98,7 +100,7 @@ TARGET_MOVED = 1000
 
 #: A group by road is stuck when it moved less than this in that time.
 STUCK_WITHIN = 500
-STUCK_AFTER = timedelta(minutes=10)
+STUCK_AFTER = timedelta(minutes=20)
 
 #: The support stands this far behind the main body, and follows it when it is farther
 #: than that from there.
@@ -120,9 +122,15 @@ def follow(
     _note_places(game, snapshot)
     _start_afresh(game.war.army, (snapshot.boot, snapshot.session), now)
     fronts = list(game.theater.conflicts())
-    for front in fronts:
-        for player in (Player.BLUE, Player.RED):
-            _note_arrivals(game, front, player)
+    came = [
+        group
+        for front in fronts
+        for player in (Player.BLUE, Player.RED)
+        for group in _note_arrivals(game, front, player)
+    ]
+    if any(group.support for group in came):
+        # It becomes one with the support that is there.
+        game.war.army.join_small()
     states = game.war.army.fronts
     game.war.army.fronts = {
         (front.blue_cp.id, front.red_cp.id): _follow_line(
@@ -155,14 +163,19 @@ def _start_afresh(army: Army, mission: tuple[str, int], now: datetime) -> None:
         state.steps = {player: (at, now) for player, (at, _) in state.steps.items()}
 
 
-def _note_arrivals(game: Game, front: FrontLine, player: Player) -> None:
-    body = main_body(front, player)
+def _note_arrivals(game: Game, front: FrontLine, player: Player) -> list[BattleGroup]:
+    """Notes which of the side's groups have reached the front; those that did now."""
+    # Not of spearheads, which nobody behind them would ever catch up with.
+    body = steady_body(front, player)
+    came = []
     for group in game.war.army.groups:
         if group.arrived or group.player is not player or group.front != front:
             continue
         if _has_arrived(group, None if body is None else point_at(front, body)):
             group.arrived = True
             group.way = ()
+            came.append(group)
+    return came
 
 
 def _has_arrived(group: BattleGroup, body: Optional[Point]) -> bool:
@@ -222,19 +235,30 @@ def command(game: Game, snapshot: LiveSnapshot, now: datetime) -> None:
     known = {side: [p for g in groups[side] for p in g.units] for side in SIDES}
     for group in game.war.army.groups:
         if not group.arrived:
-            _go_to_the_front(group, known[group.player.opponent], now)
+            with _logged(group.name):
+                _go_to_the_front(group, known[group.player.opponent], now)
     for front in game.theater.conflicts():
         for player in (Player.BLUE, Player.RED):
-            _Side(
-                game,
-                front,
-                player,
-                game.war.army.fronts[front.blue_cp.id, front.red_cp.id],
-                groups[player.opponent],
-                known[player.opponent],
-                known[player],
-                now,
-            ).command()
+            with _logged(f"{player.name} at {front.blue_cp.name}-{front.red_cp.name}"):
+                _Side(
+                    game,
+                    front,
+                    player,
+                    game.war.army.fronts[front.blue_cp.id, front.red_cp.id],
+                    groups[player.opponent],
+                    known[player.opponent],
+                    known[player],
+                    now,
+                ).command()
+
+
+@contextmanager
+def _logged(who: str) -> Iterator[None]:
+    """An error with one of them is logged, and the others get their orders."""
+    try:
+        yield
+    except Exception:
+        log.exception(f"Army: commanding {who} failed")
 
 
 def _ground_groups(

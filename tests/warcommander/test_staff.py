@@ -275,6 +275,31 @@ def test_arrival(game: Game) -> None:
     assert line_km(game) == pytest.approx(68.5, abs=0.01)
 
 
+def test_nobody_has_to_catch_up_with_a_spearhead(game: Game) -> None:
+    front = the_front(game)
+    ahead, *coming = side_of(game, Player.BLUE)
+    group_of(game, ahead).tactic = Tactic.SPEARHEAD
+    for name in coming:
+        group = group_of(game, name)
+        group.arrived = False
+        group.way = (point_at(front, 0), point_at(front, 30 * KM))
+    near, far = [group_of(game, name) for name in coming]
+
+    # The end of their way counts, not the spearhead.
+    look(game, armies(game, [40, 20, 10], [90, 90, 90]))
+    assert not has_arrived(near) and not has_arrived(far)
+    assert line_km(game) == pytest.approx(65, abs=0.01)
+    look(game, armies(game, [70, 26, 10], [90, 90, 90]), 1)
+    assert has_arrived(near) and not has_arrived(far)
+
+    # The one that is there is the main body, also for those after it.
+    look(game, armies(game, [80, 45, 28], [90, 90, 90]), 2)
+    assert not has_arrived(far)
+    assert line_km(game) == pytest.approx(67.5, abs=0.01)
+    look(game, armies(game, [80, 45, 41], [90, 90, 90]), 3)
+    assert has_arrived(far)
+
+
 def test_turn_based_line_unchanged(saved_games: Path) -> None:
     game = new_game(dynamic=False, squadrons_start_full=True, campaign_file=FULDA)
     front = the_front(game)
@@ -588,11 +613,11 @@ def test_stuck_column_leaves_the_road(game: Game) -> None:
 
     by_road = check(game, {alone: 40 * KM})[alone]
     assert isinstance(by_road, Move) and by_road.road
-    assert check(game, {alone: 44 * KM}, 10)[alone] == by_road
-    assert check(game, {alone: 44.3 * KM}, 19)[alone] == by_road
-    off_road = check(game, {alone: 44.4 * KM}, 20)[alone]
+    assert check(game, {alone: 44 * KM}, 20)[alone] == by_road
+    assert check(game, {alone: 44.3 * KM}, 39)[alone] == by_road
+    off_road = check(game, {alone: 44.4 * KM}, 40)[alone]
     assert off_road == replace(by_road, road=False)
-    assert check(game, {alone: 44.4 * KM}, 40)[alone] == off_road
+    assert check(game, {alone: 44.4 * KM}, 80)[alone] == off_road
 
 
 @pytest.mark.parametrize("count, going", [(3, 1), (8, 2), (25, 0)])
@@ -823,6 +848,68 @@ def test_a_group_on_its_way_only_drives(game: Game) -> None:
     assert km_apart(end_of(game, order), point_at(front, 70 * KM)) < 0.05
 
 
+def test_a_long_winding_way_is_one_order(game: Game) -> None:
+    even_tanks(game)
+    coming = side_of(game, Player.BLUE)[0]
+    group = group_of(game, coming)
+    start = point_at(the_front(game), 0)
+    # 40 km to the west with a point every 400 m, and one sharp corner.
+    way = [
+        start.point_from_heading(270, i * 400).point_from_heading(0, i % 2 * 90)
+        for i in range(101)
+    ]
+    corner = start.point_from_heading(270, 20 * KM).point_from_heading(180, 5 * KM)
+    way[50] = corner
+    group.arrived, group.way = False, tuple(way)
+
+    places = armies(game, [0, 60, 60], [70] * 3)
+    order = check(game, places)[coming]
+    assert isinstance(order, Move) and order.road
+    points = [(p.x, p.y) for p in way]
+    assert set(order.points) <= set(points), "points of the way"
+    assert order.points[-1] == points[-1]
+    assert (corner.x, corner.y) in order.points
+    assert len(order.points) < 10
+    driven = LineString([(start.x, start.y), *order.points])
+    assert all(driven.distance(XY(*p)) <= 200 for p in points)
+
+
+def test_one_error_stops_nobody_else(
+    game: Game,
+    open_land: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tanks(game, 10, 10, 10, player=Player.BLUE)
+    tanks(game, 5, 0, 0, player=Player.RED)
+    coming, other, there = [group_of(game, n) for n in side_of(game, Player.BLUE)]
+    for group in (coming, other):
+        group.arrived = False
+        group.way = (point_at(the_front(game), 0), point_at(the_front(game), 30 * KM))
+    places = {coming.name: 2.0 * KM, other.name: 2.0 * KM, there.name: 40.0 * KM}
+    places |= dict.fromkeys(side_of(game, Player.RED), 60.0 * KM)
+    theirs = game.war.army.support_at(the_front(game), Player.RED)
+    assert theirs is not None
+    support = theirs.name
+
+    def fail(*_: object, **__: object) -> None:
+        raise ValueError("no such thing")
+
+    # The way of one group is broken, and so is blue's part of the front.
+    monkeypatch.setattr(coming, "way", (None, None))
+    monkeypatch.setattr("game.warcommander.staff.place_for_group", fail)
+    orders = check(game, places | {support: 70.0 * KM})
+
+    assert orders[coming.name] is None
+    assert orders[other.name] is not None
+    assert orders[support] is not None
+    failed = [m for m in caplog.messages if "failed" in m]
+    assert failed == [
+        f"Army: commanding {coming.name} failed",
+        "Army: commanding BLUE at Fulda-Bindersleben failed",
+    ]
+
+
 def test_a_front_without_armies(game: Game) -> None:
     lose(game, side_of(game, Player.BLUE))
     reds = side_of(game, Player.RED)
@@ -889,7 +976,10 @@ def bounds(game: Game) -> set[tuple[int, int]]:
 
 
 def air(
-    game: Game, minute: float = 0, drones: Mapping[str, Point] = {}
+    game: Game,
+    minute: float = 0,
+    drones: Mapping[str, Point] = {},
+    busy: Sequence[Package] = (),
 ) -> tuple[list[Package], dict[str, Orbit]]:
     """What `move_air` does at that minute, with these drones in the air."""
     units = tuple(
@@ -897,7 +987,8 @@ def air(
         for name, at in drones.items()
     )
     now = start_of(game) + timedelta(minutes=minute)
-    packages, orders = move_air(game, LiveSnapshot(0, "b1", 1, 0, units, 0), now)
+    snapshot = LiveSnapshot(0, "b1", 1, 0, units, 0)
+    packages, orders = move_air(game, snapshot, now, busy)
     return packages, dict(orders)
 
 
@@ -919,6 +1010,15 @@ def test_waiting_cas_follows_the_line(game: Game) -> None:
     assert waiting.package.time_over_target == tot
     assert patrol_of(launched) == before
     assert air(game, 3)[0] == [], "once"
+
+    # Left alone while the line moves, it has its turn when it is free.
+    line_at(game, 45, 4)
+    assert air(game, 4, busy=[waiting.package])[0] == []
+    assert air(game, 5, busy=[waiting.package])[0] == []
+    assert patrol_of(waiting) != bounds(game)
+    assert air(game, 6)[0] == [waiting.package]
+    assert patrol_of(waiting) == bounds(game)
+    assert air(game, 7)[0] == [], "once"
 
     # With a longer way it could be overdue: it keeps its plan.
     due = patrol_of(waiting)

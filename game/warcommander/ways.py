@@ -50,6 +50,9 @@ SHORTEST_BY_ROAD = 10000
 SEARCH_EVERY = 250
 #: The most points an order may have in the mission.
 MOST_POINTS = 50
+#: A bend this near to the straight way between those before and behind it is left out of
+#: an order.
+SMALL_BEND = 200
 
 #: Where a group may stand when its place is not free, from that place: along the road
 #: and across it, the nearest first; over 1 km along the road only when nothing else is
@@ -179,6 +182,11 @@ def rest_of(route: Sequence[Point], place: Point) -> list[Point]:
     return [place.new_in_same_map(here.x, here.y), *(left or route[-1:])]
 
 
+def distance_to(route: Sequence[Point], place: Point) -> float:
+    """How far the place is from the nearest point of the route."""
+    return float(_line(route).distance(dcs_to_shapely_point(place)))
+
+
 def up_to(route: Sequence[Point], place: Point) -> list[Point]:
     """The route as far as its nearest point to the place."""
     end = _line(route).project(dcs_to_shapely_point(place))
@@ -199,12 +207,20 @@ def next_stretch(
         to_the_end = end == length
         if start == 0:
             if end >= SHORTEST_BY_ROAD or (to_the_end and short_end_by_road):
-                return tuple(_cut(route, end)[:MOST_POINTS]), True
+                return _points_to(route, end), True
         elif to_the_end or end - start >= SHORTEST_BY_ROAD + THERE_WITHIN:
             # So far into it that the group is in the clear when it is told to go on.
-            points = _cut(route, min(start + THERE_WITHIN, length))
-            return tuple(points[:MOST_POINTS]), False
-    return tuple(route[1 : MOST_POINTS + 1]), False
+            return _points_to(route, min(start + THERE_WITHIN, length)), False
+    return _points_to(route, length), False
+
+
+def _points_to(route: Sequence[Point], length: float) -> tuple[Point, ...]:
+    """The points of an order along the route as far as that: the start and the small
+    bends left out, and cut where an order can have no more."""
+    line = _line([route[0], *_cut(route, length)])
+    kept = line.simplify(SMALL_BEND, preserve_topology=False)
+    points = [route[0].new_in_same_map(x, y) for x, y in kept.coords[1:]]
+    return tuple(points[:MOST_POINTS])
 
 
 def is_clear_ahead(route: Sequence[Point], enemies: Sequence[Point]) -> bool:

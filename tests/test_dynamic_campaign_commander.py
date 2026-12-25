@@ -1123,7 +1123,12 @@ class Battle:
 
 
 def test_army_orders_run(
-    airborne: Airborne, game: Game, commands: FakeCommands, tmp_path: Path
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     battle = Battle(airborne)
 
@@ -1138,9 +1143,14 @@ def test_army_orders_run(
         assert (body["road"], body["speed"]) == (False, 5.6)
         assert len(body["points"]) == 1 and "attack" not in body
 
+    monkeypatch.setattr("qt_ui.warcommander.SLOW_LOOK_MS", 0)
+    caplog.set_level(logging.INFO)
+    caplog.clear()
     battle.look(295)
     battle.sent()
     assert len(commands.orders) == len(battle.blue), "confirmed"
+    slow = [m for m in caplog.messages if m.startswith("Army: the staff's look took")]
+    assert len(slow) == 1 and slow[0].endswith(" s")
 
     # The mission may have got other orders since the save.
     shot = LiveStateContext.get()
@@ -1345,6 +1355,7 @@ def test_orders_after_continue(
     clock = LiveStateContext.clock().now()
     assert clock is not None
     assert all(at <= clock for at, _ in state_of_front.history)
+    assert state_of_front.steps
     assert all(at <= clock for _, at in state_of_front.steps.values())
     assert group.wanted_since is not None and now <= group.wanted_since <= clock
 

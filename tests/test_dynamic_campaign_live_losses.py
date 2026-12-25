@@ -2197,7 +2197,6 @@ def test_capture_sends_the_loser_home(war: Game) -> None:
     stand(fleeing, goal.position)
     follow(war, nothing_new, now, GameUpdateEvents())
     assert all(g.arrived for g in fleeing)
-    apply_entries(war, [])
     [support] = [g for g in of_home(war, goal) if g.support]
     assert len(support.units) == 12
     assert_all_counted(war)
@@ -2294,6 +2293,44 @@ def test_capture_in_the_rear(war: Game) -> None:
     assert all(g.way == tuple(last.convoy_route_to(fallen)) for g in going)
     assert not last.base.total_armor
     assert_all_counted(war)
+
+
+def test_a_base_taken_and_taken_back(war: Game) -> None:
+    fulda, schweinfurt = base(war, "Fulda"), base(war, "Schweinfurt")
+    fallen = base(war, "Bindersleben")
+    here, far = of_home(war, fulda), of_home(war, schweinfurt)
+    losers = of_home(war, fallen)
+    stand(here + losers, fallen.position)
+    stand(far, schweinfurt.position)
+    apply_entries(war, [taken(1, fallen)])
+    assert_all_counted(war)
+    assert all(g.home is fallen for g in here + far)
+
+    apply_entries(war, [taken(2, fallen, by=Player.RED)])
+
+    assert_all_counted(war)
+    assert all(g.home in (fulda, schweinfurt) for g in here + far)
+    assert all(g.front is not None for g in here + far + losers)
+
+
+def test_a_way_ends_before_a_base_lost_meanwhile(war: Game) -> None:
+    """The group has two roads to go when the base at the end of the second falls."""
+    fallen, goal = base(war, "Bindersleben"), base(war, "Obermehler")
+    leg = tuple(fallen.convoy_route_to(goal))
+    first = tuple(leg[-1].point_from_heading(180, km * 1000) for km in (30, 15))
+    late, on_the_road, *_ = of_home(war, fallen)
+    nearest = {late.name: first[0], on_the_road.name: leg[1]}
+    for group in (late, on_the_road):
+        # From somewhere by way of `goal` to `fallen`.
+        group.way = (*first, *reversed(leg))
+        group.arrived = False
+        stand([group], nearest[group.name])
+
+    apply_entries(war, [taken(1, fallen)])
+
+    assert late.home is on_the_road.home is goal
+    assert late.way == (*first, leg[-1])
+    assert on_the_road.way == leg
 
 
 def test_unit_dies_as_its_base_falls(war: Game) -> None:

@@ -148,6 +148,8 @@ RETRY_AFTER = timedelta(minutes=2)
 COMMAND_INTERVAL = timedelta(minutes=1)
 #: A pass slower than this many milliseconds is logged as a warning.
 SLOW_MS = 1000
+#: The log tells of a look of the staff that takes longer than this many milliseconds.
+SLOW_LOOK_MS = 100
 
 
 @dataclass
@@ -363,6 +365,12 @@ class WarCommander(QObject):
         ):
             return
         self._commanded = now
+        with _look_timed():
+            self._look_at_armies(game, now, snapshot)
+
+    def _look_at_armies(
+        self, game: Game, now: datetime, snapshot: LiveSnapshot
+    ) -> None:
         events = GameUpdateEvents()
         follow(game, snapshot, now, events)
         try:
@@ -809,6 +817,18 @@ def _logged(step: str) -> Iterator[None]:
         yield
     except Exception:
         log.exception(f"Commander: {step} failed")
+
+
+@contextlib.contextmanager
+def _look_timed() -> Iterator[None]:
+    """The staff's look tells in the log how long it took when that was long."""
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        ms = (time.perf_counter() - started) * 1000
+        if ms > SLOW_LOOK_MS:
+            log.info(f"Army: the staff's look took {ms / 1000:.2f} s")
 
 
 def switched_on(game: Game, player: Player) -> bool:

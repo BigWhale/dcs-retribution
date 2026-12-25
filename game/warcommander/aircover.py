@@ -2,7 +2,8 @@
 
 When a line has moved `PLANNED_AGAIN_AFTER` since they were last planned
 (`FrontState.cas_at`), the CAS packages of both sides that wait are planned again and
-the drones over the front get a new orbit. Nothing is sent here.
+the drones over the front get a new orbit. A package that has to be left alone then has
+its turn at a later look (`FrontState.cas_left`). Nothing is sent here.
 """
 
 from __future__ import annotations
@@ -55,15 +56,28 @@ def move_air(
     replanned = []
     for front in game.theater.conflicts():
         state = game.war.army.fronts[_key(front)]
-        if abs(state.line - state.cas_at) < PLANNED_AGAIN_AFTER:
-            continue
-        state.cas_at = state.line
-        for package in _waiting_cas(game, front):
-            if any(package is other for other in left_alone):
+        moved = abs(state.line - state.cas_at) >= PLANNED_AGAIN_AFTER
+        if moved:
+            state.cas_at = state.line
+        left, state.cas_left = state.cas_left, []
+        for package in _waiting_cas(game, front) if moved or left else ():
+            if not moved and not _is_in(package, left):
                 continue
-            if _plan_again(package, now):
+            if _is_in(package, left_alone):
+                state.cas_left.append(package)
+            elif _plan_again(package, now):
                 replanned.append(package)
-    return replanned, _drones_to_order(game, snapshot, now)
+    try:
+        drones = _drones_to_order(game, snapshot, now)
+    except Exception:
+        # The packages planned again have to be shown all the same.
+        log.exception("Army: the drones were not ordered")
+        drones = []
+    return replanned, drones
+
+
+def _is_in(package: Package, packages: Collection[Package]) -> bool:
+    return any(package is other for other in packages)
 
 
 def _key(front: FrontLine) -> tuple[UUID, UUID]:

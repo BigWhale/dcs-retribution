@@ -31,12 +31,13 @@ from uuid import UUID
 from game.data.units import UnitClass
 from game.theater.player import Player
 from game.warcommander.tactics import odds_of, Tactic, WEIGHTS, weight
-from game.warcommander.ways import clear_of_bases
+from game.warcommander.ways import clear_of_bases, distance_to
 
 if TYPE_CHECKING:
     from dcs.mapping import Point
 
     from game import Game
+    from game.ato.package import Package
     from game.dcs.groundunittype import GroundUnitType
     from game.factions.faction import Faction
     from game.theater import ControlPoint, FrontLine
@@ -142,7 +143,7 @@ class BattleGroup:
     #: The order it should have; None while nothing was ordered.
     wanted: Optional[GroupOrder] = None
     #: Since when, and where it was then. For a group by road both start again every
-    #: ten minutes that it has moved on.
+    #: twenty minutes that it has moved on.
     wanted_since: Optional[datetime] = None
     wanted_from: Optional[Point] = None
     #: Whether that order is off road because its column was stuck.
@@ -185,6 +186,8 @@ class FrontState:
     cas_at: float
     #: The line when the log last told of it.
     logged: float
+    #: The CAS packages that could not be planned again at that move of the line yet.
+    cas_left: list[Package] = field(default_factory=list)
     #: The tactic that the odds give each side.
     tactics: dict[Player, Tactic] = field(default_factory=dict)
     #: The names of the groups that each side picked for its `SPEARHEAD`.
@@ -342,7 +345,7 @@ class Army:
                 log.info(f"Army: {group.name} is cut off at {cp.name}")
                 continue
             group.enemy = None
-            group.way = _continued(group.way, cp.convoy_route_to(goal))
+            group.way = _continued(group, cp.convoy_route_to(goal))
             group.arrived = False
             _begin_anew(group)
             _move_home(game, group, goal)
@@ -402,12 +405,12 @@ class Army:
                 group.arrived = True
             else:
                 leg = group.home.convoy_route_to(taken)
-                group.way = _continued(group.way, leg)
+                group.way = _continued(group, leg)
             _move_home(game, group, taken)
             group.enemy = None
         path = _path_to_a_front(group.home)
         for a, b in pairwise(path):
-            group.way = _continued(group.way, a.convoy_route_to(b))
+            group.way = _continued(group, a.convoy_route_to(b))
             group.arrived = False
         if len(path) > 1:
             _move_home(game, group, path[-1])
@@ -445,15 +448,27 @@ def main_body(front: FrontLine, player: Player) -> Optional[float]:
     """Where the side's main body is on the front's route: the median of its battle
     groups there, without those that spearhead or withdraw unless there are no others.
     None when it has none."""
-    army = front.coalition.game.war.army
-    places = [
+    steady = steady_body(front, player)
+    if steady is not None:
+        return steady
+    everybody = [progress for _, progress in _places(front, player)]
+    return median(everybody) if everybody else None
+
+
+def steady_body(front: FrontLine, player: Player) -> Optional[float]:
+    """The main body of the groups that neither spearhead nor withdraw; None when all
+    of them do."""
+    steady = [p for tactic, p in _places(front, player) if tactic not in AWAY]
+    return median(steady) if steady else None
+
+
+def _places(front: FrontLine, player: Player) -> list[tuple[Tactic, float]]:
+    """The tactic and the progress of the side's battle groups there."""
+    return [
         (group.tactic, front.progress_of(place))
-        for group in army.at_front(front, player)
+        for group in front.coalition.game.war.army.at_front(front, player)
         if group.arrived and (place := group.place) is not None
     ]
-    steady = [progress for tactic, progress in places if tactic not in AWAY]
-    counted = steady or [progress for _, progress in places]
-    return median(counted) if counted else None
 
 
 def line_between_armies(front: FrontLine) -> Optional[float]:
@@ -514,10 +529,19 @@ def _path_to_a_front(base: ControlPoint) -> list[ControlPoint]:
     return []
 
 
-def _continued(way: Sequence[Point], leg: Sequence[Point]) -> tuple[Point, ...]:
-    """The way with the road to the next base after it. When that is the road it came
-    by, the group turns round where it is."""
+def _continued(group: BattleGroup, leg: Sequence[Point]) -> tuple[Point, ...]:
+    """The group's way with the road to the next base after it. When that is the road
+    it came by, the group turns round where it is; when it has not come to that road
+    yet, its way ends where that begins."""
+    way, place = group.way, group.place
     if tuple(way[-len(leg) :]) == tuple(reversed(leg)):
+        before = way[: len(way) - len(leg) + 1]
+        if (
+            len(before) > 1
+            and place is not None
+            and distance_to(before, place) < distance_to(leg, place)
+        ):
+            return before
         return tuple(leg)
     if way and way[-1] == leg[0]:
         leg = leg[1:]
