@@ -22,7 +22,7 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, cast
 
 import pytest
 
@@ -962,6 +962,18 @@ def test_repairs_run(
     )
 
 
+def test_repairs_of_one_side_do_not_stop_the_other(
+    airborne: Airborne, game: Game, commands: FakeCommands
+) -> None:
+    building, *_ = red_target(game, "power").units
+    damage(airborne, 1, building)
+    airborne.fly(200)
+    game.war.side(BLUE).repairs = cast(Any, None)  # blue's goes wrong
+    airborne.fly(205 + 15 * 60)
+    airborne.w.wait_for(lambda: len(commands.repairs) == 1)
+    assert commands.repairs[0]["skynet"] == building.unit_name
+
+
 def test_repairs_go_one_at_a_time(
     airborne: Airborne,
     game: Game,
@@ -971,6 +983,8 @@ def test_repairs_go_one_at_a_time(
     caplog.set_level(logging.INFO, logger="qt_ui.repairer")
     first, second, third, *_ = red_target(game, "power").units
     damage(airborne, 1, first, second, third)
+    second.id = first.id  # as a map building's can be: it is its trigger zone's
+    assert second.name != first.name
     orders = [Order((unit,), None) for unit in (first, second, third)]
     names = [f"{unit.unit_name} object" for unit in (first, second, third)]
     shot = LiveStateContext.get()

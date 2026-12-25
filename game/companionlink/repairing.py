@@ -59,8 +59,8 @@ def request_for(
     game: Game, order: Order, snapshot: LiveSnapshot, ids: IdAllocator
 ) -> Optional[RepairRequest]:
     """The request for what of the order is still dead; None when nothing is.
-    Raises `NotInMission` for a group that the snapshot lacks. `ids` is the mission's, which the launches take
-    theirs from too."""
+    Raises `NotInMission` for a group that the snapshot lacks. `ids` is the mission's,
+    which the launches take theirs from too."""
     back = [unit for unit in order.units if not unit.alive and not is_deleted(unit)]
     if not back:
         return None

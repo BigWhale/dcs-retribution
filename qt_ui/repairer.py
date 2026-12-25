@@ -49,12 +49,12 @@ class Repairer(QObject):
         # The newest snapshot of the mission the orders below are for.
         self._snapshot: Optional[LiveSnapshot] = None
         # Those not sent yet, one for each building or group.
-        self._waiting: dict[tuple[bool, int], Order] = {}
-        # A request is not answered yet, and the units it brings back, by id.
+        self._waiting: dict[tuple[bool, str], Order] = {}
+        # A request is not answered yet, and the units it brings back, by name.
         self._busy = False
-        self._on_the_way: set[int] = set()
-        # The refusals logged: the unit's id and why.
-        self._told: set[tuple[int, str]] = set()
+        self._on_the_way: set[str] = set()
+        # The refusals logged: the unit's name and why.
+        self._told: set[tuple[str, str]] = set()
         # Queued: it is emitted on a worker thread. (PySide6 6.4's stub types
         # the connection type wrong.)
         queued = Qt.ConnectionType.QueuedConnection
@@ -73,12 +73,14 @@ class Repairer(QObject):
         self._game = game
         self._snapshot = snapshot
         for order in orders:
-            if any(unit.id in self._on_the_way for unit in order.units):
+            if any(unit.unit_name in self._on_the_way for unit in order.units):
                 log.info(f"Commander: {describe(order.units[0])} is on its way already")
                 continue
-            building = order.group is None
-            key = order.units[0].id if order.group is None else order.group.id
-            self._waiting[building, key] = order
+            if order.group is None:
+                key = (True, order.units[0].unit_name)
+            else:
+                key = (False, order.group.group_name)
+            self._waiting[key] = order
         self._send_next()
 
     def stop(self) -> None:
@@ -115,7 +117,7 @@ class Repairer(QObject):
             if request is None:
                 continue
             self._busy = True
-            self._on_the_way = {unit.id for unit in order.units}
+            self._on_the_way = {unit.unit_name for unit in order.units}
             commands = CompanionCommands(
                 liberation_install.companion_command_address(),
                 liberation_install.companion_command_token(),
@@ -154,7 +156,7 @@ class Repairer(QObject):
 
     def _tell_refused(self, order: Order, why: str) -> None:
         """Logs it, unless it was logged for each of the units."""
-        refusals = {(unit.id, why) for unit in order.units}
+        refusals = {(unit.unit_name, why) for unit in order.units}
         if refusals <= self._told:
             return
         self._told |= refusals

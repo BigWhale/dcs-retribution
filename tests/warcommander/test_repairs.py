@@ -24,7 +24,7 @@ from game.game import Game
 from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.theater.theatergroundobject import TheaterGroundObject
-from game.theater.theatergroup import TheaterUnit
+from game.theater.theatergroup import SceneryUnit, TheaterUnit
 from game.unitmap import TheaterUnitMapping
 from game.warcommander.repairs import (
     Order,
@@ -355,6 +355,27 @@ def test_launcher_destroyed_again_unseen(war: War) -> None:
     repaired_and_destroyed(war.game, launcher)
     assert war.at(61) == []
     assert war.until(121) == [(121, [launcher.id])]
+
+
+def test_map_building_with_the_id_of_a_launcher(war: War) -> None:
+    """A map building has the id of its trigger zone, which another unit may have."""
+    [site] = build_sites(war.game, RED, SA_2)
+    launcher = launchers(site)[0]
+    factory = target(war.game, "factory")
+    group = factory.groups[0]
+    old = group.units[0]
+    building = SceneryUnit(launcher.id, "hall_01", old.type, old.position, factory)
+    group.units[0] = building
+    war.hit(building, launcher)
+
+    came = [
+        (minute, unit.unit_name)
+        for minute in range(1, 121)
+        for order in war.at(minute)
+        for unit in order.units
+    ]
+
+    assert came == [(15, building.unit_name), (60, launcher.unit_name)]
 
 
 def test_clock_set_back(war: War) -> None:

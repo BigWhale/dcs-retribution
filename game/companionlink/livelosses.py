@@ -26,9 +26,9 @@ later in it is no loss of the batch, a death after the repair is. A building on 
 rubble of a map building is a static of its own (`REBUILT`) and counts as the
 target's building, which a later mission has again in its place, so it leaves no
 wreck. While it stands (`game.live.rebuilt`), the deaths of map objects in its zone do
-not count, only its own. A vehicle that was dead when the running mission was written is not in the name
-map; its repair adds it. Repairs of what Retribution does not have, or what a capture
-deleted from it, change nothing.
+not count, only its own. A vehicle that was dead when the running mission was written
+is not in the name map; its repair adds it. Repairs of what Retribution does not have,
+or what a capture deleted from it, change nothing.
 
 After a capture the ground war is planned again (`plan_ground_war`): each
 launch generates the whole mission, front lines too, and the capture made new

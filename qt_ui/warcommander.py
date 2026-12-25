@@ -294,9 +294,9 @@ class WarCommander(QObject):
         with _logged("replacing lost aircraft"):
             for player in (Player.BLUE, Player.RED):
                 replace_lost(game, player, now)
-        with _logged("repairing"):
-            snapshot = LiveStateContext.get()
-            for player in (Player.BLUE, Player.RED):
+        snapshot = LiveStateContext.get()
+        for player in (Player.BLUE, Player.RED):
+            with _logged(f"{player.name.lower()}'s repairs"):
                 self._repair(game, player, now, snapshot)
         with _logged("removing stuck and astray flights"):
             self._remove_lost(game, now)

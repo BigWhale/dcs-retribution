@@ -40,18 +40,18 @@ class SkynetNode:
     connections: dict[str, list[str]] = field(default_factory=lambda: defaultdict(list))
 
     @staticmethod
-    def dcs_names_for_group(group: IadsGroundGroup) -> list[str]:
+    def dcs_names_for_group(group: IadsGroundGroup, dead_too: bool) -> list[str]:
         """The names Skynet knows the group by; none if it can use nothing of it.
 
-        Every building of a target is named, the destroyed ones too: they are in the
-        mission as dead statics, and Skynet takes a site without any power source or
-        connection node for one that needs none.
+        Every living building of a target is named, and with `dead_too` the destroyed
+        ones: they are in the mission as dead statics, and Skynet takes a site without
+        any power source or connection node for one that needs none.
         """
         is_building = group.iads_role in _BUILDING_ROLES
         if is_building:
-            statics = [unit.unit_name for unit in group.units if unit.is_static]
+            statics = [unit for unit in group.units if unit.is_static]
             if statics:
-                return statics
+                return [unit.unit_name for unit in statics if unit.alive or dead_too]
         alive = [unit for unit in group.units if unit.alive]
         if not alive:
             return []
@@ -61,11 +61,11 @@ class SkynetNode:
         return [group.group_name]
 
     @classmethod
-    def for_group(cls, group: IadsGroundGroup) -> list[SkynetNode]:
+    def for_group(cls, group: IadsGroundGroup, dead_too: bool) -> list[SkynetNode]:
         """The nodes of the group: one, or one for each building of a command target."""
         nodes = [
             cls(name, group.ground_object.coalition.player, group.iads_role)
-            for name in cls.dcs_names_for_group(group)
+            for name in cls.dcs_names_for_group(group, dead_too)
         ]
         for node in nodes:
             unit_type = group.units[0].unit_type
@@ -117,20 +117,25 @@ class IadsNetwork:
                 raise RuntimeError("Invalid iads_config in campaign")
 
     def skynet_nodes(self, game: Game) -> list[SkynetNode]:
-        """Get all skynet nodes from the IADS Network"""
+        """Get all skynet nodes from the IADS Network.
+
+        Destroyed buildings are among them in a dynamic campaign only, which repairs
+        them. In a turn-based one nothing does, and a site would stay dark for good.
+        """
+        dead_too = game.dynamic_campaign
         skynet_nodes: list[SkynetNode] = []
         for node in self.nodes:
             if game.iads_considerate_culling(node.group.ground_object):
                 # Skip culled ground objects
                 continue
 
-            for skynet_node in SkynetNode.for_group(node.group):
+            for skynet_node in SkynetNode.for_group(node.group, dead_too):
                 for connection in node.connections.values():
                     if not connection.ground_object.is_friendly(
                         skynet_node.player
                     ) or game.iads_considerate_culling(connection.ground_object):
                         continue
-                    names = SkynetNode.dcs_names_for_group(connection)
+                    names = SkynetNode.dcs_names_for_group(connection, dead_too)
                     if not names:
                         continue
                     connected = skynet_node.connections[connection.iads_role.value]
@@ -342,7 +347,10 @@ class IadsNetwork:
         for node in self.nodes:
             dist = node.group.ground_object.position.distance_to_point(tgo.position)
             in_range = dist < iads_role.connection_range.meters
-            if in_range and self._is_friendly(node, tgo):
+            connected = any(
+                group.ground_object is tgo for group in node.connections.values()
+            )
+            if in_range and not connected and self._is_friendly(node, tgo):
                 node.add_connection_for_tgo(tgo)
                 events.update_iads_node(node)
 

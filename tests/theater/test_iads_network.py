@@ -43,9 +43,11 @@ class Theater:
         self,
         advanced: bool = True,
         config: Optional[list[str | dict[str, list[str]]]] = None,
+        dynamic: bool = True,
     ) -> None:
         network = IadsNetwork(advanced, config or [])
         self.game: Any = SimpleNamespace(
+            dynamic_campaign=dynamic,
             iads_considerate_culling=lambda tgo: False,
             theater=SimpleNamespace(iads_network=network),
         )
@@ -144,6 +146,39 @@ def test_each_command_building_is_a_centre(theater: Theater) -> None:
     theater.kill(theater.command)
 
     assert centres() == both
+
+
+def test_turn_based_campaign_leaves_out_what_is_dead() -> None:
+    """Nothing repairs it there: a site would stay dark for the rest of the campaign."""
+    theater = Theater(dynamic=False)
+    for tgo in (theater.power, theater.command):
+        next(tgo.units).kill(GameUpdateEvents())
+    theater.kill(theater.comms)
+
+    [sam] = theater.nodes(IadsRole.SAM)
+    [centre] = theater.nodes(IadsRole.COMMAND_CENTER)
+    assert sam.connections == centre.connections == {"PowerSource": POWER[1:]}
+    assert centre.dcs_name == COMMAND[1]
+
+    theater.kill(theater.power)
+    theater.kill(theater.command)
+
+    [sam] = theater.nodes(IadsRole.SAM)
+    assert sam.connections == {}
+    assert theater.nodes(IadsRole.COMMAND_CENTER) == []
+
+
+def test_repairs_connect_nothing_twice(theater: Theater) -> None:
+    def connections() -> list[int]:
+        return [len(n.connections) for n in theater.game.theater.iads_network.nodes]
+
+    before = connections()
+    assert before == [2, 2]
+    for _ in range(3):
+        for unit in (*theater.power.units, *theater.comms.units):
+            unit.kill(GameUpdateEvents())
+            unit.revive(GameUpdateEvents())
+    assert connections() == before
 
 
 @pytest.mark.parametrize(

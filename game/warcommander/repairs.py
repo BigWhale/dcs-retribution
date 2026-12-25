@@ -104,10 +104,11 @@ class Repairs:
     #: The share of the next launcher that is done, by the ground object's id; only
     #: of sites that miss one. 1 while the enemy keeps it from being given.
     launchers: dict[UUID, float] = field(default_factory=dict)
-    #: When a building was first seen dead, by the unit's id.
-    hit_at: dict[int, datetime] = field(default_factory=dict)
-    #: When the repair of a unit still dead was last asked for, by its id.
-    asked: dict[int, datetime] = field(default_factory=dict)
+    #: When a building was first seen dead, by the unit's name in the mission. (Its id
+    #: is not unique: a map building has that of its trigger zone.)
+    hit_at: dict[str, datetime] = field(default_factory=dict)
+    #: When the repair of a unit still dead was last asked for, by that name.
+    asked: dict[str, datetime] = field(default_factory=dict)
     #: The latest mission time counted so far.
     counted_to: Optional[datetime] = None
 
@@ -147,8 +148,8 @@ def note_repaired(game: Game, unit: TheaterUnit) -> None:
     asked for it may have lost its base."""
     for coalition in game.coalitions:
         state = game.war.side(coalition.player).repairs
-        state.asked.pop(unit.id, None)
-        state.hit_at.pop(unit.id, None)
+        state.asked.pop(unit.unit_name, None)
+        state.hit_at.pop(unit.unit_name, None)
 
 
 def describe(unit: TheaterUnit) -> str:
@@ -213,7 +214,7 @@ def next_launcher_at(
     already."""
     state = game.war.side(player).repairs
     if not radars_whole(site) or all(
-        unit.id in state.asked for _, unit in _dead_launchers(site)
+        unit.unit_name in state.asked for _, unit in _dead_launchers(site)
     ):
         return None
     left = max(0.0, 1 - state.launchers.get(site.id, 0.0))
@@ -271,16 +272,17 @@ def _note_losses(
     """Forgets what lives again or is not the side's any more. The ids of the targets
     that lost a building since the last call; crews at work on them start again."""
     dead = [unit for tgo in targets for unit in tgo.units if not unit.alive]
-    hit = {u.ground_object.id for u in dead if u.id not in state.hit_at}
-    state.hit_at = {u.id: state.hit_at.get(u.id, now) for u in dead}
+    hit = {u.ground_object.id for u in dead if u.unit_name not in state.hit_at}
+    state.hit_at = {u.unit_name: state.hit_at.get(u.unit_name, now) for u in dead}
     still_dead = state.hit_at.keys() | {
-        unit.id for site in sites for unit in site.units if not unit.alive
+        unit.unit_name for site in sites for unit in site.units if not unit.alive
     }
-    state.asked = {i: at for i, at in state.asked.items() if i in still_dead}
+    state.asked = {n: at for n, at in state.asked.items() if n in still_dead}
     state.crews = [
         work
         for work in state.crews
-        if work.unit.id in state.hit_at and work.unit.id not in state.asked
+        if work.unit.unit_name in state.hit_at
+        and work.unit.unit_name not in state.asked
     ]
     for work in state.crews:
         target = work.unit.ground_object
@@ -297,14 +299,14 @@ def _ask_again_for_buildings(
     for target in targets:
         for unit in target.units:
             if _unanswered(state, unit, now):
-                state.asked[unit.id] = now
+                state.asked[unit.unit_name] = now
                 orders.append(Order((unit,), None))
     return orders
 
 
 def _unanswered(state: Repairs, unit: TheaterUnit, now: datetime) -> bool:
     """Whether it was asked for long ago, or by a clock that was since set back."""
-    asked_at = state.asked.get(unit.id)
+    asked_at = state.asked.get(unit.unit_name)
     return asked_at is not None and abs(now - asked_at) >= ASK_AGAIN
 
 
@@ -329,9 +331,9 @@ def _work(
         for work in busy:
             work.done += step
             if work.done >= work.needed:
-                state.asked[work.unit.id] = now
+                state.asked[work.unit.unit_name] = now
                 orders.append(Order((work.unit,), None))
-        state.crews = [w for w in state.crews if w.unit.id not in state.asked]
+        state.crews = [w for w in state.crews if w.unit.unit_name not in state.asked]
     _send_crews(state, targets)
     return orders
 
@@ -355,7 +357,9 @@ def _without_crew(
 
     def urgency(target: TheaterGroundObject) -> tuple[bool, int, datetime]:
         # (One that `repair` has not seen yet was hit last.)
-        hits = [state.hit_at.get(u.id, datetime.max) for u in _missing(state, target)]
+        hits = [
+            state.hit_at.get(u.unit_name, datetime.max) for u in _missing(state, target)
+        ]
         return not _is_down(state, target), _KINDS[target.category][0], min(hits)
 
     # (Sorting keeps the campaign's order among equals.)
@@ -364,11 +368,11 @@ def _without_crew(
 
 def _missing(state: Repairs, target: TheaterGroundObject) -> list[TheaterUnit]:
     """The dead buildings nobody has asked for yet."""
-    return [u for u in target.units if not u.alive and u.id not in state.asked]
+    return [u for u in target.units if not u.alive and u.unit_name not in state.asked]
 
 
 def _is_down(state: Repairs, target: TheaterGroundObject) -> bool:
-    return not any(u.alive or u.id in state.asked for u in target.units)
+    return not any(u.alive or u.unit_name in state.asked for u in target.units)
 
 
 def _time_for(state: Repairs, target: TheaterGroundObject) -> timedelta:
@@ -392,27 +396,29 @@ def _bring_launchers(
         dead = _dead_launchers(site)
         if not dead or not radars_whole(site):
             continue
-        missing = [unit for _, unit in dead if unit.id not in state.asked]
+        missing = [unit for _, unit in dead if unit.unit_name not in state.asked]
         before = shares.get(site.id)
         held = before is not None and _is_whole(before)
         done = before or 0.0
         if missing and before is not None and not held:
             done += elapsed / _launcher_every(game, player)
         due = min(len(missing), 1 if held else int(done + _ROUNDING))
-        again = {unit.id for _, unit in dead if _unanswered(state, unit, now)}
+        again = {unit.unit_name for _, unit in dead if _unanswered(state, unit, now)}
         if (due or again) and _enemy_near(game, player, site, snapshot):
             due, again, done = 0, set(), min(done, 1.0)
         if len(missing) > due:
             state.launchers[site.id] = 0.0 if held and due else max(0.0, done - due)
 
-        ordered = again | {unit.id for unit in missing[:due]}
+        ordered = again | {unit.unit_name for unit in missing[:due]}
         for group in site.groups:
             units = [unit for its_group, unit in dead if its_group is group]
-            if not any(unit.id in ordered for unit in units):
+            if not any(unit.unit_name in ordered for unit in units):
                 continue
             # The group is spawned afresh, so with those asked for just before too.
-            back = [u for u in units if u.id in ordered or u.id in state.asked]
-            state.asked.update((unit.id, now) for unit in back)
+            back = [
+                u for u in units if u.unit_name in ordered or u.unit_name in state.asked
+            ]
+            state.asked.update((unit.unit_name, now) for unit in back)
             orders.append(Order(tuple(back), group))
     return orders
 
