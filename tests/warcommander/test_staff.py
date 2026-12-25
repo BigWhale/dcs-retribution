@@ -14,13 +14,24 @@ from dcs.mapping import Point
 from dcs.vehicles import vehicle_map
 from shapely.geometry import LineString, Point as XY
 
+from game.ato.flight import Flight
+from game.ato.flightplans.cas import CasFlightPlan
+from game.ato.flightplans.planningerror import PlanningError
+from game.ato.flighttype import FlightType
+from game.ato.package import Package
+from game.ato.starttype import StartType
 from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 from game.data.units import UnitClass
 from game.dcs.groundunittype import GroundUnitType
 from game.game import Game
+from game.missiongenerator.frontlineconflictdescription import (
+    FrontLineConflictDescription,
+)
 from game.sim import GameUpdateEvents
 from game.theater import FrontLine
 from game.theater.player import Player
+from game.unitmap import DroneInfo
+from game.warcommander.aircover import move_air
 from game.warcommander.army import (
     ArmyUnit,
     BattleGroup,
@@ -28,10 +39,11 @@ from game.warcommander.army import (
     FrontState,
     GroupOrder,
     Move,
+    Orbit,
     Tactic,
 )
 from game.warcommander.staff import command, follow
-from game.warcommander.ways import point_at
+from game.warcommander.ways import direction_at, point_at
 from tests.conftest import new_game, save_and_load
 
 FULDA = Path("resources/campaigns/fulda_gap_1985.yaml")
@@ -821,3 +833,223 @@ def test_a_front_without_armies(game: Game) -> None:
     lose(game, reds)
     assert check(game, {}, 1) == {}
     assert line_km(game) == line
+
+
+# CAS and the drones.
+
+
+def line_at(game: Game, km: float, minute: float = 0) -> None:
+    """The line of the front stands there at that minute's look."""
+    places = armies(game, [km - 5] * 3, [km + 5] * 3)
+    follow(
+        game,
+        seen(game, places),
+        start_of(game) + timedelta(minutes=minute),
+        GameUpdateEvents(),
+    )
+    assert line_km(game) == pytest.approx(km, abs=0.01)
+
+
+def planned_at_45(game: Game) -> None:
+    """The line stands at 45 km, and CAS and drones were planned for that."""
+    line_at(game, 45)
+    state_of(game).cas_at = 45 * KM
+
+
+def cas_at_the_front(game: Game) -> Flight:
+    """A CAS flight of its own package, over the target in five hours."""
+    squadron = next(
+        s
+        for s in game.blue.air_wing.iter_squadrons()
+        if s.capable_of(FlightType.CAS)
+        and not s.aircraft.helicopter
+        and s.untasked_aircraft >= 2
+    )
+    package = Package(the_front(game), game.db.flights)
+    flight = Flight(package, squadron, 2, FlightType.CAS, StartType.COLD, None)
+    package.add_flight(flight)
+    flight.recreate_flight_plan()
+    package.time_over_target = start_of(game) + timedelta(hours=5)
+    game.blue.ato.add_package(package)
+    return flight
+
+
+def patrol_of(flight: Flight) -> set[tuple[int, int]]:
+    plan = flight.flight_plan
+    assert isinstance(plan, CasFlightPlan)
+    ends = (plan.layout.patrol_start, plan.layout.patrol_end)
+    return {(round(p.position.x), round(p.position.y)) for p in ends}
+
+
+def bounds(game: Game) -> set[tuple[int, int]]:
+    found = FrontLineConflictDescription.frontline_bounds(the_front(game), game.theater)
+    return {
+        (round(p.x), round(p.y)) for p in (found.left_position, found.right_position)
+    }
+
+
+def air(
+    game: Game, minute: float = 0, drones: Mapping[str, Point] = {}
+) -> tuple[list[Package], dict[str, Orbit]]:
+    """What `move_air` does at that minute, with these drones in the air."""
+    units = tuple(
+        live_unit(f"{name} unit", name, "MQ-9 Reaper", 2, at)
+        for name, at in drones.items()
+    )
+    now = start_of(game) + timedelta(minutes=minute)
+    packages, orders = move_air(game, LiveSnapshot(0, "b1", 1, 0, units, 0), now)
+    return packages, dict(orders)
+
+
+def test_waiting_cas_follows_the_line(game: Game) -> None:
+    planned_at_45(game)
+    waiting, launched = cas_at_the_front(game), cas_at_the_front(game)
+    launched.launched = True
+    before = patrol_of(waiting)
+    tot = waiting.package.time_over_target
+    assert before == bounds(game)
+
+    line_at(game, 49, 1)
+    assert air(game, 1)[0] == []
+    assert patrol_of(waiting) == before != bounds(game)
+
+    line_at(game, 50.2, 2)
+    assert air(game, 2)[0] == [waiting.package]
+    assert patrol_of(waiting) == bounds(game) != before
+    assert waiting.package.time_over_target == tot
+    assert patrol_of(launched) == before
+    assert air(game, 3)[0] == [], "once"
+
+    # With a longer way it could be overdue: it keeps its plan.
+    due = patrol_of(waiting)
+    late = (waiting.flight_plan.startup_time() - start_of(game)) / timedelta(minutes=1)
+    line_at(game, 56, late + 60)
+    assert air(game, late + 60)[0] == []
+    assert patrol_of(waiting) == due
+
+
+def test_cas_that_cannot_be_planned_again(
+    game: Game, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    planned_at_45(game)
+    flight = cas_at_the_front(game)
+    second = Flight(
+        flight.package, flight.squadron, 2, FlightType.CAS, StartType.COLD, None
+    )
+    flight.package.add_flight(second)
+    second.recreate_flight_plan()
+    plans = flight.flight_plan, second.flight_plan
+    recreate = Flight.recreate_flight_plan
+
+    def fail_for_the_second(self: Flight) -> None:
+        if self is second:
+            raise PlanningError("no way there")
+        recreate(self)
+
+    monkeypatch.setattr(Flight, "recreate_flight_plan", fail_for_the_second)
+    line_at(game, 51, 1)
+    for minute in (1, 2):
+        assert air(game, minute)[0] == []
+    assert (flight.flight_plan, second.flight_plan) == plans
+    assert flight.flight_plan is plans[0]
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert [w for w in warnings if "no way there" in w] == [
+        f"Army: CAS {flight.package.target.name} was not planned again: no way there"
+    ]
+
+
+FAC = {"frequency": 251000000, "callname": 1}
+
+
+def note_drone(game: Game, name: str, front: FrontLine, player: Player) -> None:
+    fac = FAC if player.is_blue else None
+    game.live.name_map.drones[name] = DroneInfo(
+        player, front.blue_cp, front.red_cp, fac
+    )
+
+
+def at(game: Game, orbit: Orbit) -> Point:
+    return Point(orbit.x, orbit.y, game.theater.terrain)
+
+
+def test_drones_follow_the_line(game: Game) -> None:
+    front = the_front(game)
+    planned_at_45(game)
+    note_drone(game, "Blue", front, Player.BLUE)
+    note_drone(game, "Red", front, Player.RED)
+    old = point_at(front, 45 * KM)
+    behind = old.point_from_heading(direction_at(front, 45 * KM).degrees, 18520)
+    both = {"Blue": old, "Red": behind}
+    assert air(game, 0, both)[1] == {}
+
+    line_at(game, 49, 1)
+    assert air(game, 1, both)[1] == {}
+    line_at(game, 50.2, 2)
+    orders = air(game, 2, both)[1]
+    blue, red = orders["Blue"], orders["Red"]
+    line = point_at(front, 50.2 * KM)
+    assert km_apart(at(game, blue), line) < 0.01
+    assert km_apart(at(game, red), line) == pytest.approx(18.52, abs=0.01)
+    assert front.progress_of(at(game, red)) > 60 * KM
+    assert (blue.fac, red.fac) == (FAC, None)
+
+    # Until the mission has confirmed it.
+    confirmed = game.war.army.confirmed
+    confirmed["Blue"] = blue
+    assert set(air(game, 3, both)[1]) == {"Red"}
+    confirmed["Red"] = red
+    there = {"Blue": at(game, blue), "Red": at(game, red)}
+    assert air(game, 4, there)[1] == {}
+
+    # Too far from it, but not at once.
+    away = there | {"Blue": point_at(front, 34 * KM)}
+    assert air(game, 11, away)[1] == {}
+    assert air(game, 12, away)[1] == {"Blue": blue}
+    assert air(game, 13, away)[1] == {}
+
+    # Shot down, then back at its old place under its old name.
+    game.live.dead.add("Blue unit")
+    assert air(game, 14, {"Red": there["Red"]})[1] == {}
+    assert air(game, 44, there | {"Blue": old})[1] == {"Blue": blue}, "5 km off"
+
+    # Another mission begins with its drones over the line.
+    game.war.army.confirmed_in = ("b0", 1)
+    line_at(game, 52, 45)
+    assert air(game, 45, there)[1] == {}
+
+
+def test_drone_of_a_lost_front(game: Game) -> None:
+    line_at(game, 45)
+    first, second, *_ = game.theater.conflicts()
+    for front in game.theater.conflicts():
+        if front not in (first, second):
+            note_drone(game, f"Other {front.name}", front, Player.BLUE)
+    note_drone(game, "First", first, Player.BLUE)
+    note_drone(game, "Second", second, Player.BLUE)
+    lost = DroneInfo(Player.BLUE, first.blue_cp, second.red_cp, FAC)
+    if lost.red_cp in lost.blue_cp.front_lines:
+        lost = DroneInfo(Player.BLUE, first.red_cp, first.blue_cp, FAC)
+    game.live.name_map.drones["Lost"] = lost
+    lines = {f: point_at(f, state_line(game, f)) for f in game.theater.conflicts()}
+    drones = {
+        name: lines[f]
+        for name, d in game.live.name_map.drones.items()
+        if (f := d.blue_cp.front_lines.get(d.red_cp)) in lines and name != "Lost"
+    }
+    drones["Lost"] = lines[first]
+    assert air(game, 0, drones)[1] == {}, "every front has one"
+
+    del drones["Second"]
+    orders = air(game, 1, drones)[1]
+    assert set(orders) == {"Lost"}
+    assert km_apart(at(game, orders["Lost"]), lines[second]) < 0.01
+
+    # It stays there when the first front loses its drone, too.
+    game.war.army.confirmed["Lost"] = orders["Lost"]
+    drones["Lost"] = lines[second]
+    del drones["First"]
+    assert air(game, 2, drones)[1] == {}
+
+
+def state_line(game: Game, front: FrontLine) -> float:
+    return game.war.army.fronts[front.blue_cp.id, front.red_cp.id].line

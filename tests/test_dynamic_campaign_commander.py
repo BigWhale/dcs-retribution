@@ -1149,6 +1149,66 @@ def test_army_orders_run(
     assert {name for name, _ in due(loaded, shot)} == {g.name for g in battle.blue}
 
 
+def test_cas_and_drones_go_with_the_line(
+    airborne: Airborne,
+    game: Game,
+    commands: FakeCommands,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    battle = Battle(airborne)
+    front = battle.front
+    drones = {
+        name: drone
+        for name, drone in game.live.name_map.drones.items()
+        if (drone.blue_cp, drone.red_cp) == (front.blue_cp, front.red_cp)
+    }
+    assert drones
+    over = front.position
+    in_air = [
+        {
+            "name": name,
+            "cat": 0,
+            "id": 900 + i,
+            "side": 2 if drone.player.is_blue else 1,
+            "units": [
+                {"name": name, "id": 9000 + i, "type": "x", "x": over.x, "y": over.y}
+            ],
+        }
+        for i, (name, drone) in enumerate(drones.items())
+    ]
+
+    def look(seconds: float) -> None:
+        airborne.send(seconds, *army_groups(game, battle.places), *in_air)
+        airborne.check()
+        battle.sent()
+
+    look(230)
+    assert all(b["kind"] == "move" for b in commands.orders)
+    [cas, shown] = [
+        airborne.plan(NeedKey(NeedKind.CAS, name), front, 40_000, FlightType.CAS)
+        for name in ("a", "b")
+    ]
+    plans = [p.flights[0].flight_plan for p in (cas, shown)]
+    tot = cas.time_over_target
+    dialog = open_dialog(airborne, shown, monkeypatch)
+    airborne.w.map_events.clear()
+
+    battle.places = {name: at + 6000 for name, at in battle.places.items()}
+    look(295)
+
+    assert cas.flights[0].flight_plan is not plans[0]
+    assert cas.time_over_target == tot
+    assert shown.flights[0].flight_plan is plans[1], "shown in a dialog"
+    updated = {f for e in airborne.w.map_events for f in e.updated_flights}
+    assert updated == {cas.flights[0]}
+    orbits = {b["name"]: b for b in commands.orders if b["kind"] == "orbit"}
+    assert set(orbits) == set(drones)
+    for name, body in orbits.items():
+        assert (body["alt"], body["speed"]) == (5000, 83.3)
+        assert body.get("fac") == drones[name].fac
+    dialog.close()
+
+
 def test_order_for_both_parts_of_a_group(
     airborne: Airborne, game: Game, commands: FakeCommands
 ) -> None:

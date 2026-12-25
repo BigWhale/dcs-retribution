@@ -42,7 +42,8 @@ from game.naming import namegen
 from game.radio.radios import RadioRegistry
 from game.theater.controlpoint import ControlPoint, Player
 from game.unitmap import DroneInfo, UnitMap
-from game.utils import Heading, nautical_miles
+from game.utils import Heading
+from game.warcommander.aircover import RED_DRONE_BEHIND
 from .aircraft.aircraftpainter import AircraftPainterJtac
 from .frontlineconflictdescription import FrontLineConflictDescription
 from .groundforcepainter import GroundForcePainter
@@ -68,9 +69,6 @@ FIGHT_DISTANCE = 3500
 RANDOM_OFFSET_ATTACK = 250
 
 INFANTRY_GROUP_SIZE = 5
-
-#: How far behind the front red's drone circles.
-RED_DRONE_BEHIND = nautical_miles(10)
 
 
 class FlotGenerator:

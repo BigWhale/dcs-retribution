@@ -3,6 +3,7 @@ lists and the map follow."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 
 from game.ato.package import Package
@@ -49,3 +50,18 @@ def show_moved(ato_model: AtoModel, tots: list[tuple[Package, datetime]]) -> Non
     if not events.empty:
         EventStream.put_nowait(events)
     ato_model.on_sim_update(GameUpdateEvents())
+
+
+def show_replanned(ato_models: Sequence[AtoModel], packages: Sequence[Package]) -> None:
+    """Redraws the ATOs' rows and these packages, also on the map: their flights have
+    other plans, their times over target are the same."""
+    events = GameUpdateEvents()
+    for ato_model in ato_models:
+        in_ato = {id(package) for package in ato_model.ato.packages}
+        for package in packages:
+            if id(package) in in_ato:
+                package_model: PackageModel = ato_model.package_models.acquire(package)
+                package_model.on_sim_update(events)
+                events.update_flights_in_package(package)
+        ato_model.on_sim_update(events)
+    EventStream.put_nowait(events)

@@ -7,7 +7,8 @@ in the middle between the main bodies of both sides.
 `command` then picks the tactic of every battle group and works out the one order that
 it should have (`BattleGroup.wanted`). An order stays the same by value until there is a
 reason for another one, as each new one is sent to the mission
-(`game.companionlink.ordering`). Nothing is sent here.
+(`game.companionlink.ordering`). Nothing is sent here. CAS and the drones follow the
+lines in `game.warcommander.aircover`.
 """
 
 from __future__ import annotations
@@ -145,6 +146,7 @@ def _start_afresh(army: Army, mission: tuple[str, int], now: datetime) -> None:
     again: what is timed from an order starts now. The clock may have gone back."""
     if army.confirmed_in in (None, mission):
         return
+    army.drones.clear()
     for group in army.groups:
         if group.wanted is not None:
             group.wanted_since, group.wanted_from = now, group.place

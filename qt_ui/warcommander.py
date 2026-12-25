@@ -53,7 +53,9 @@ both the replacements of their lost aircraft and pilots (`game.warcommander.supp
 whether or not a commander is switched on. The same goes for the repairs of both
 (`game.warcommander.repairs`), which `Repairer` sends to the mission, and, once a
 minute of mission time, for the staff's look at the armies (`game.warcommander.staff`),
-whose orders `Marshal` sends.
+whose orders `Marshal` sends. Where a front line has moved far, CAS packages not begun
+yet are planned again and the drones follow (`game.warcommander.aircover`); a package
+shown in a dialog keeps its plan then.
 
 A commander that is switched off cancels and removes nothing. Its packages go on:
 they are still held to the limit, released when they fit, and a failed launch is
@@ -103,6 +105,8 @@ from game.server import EventStream
 from game.settings import CommanderMode
 from game.sim import GameUpdateEvents
 from game.theater import Player
+from game.warcommander.aircover import move_air
+from game.warcommander.army import Orbit
 from game.warcommander.decide import COOLDOWN, run_pass
 from game.warcommander.limit import (
     expired,
@@ -122,7 +126,7 @@ from qt_ui.flightremover import FlightRemover
 from qt_ui.general import General
 from qt_ui.livelosses import LiveLosses, shown_in_dialog
 from qt_ui.marshal import Marshal
-from qt_ui.modelato import ModelAto, show_moved
+from qt_ui.modelato import ModelAto, show_moved, show_replanned
 from qt_ui.models import AtoModel, GameModel, PackageModel
 from qt_ui.redirector import Redirector
 from qt_ui.repairer import Repairer
@@ -364,7 +368,35 @@ class WarCommander(QObject):
         if not events.empty:
             EventStream.put_nowait(events)
         command(game, snapshot, now)
-        self.marshal.send(game, due(game, snapshot), snapshot)
+        orders = due(game, snapshot)
+        drones: list[tuple[str, Orbit]] = []
+        with _logged("moving CAS and drones"):
+            drones = self._move_air(game, now, snapshot)
+        self.marshal.send(game, [*orders, *drones], snapshot)
+
+    def _move_air(
+        self, game: Game, now: datetime, snapshot: LiveSnapshot
+    ) -> list[tuple[str, Orbit]]:
+        """Plans CAS again where the line moved, the lists and the map told; the drones
+        to order."""
+        launching = self._launcher.busy_flights()
+        packages, drones = move_air(
+            game,
+            snapshot,
+            now,
+            left_alone=[
+                package
+                for coalition in (game.blue, game.red)
+                for package in coalition.ato.packages
+                if has_begun(package, launching) or shown_in_dialog(package)
+            ],
+        )
+        if packages:
+            show_replanned(
+                [self._ato_model(player) for player in (Player.BLUE, Player.RED)],
+                packages,
+            )
+        return drones
 
     def _see_to_generals(self, game: Game, now: datetime) -> bool:
         """The generals look, are asked and have their orders carried out. Whether

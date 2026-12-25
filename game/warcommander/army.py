@@ -186,6 +186,17 @@ class FrontState:
     spearheads: dict[Player, list[str]] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class DroneOrder:
+    """The orbit that a drone should fly."""
+
+    #: By the ids of blue's and of red's base.
+    front: tuple[UUID, UUID]
+    orbit: Orbit
+    #: When it was last ordered there; None while it flies the mission file's orbit.
+    since: Optional[datetime]
+
+
 @dataclass
 class Army:
     """The battle groups of both sides, and their fronts."""
@@ -195,6 +206,8 @@ class Army:
     raised: bool = False
     #: By the ids of blue's and of red's base.
     fronts: dict[tuple[UUID, UUID], FrontState] = field(default_factory=dict)
+    #: By the drone's DCS group, in the mission below.
+    drones: dict[str, DroneOrder] = field(default_factory=dict)
     #: The order that each DCS group has for certain, in the mission below. One whose
     #: order is on its way, or was not answered, is not in it.
     confirmed: dict[str, GroupOrder] = field(default_factory=dict)
