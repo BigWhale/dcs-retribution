@@ -6,7 +6,8 @@ groups of its setting (`battle_groups_blue`, `battle_groups_red`) and one suppor
 the base has beyond them is its reserve.
 
 The army is saved with the game. A group therefore names its front by the two bases,
-as front lines come and go with captures.
+as front lines come and go with captures. So does the state of a front (`FrontState`),
+which the staff keeps (`staff.py`).
 """
 
 from __future__ import annotations
@@ -16,9 +17,11 @@ import random
 from collections import Counter
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from enum import Enum, auto
 from statistics import median
 from typing import Optional, TYPE_CHECKING
+from uuid import UUID
 
 from game.data.units import UnitClass
 from game.theater.player import Player
@@ -112,12 +115,28 @@ class BattleGroup:
 
 
 @dataclass
+class FrontState:
+    #: The line as told, in metres along the route from blue's base.
+    line: float
+    #: The line at each look of the last hour, one a minute, the oldest first.
+    history: list[tuple[datetime, float]]
+    #: Each side's step: the place it goes to, and since when.
+    steps: dict[Player, tuple[float, datetime]]
+    #: The line when CAS and drones were last planned.
+    cas_at: float
+    #: The line when the log last told of it.
+    logged: float
+
+
+@dataclass
 class Army:
-    """The battle groups of both sides."""
+    """The battle groups of both sides, and their fronts."""
 
     groups: list[BattleGroup] = field(default_factory=list)
     #: Whether the starting armies were made.
     raised: bool = False
+    #: By the ids of blue's and of red's base.
+    fronts: dict[tuple[UUID, UUID], FrontState] = field(default_factory=dict)
 
     def raise_armies(self, game: Game) -> None:
         """Makes the starting armies of both sides. What a base has goes into its

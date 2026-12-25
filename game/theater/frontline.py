@@ -3,14 +3,15 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from typing import Any, Iterator, List, TYPE_CHECKING, Tuple
+from typing import Any, Iterator, List, Optional, TYPE_CHECKING, Tuple
 
 from dcs.mapping import Point
+from shapely.geometry import LineString
 
 from .missiontarget import MissionTarget
 from .player import Player
 from ..lasercodes.lasercode import LaserCode
-from ..utils import Heading, pairwise
+from ..utils import Heading, dcs_to_shapely_point, pairwise
 
 if TYPE_CHECKING:
     from game.ato import FlightType
@@ -57,6 +58,9 @@ class FrontLine(MissionTarget):
         self.blue_cp = blue_point
         self.red_cp = red_point
         self.laser_code = laser_code
+        #: In a dynamic campaign how far from blue's base the staff found the line, in
+        #: metres along the route; the bases' strengths do not move it then.
+        self.live_progress: Optional[float] = None
         try:
             route = list(blue_point.convoy_route_to(red_point))
         except KeyError:
@@ -177,6 +181,11 @@ class FrontLine(MissionTarget):
             f"Could not find front line point {distance} from {self.blue_cp}"
         )
 
+    def progress_of(self, point: Point) -> float:
+        """How far along the route from blue's base its nearest place to the point is."""
+        route = LineString([dcs_to_shapely_point(p) for p in self.points])
+        return route.project(dcs_to_shapely_point(point))
+
     @property
     def blue_route_progress(self) -> float:
         """How far along the route from blue's base the front line is."""
@@ -186,8 +195,11 @@ class FrontLine(MissionTarget):
     def _blue_route_progress(self) -> float:
         """
         The distance from point "a" where the conflict should occur
-        according to the current strength of each control point
+        according to the current strength of each control point, or where the armies
+        of a dynamic campaign are (`live_progress`).
         """
+        if self.live_progress is not None:
+            return self.live_progress
         total_strength = self.blue_cp.base.strength + self.red_cp.base.strength
         if self.blue_cp.base.strength == 0:
             return self._adjust_for_min_dist(0)

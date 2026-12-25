@@ -31,7 +31,8 @@ is not in the name map; its repair adds it. Repairs of what Retribution does not
 or what a capture deleted from it, change nothing.
 
 The dead leave their battle groups, and a group that got too small joins another
-(`game.warcommander.army`).
+(`game.warcommander.army`). Losses move no front line: it stands between the armies,
+where the staff finds them (`game.warcommander.staff`).
 
 The units a capture deleted are noted for removal from the mission
 (`game.companionlink.captures`). A launched flight whose every
