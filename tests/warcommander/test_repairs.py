@@ -13,14 +13,18 @@ from datetime import datetime, timedelta
 from typing import cast
 
 import pytest
+from dcs.unit import Unit
 from dcs.vehicles import AirDefence, Unarmed
 
+from game.companionlink.eventlog import LogEntry, LogRef
+from game.companionlink.livelosses import apply_entries
 from game.companionlink.snapshot import LiveUnit
 from game.game import Game
 from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.theater.theatergroundobject import TheaterGroundObject
 from game.theater.theatergroup import TheaterUnit
+from game.unitmap import TheaterUnitMapping
 from game.warcommander.repairs import (
     Order,
     next_launcher_at,
@@ -287,6 +291,56 @@ def test_launcher_asked_again(war: War) -> None:
     assert war.until(300) == []
 
 
+def test_launcher_asked_for_just_before(war: War) -> None:
+    """The group is spawned afresh, so with the one that is not confirmed yet."""
+    [site] = build_sites(war.game, RED, SA_2)
+    first, second, *_ = launchers(site)
+    war.hit(first, second)
+    war.launchers_come = False
+    assert war.until(60) == [(60, [first.id])]
+    assert [ids(order) for order in war.at(119)] == [[first.id]]
+    assert [ids(order) for order in war.at(120)] == [[first.id, second.id]]
+
+
+def repaired_and_destroyed(game: Game, unit: TheaterUnit) -> None:  # noqa: F811
+    """Both in one batch of the event log, as after Retribution was closed."""
+    game.live.name_map.theater_objects[unit.unit_name] = TheaterUnitMapping(
+        unit, cast(Unit, None)
+    )
+    ref = LogRef(unit.unit_name, "", None, "static" if unit.is_static else "ground")
+    apply_entries(
+        game,
+        [
+            LogEntry(1, "repaired", "b1", 1, unit=ref),
+            LogEntry(2, "dead", "b1", 1, unit=ref),
+        ],
+    )
+    assert not unit.alive
+
+
+def test_building_destroyed_again_unseen(war: War) -> None:
+    first, second, *_ = buildings(target(war.game, "factory"))
+    war.hit(first, second)
+    war.buildings_come = False
+    assert war.until(16) == [(15, [first.id])]
+    repaired_and_destroyed(war.game, first)
+    assert war.at(16) == []
+    war.buildings_come = True
+    # The crew had begun on the second, and starts that again.
+    assert war.until(46) == one_each([31, 46], [second, first])
+
+
+def test_launcher_destroyed_again_unseen(war: War) -> None:
+    [site] = build_sites(war.game, RED, SA_2)
+    launcher = launchers(site)[0]
+    war.hit(launcher)
+    war.launchers_come = False
+    assert war.until(61) == [(60, [launcher.id])]
+    repaired_and_destroyed(war.game, launcher)
+    assert war.at(61) == []
+    assert war.until(121) == [(121, [launcher.id])]
+
+
 def test_clock_set_back(war: War) -> None:
     factory = buildings(target(war.game, "factory"))
     [site] = build_sites(war.game, RED, SA_2)
@@ -403,6 +457,17 @@ def test_enemy_near(war: War) -> None:
     assert war.until(180) == []
     war.sky = []
     assert war.until(300) == one_each([181, 241], dead[:2])
+
+
+def test_enemy_near_a_site_of_blue(war: War) -> None:
+    [site] = build_sites(war.game, BLUE, SA_2)
+    launcher = launchers(site)[0]
+    launcher.alive = False
+    war.at(0, BLUE)
+    war.sky = [aircraft("E-1", EAGLE, site, 0, 29, 0, side=1)]
+    assert war.until(60, BLUE) == []
+    war.sky = [aircraft("E-1", EAGLE, site, 0, 29, 0, side=2)]
+    assert war.until(61, BLUE) == [(61, [launcher.id])]
 
 
 @pytest.mark.parametrize("case", ["far", "on the ground", "drone", "ours", "dead"])

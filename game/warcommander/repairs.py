@@ -133,6 +133,16 @@ def repair(
     ]
 
 
+def note_repaired(game: Game, unit: TheaterUnit) -> None:
+    """The unit lives again, by the event log. `repair` may never see it alive: destroyed
+    again in the same batch, it is a new loss. Told to both sides, since the one that
+    asked for it may have lost its base."""
+    for coalition in game.coalitions:
+        state = game.war.side(coalition.player).repairs
+        state.asked.pop(unit.id, None)
+        state.hit_at.pop(unit.id, None)
+
+
 def waiting(game: Game, player: Player) -> list[TheaterGroundObject]:
     """The side's damaged targets without a crew, in the order they get one."""
     state = game.war.side(player).repairs
