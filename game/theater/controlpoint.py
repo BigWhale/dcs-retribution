@@ -1287,6 +1287,8 @@ class ControlPoint(MissionTarget, SidcDescribable, ABC):
 
     @property
     def deployable_front_line_units(self) -> int:
+        """In a dynamic campaign the fighting vehicles that are at a front or on their
+        way there, without the convoys to this base."""
         game = self.coalition.game
         if game.dynamic_campaign:
             return game.war.army.fighting_units_at(self)
