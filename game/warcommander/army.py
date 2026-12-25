@@ -13,8 +13,8 @@ group or becomes one. Neither is a battle group of a front before that (`at_fron
 
 When a base falls, its groups leave for their side's nearest base (`Army.leave`), and
 the groups that took it move in and get a front (`Army.settle_in`). A convoy to a base
-turns when one ahead of it falls. At every step the vehicles that a base's groups have
-are part of its armor.
+turns when one ahead of it falls; one not in the mission yet is lost with its source.
+At every step the vehicles that a base's groups have are part of its armor.
 
 The army is saved with the game. A group therefore names its front by the two bases,
 as front lines come and go with captures. So does the state of a front (`FrontState`),
@@ -383,10 +383,18 @@ class Army:
     def leave(self, game: Game, cp: ControlPoint) -> None:
         """The base falls, and still belongs to its old side: its groups drive to the
         nearest connected base of theirs. Without one they fight on where they are,
-        lost to the army. The base's reserve is lost, too. Convoys that have the base
-        ahead of them turn, wherever they drive to."""
+        lost to the army. The base's reserve is lost, too, with the convoys that have
+        not left it. Convoys that have the base ahead of them turn, wherever they drive
+        to."""
         for group in list(self.groups):
-            if group.goes_to_a_base and group.player is cp.captured:
+            convoy = group.convoy
+            if convoy is None or group.player is not cp.captured:
+                continue
+            if convoy.source is cp and not group.in_mission:
+                self._lose(game, group, cp)
+                # Its spawn may be under way.
+                game.live.deleted_units.update(u.name for u in group.units)
+            elif group.goes_to_a_base:
                 self._turn(game, group, cp)
         # On some maps a base has a road to itself.
         bases = [

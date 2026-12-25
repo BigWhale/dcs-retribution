@@ -17,7 +17,8 @@ start: the base it drives to, or for one to the line the base it leaves. It is m
 its starting place, and does nothing until it is in the mission (`in_mission`).
 
 When a base falls that a convoy drives to or has yet to pass, it turns at once
-(`SupplyConvoy.stops_without`, called by `Army.leave`).
+(`SupplyConvoy.stops_without`, called by `Army.leave`). One that is not in the mission
+yet is lost with its source.
 """
 
 from __future__ import annotations
@@ -100,6 +101,8 @@ class SupplyConvoy(Convoy):
         #: source to its home. One that turned round has the base it drove towards as
         #: the first. For one to the line only its home.
         self.stops = stops
+        #: The base it leaves, whatever becomes of its way.
+        self.source = stops[0]
         self.transfers = []
         #: Where the row began that it formed up in.
         self.start = start

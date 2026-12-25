@@ -2498,12 +2498,44 @@ def test_convoy_is_lost_with_its_bases(war: Game) -> None:
     assert_turned(waiting, allstedt, merseburg)
     assert not waiting.in_mission
     assert_all_counted(war)
+    # Merseburg is where it stands, not the first base of its new way.
+    apply_entries(war, [taken(3, allstedt, by=Player.RED), taken(4, allstedt)])
 
-    for seq, falls, lost in ((3, merseburg, waiting), (4, goal, under_way)):
+    for seq, falls, lost in ((5, merseburg, waiting), (6, goal, under_way)):
         assert lost in army.groups
         apply_entries(war, [taken(seq, falls)])
         assert lost not in army.groups
         assert not any(u.name in names for u in lost.units)
+        assert_all_counted(war)
+
+
+def test_convoy_that_has_not_left_is_lost_with_its_base(war: Game) -> None:
+    """Whatever other bases its side has."""
+    merseburg, fallen = base(war, "Merseburg"), base(war, "Bindersleben")
+    stand(of_home(war, fallen), fallen.position.point_from_heading(0, 5000))
+    first = next(g for g in of_home(war, fallen) if not g.support)
+    apply_entries(war, deaths(1, [first]))
+    reserve(fallen, 10)
+    to_the_line = new_convoy(war, Player.RED)
+    assert to_the_line.enemy is not None
+    to_the_line.in_mission = False
+    reserve(merseburg, 10)
+    to_the_base = new_convoy(war, Player.RED)
+    assert to_the_base.home is fallen
+    army, names = war.war.army, war.live.name_map.front_line_units
+    to_the_base.in_mission = False
+
+    for seq, falls, lost in (
+        (100, merseburg, to_the_base),
+        (101, fallen, to_the_line),
+    ):
+        assert lost in army.groups
+        apply_entries(war, [taken(seq, falls)])
+        assert lost not in army.groups
+        units = {u.name for u in lost.units}
+        assert units.isdisjoint(names)
+        # Its spawn may be under way.
+        assert units <= war.live.deleted_units
         assert_all_counted(war)
 
 
