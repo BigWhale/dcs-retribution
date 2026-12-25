@@ -27,7 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Callable, Iterator, cast
+from typing import Any, Callable, Iterator, Optional, cast
 
 import dcs.terrain
 import pytest
@@ -88,11 +88,12 @@ from game.theater import (
 from game.transfers import CargoShip, Convoy, TransferOrder
 from game.unitmap import FrontLineUnit, SceneryObjectMapping
 from game.warcommander.army import BattleGroup, Duty, Move
+from game.warcommander.convoys import Production, supply
 from game.warcommander.industry import note_start
 from game.warcommander.limit import ai_aircraft
 from game.warcommander.staff import command, follow
-from game.warcommander.tactics import Tactic
-from game.warcommander.ways import point_at
+from game.warcommander.tactics import Tactic, weight
+from game.warcommander.ways import distance_to, point_at
 from qt_ui.dialogs import planning_locked
 from tests.conftest import (
     generate_starting_mission,
@@ -2120,12 +2121,16 @@ def deaths(seq: int, groups: list[BattleGroup]) -> list[LogEntry]:
     return [log(seq + i, "dead", name) for i, name in enumerate(units)]
 
 
-def assert_all_counted(game: Game) -> None:
-    """Every base's armor is just its battle groups' vehicles, and the mission's units
-    die at the base that counts them."""
+def assert_all_counted(
+    game: Game, reserves: Optional[dict[ControlPoint, int]] = None
+) -> None:
+    """Every base's armor is just its groups' vehicles and that many in reserve, none
+    unless told, and the mission's units die at the base that counts them."""
     for cp in game.theater.controlpoints:
-        armor = {t: n for t, n in cp.base.armor.items() if n}
-        assert armor == game.war.army.count_at(cp), cp.name
+        left = Counter(cp.base.armor)
+        left.subtract(game.war.army.count_at(cp))
+        assert min(left.values(), default=0) >= 0, cp.name
+        assert left.total() == (reserves or {}).get(cp, 0), cp.name
     for group in game.war.army.groups:
         for unit in group.units:
             mapped = game.live.name_map.front_line_units[unit.name]
@@ -2206,6 +2211,8 @@ def test_capture_strands_the_loser(war: Game) -> None:
     obermehler, allstedt = base(war, "Obermehler"), base(war, "Allstedt")
     fallen = base(war, "Bindersleben")
     blues, reds = of_home(war, base(war, "Fulda")), of_home(war, fallen)
+    # Operation Syrian Shield has a base with a road to itself.
+    fallen.create_convoy_route(fallen, (fallen.position, obermehler.position), ())
     stand(blues, fallen.position)
     apply_entries(war, [taken(1, obermehler), taken(2, allstedt)])
     armor = sum(cp.base.total_armor for cp in war.theater.enemy_points())
@@ -2356,6 +2363,202 @@ def test_unit_dies_as_its_base_falls(war: Game) -> None:
     apply_entries(war, [log(5, "vanished", red.name), log(6, "dead", blue.name)])
     assert total() == before - 2
     assert_all_counted(war)
+
+
+# Captures: the convoys turn.
+
+
+def reserve(cp: ControlPoint, count: int) -> None:
+    """That many more fighting vehicles in the base's reserve."""
+    types = cp.coalition.faction.frontline_units
+    fighting = min((t for t in types if weight(t) > 0), key=lambda t: t.variant_id)
+    cp.base.commission_units({fighting: count})
+
+
+def look(game: Game) -> None:
+    """The staff and the supply, with every group where it was last seen. No time
+    passes, so nothing is made."""
+    now, nothing_new = game.conditions.start_time, snapshot(BOOT, SESSION)
+    follow(game, nothing_new, now, GameUpdateEvents())
+    supply(game, nothing_new, now)
+    command(game, nothing_new, now)
+
+
+def new_convoy(game: Game, player: Player = Player.BLUE) -> BattleGroup:
+    """The one that the next look sends; it is in the mission."""
+    known = list(game.war.army.groups)
+    look(game)
+    [group] = [g for g in game.war.army.groups if g not in known]
+    assert group.convoy is not None and group.player is player
+    group.in_mission = True
+    return group
+
+
+def assert_turned(group: BattleGroup, *stops: ControlPoint) -> None:
+    """Its bases, its way and its home are these, and it has no front."""
+    convoy = group.convoy
+    assert convoy is not None
+    assert convoy.stops == stops
+    assert (convoy.origin, convoy.destination) == (stops[0], stops[-1])
+    assert (group.home, group.enemy, group.arrived) == (stops[-1], None, False)
+    assert group.way[0] == stops[0].convoy_route_to(stops[1])[0]
+    assert group.way[-1] == stops[-2].convoy_route_to(stops[-1])[-1]
+    for a, b in zip(stops, stops[1:]):
+        assert all(point in group.way for point in a.convoy_route_to(b))
+
+
+def test_convoy_turns_when_its_base_falls(war: Game) -> None:
+    fulda, fritzlar = base(war, "Fulda"), base(war, "Fritzlar")
+    schweinfurt = base(war, "Schweinfurt")
+    reserve(fulda, 20)
+    reserve(schweinfurt, 30)
+    war.war.army.production[Player.BLUE] = Production(progress=10.0)
+    group = new_convoy(war)
+    assert_turned(group, fritzlar, fulda)
+    road = fulda.convoy_route_to(fritzlar)
+    stand([group], road[1])
+    look(war)
+    there = group.wanted
+
+    apply_entries(war, [taken(1, fulda, by=Player.RED)])
+
+    assert_turned(group, fulda, fritzlar)
+    # Its vehicles are no reserve before it arrives.
+    assert_all_counted(war, {schweinfurt: 30})
+    look(war)
+    assert isinstance(group.wanted, Move) and group.wanted != there
+    end = Point(*group.wanted.points[-1], war.theater.terrain)
+    assert distance_to(road, end) < 1
+    assert end.distance_to_point(road[-1]) < road[1].distance_to_point(road[-1])
+
+    # Taken back, so it arrives in the rear, and Fulda needs its vehicles.
+    apply_entries(war, [taken(2, fulda)])
+    assert_turned(group, fulda, fritzlar)
+    stand([group], road[-1])
+    again = new_convoy(war)
+    assert group not in war.war.army.groups
+    assert_turned(again, fritzlar, fulda)
+    assert len(again.units) == 10
+    assert_all_counted(war, {schweinfurt: 30})
+
+
+def test_convoy_turns_when_its_way_is_cut(war: Game) -> None:
+    merseburg, allstedt = base(war, "Merseburg"), base(war, "Allstedt")
+    obermehler, goal = base(war, "Obermehler"), base(war, "Bindersleben")
+    road = (merseburg.position, obermehler.position)
+    merseburg.create_convoy_route(obermehler, road, ())
+    obermehler.create_convoy_route(merseburg, road[::-1], ())
+    reserve(merseburg, 10)
+    group = new_convoy(war, Player.RED)
+    assert_turned(group, merseburg, allstedt, goal)
+    stand([group], merseburg.convoy_route_to(allstedt)[1])
+
+    apply_entries(war, [taken(1, allstedt)])
+    assert_turned(group, allstedt, merseburg, obermehler, goal)
+    assert_all_counted(war)
+
+    # The new way is cut as well, and it has not come to Merseburg yet.
+    apply_entries(war, [taken(2, obermehler)])
+    assert_turned(group, allstedt, merseburg)
+    assert_all_counted(war)
+
+    # A base that it has passed is none of its business.
+    apply_entries(war, [taken(3, allstedt, by=Player.RED), taken(4, allstedt)])
+    assert_turned(group, allstedt, merseburg)
+    assert_all_counted(war)
+
+
+def test_convoy_turns_back_to_the_last_base(war: Game) -> None:
+    merseburg, allstedt = base(war, "Merseburg"), base(war, "Allstedt")
+    goal = base(war, "Bindersleben")
+    reserve(merseburg, 10)
+    group = new_convoy(war, Player.RED)
+    assert_turned(group, merseburg, allstedt, goal)
+    stand([group], merseburg.convoy_route_to(allstedt)[1])
+
+    apply_entries(war, [taken(1, allstedt)])
+
+    assert_turned(group, allstedt, merseburg)
+    assert_all_counted(war)
+
+
+def test_convoy_is_lost_with_its_bases(war: Game) -> None:
+    merseburg, allstedt = base(war, "Merseburg"), base(war, "Allstedt")
+    obermehler, goal = base(war, "Obermehler"), base(war, "Bindersleben")
+    reserve(allstedt, 10)
+    under_way = new_convoy(war, Player.RED)
+    stand([under_way], allstedt.convoy_route_to(goal)[1])
+    reserve(merseburg, 10)
+    waiting = new_convoy(war, Player.RED)
+    waiting.in_mission = False
+    army, names = war.war.army, war.live.name_map.front_line_units
+
+    apply_entries(war, [taken(1, obermehler), taken(2, allstedt)])
+    assert_turned(under_way, allstedt, goal)
+    assert_turned(waiting, allstedt, merseburg)
+    assert not waiting.in_mission
+    assert_all_counted(war)
+
+    for seq, falls, lost in ((3, merseburg, waiting), (4, goal, under_way)):
+        assert lost in army.groups
+        apply_entries(war, [taken(seq, falls)])
+        assert lost not in army.groups
+        assert not any(u.name in names for u in lost.units)
+        assert_all_counted(war)
+
+
+def test_line_convoy_when_its_base_falls(war: Game) -> None:
+    fallen, goal = base(war, "Bindersleben"), base(war, "Obermehler")
+    # Clear of the road's start.
+    stand(of_home(war, fallen), fallen.position.point_from_heading(0, 5000))
+    first = next(g for g in of_home(war, fallen) if not g.support)
+    apply_entries(war, deaths(1, [first]))
+    reserve(fallen, 10)
+    group = new_convoy(war, Player.RED)
+    convoy = group.convoy
+    assert convoy is not None and convoy.is_to_the_line and group.enemy is not None
+    fleeing = of_home(war, fallen)
+
+    apply_entries(war, [taken(100, fallen)])
+
+    assert all(g.home is goal and g.front is not None for g in fleeing)
+    assert group.way == tuple(fallen.convoy_route_to(goal))
+    assert group.convoy is convoy and not group.arrived
+    assert convoy.is_to_the_line and convoy.stops == (goal,)
+    assert convoy.origin is goal
+    assert_all_counted(war)
+
+    stand(fleeing, goal.position)
+    weakest = min(
+        (g for g in fleeing if g.convoy is None and not g.support),
+        key=lambda g: g.strength,
+    )
+    size = len(weakest.units)
+    units = list(group.units)
+    look(war)
+    assert group not in war.war.army.groups
+    assert weakest.units[size:] == units
+    assert_all_counted(war)
+
+
+def test_stock_follows_the_front(war: Game) -> None:
+    fulda, fallen = base(war, "Fulda"), base(war, "Bindersleben")
+    reserve(fulda, 30)
+    stand(of_home(war, fulda), fallen.position)
+    stand(of_home(war, base(war, "Schweinfurt")), fallen.position)
+    apply_entries(war, [taken(1, fallen)])
+    assert_all_counted(war, {fulda: 30})
+
+    road = fulda.convoy_route_to(fallen)
+    for left in (20, 10, 0):
+        group = new_convoy(war)
+        assert_turned(group, fulda, fallen)
+        assert len(group.units) == 10
+        assert_all_counted(war, {fulda: left})
+        known = len(war.war.army.groups)
+        look(war)
+        assert len(war.war.army.groups) == known, "the road is not clear yet"
+        stand([group], road[1])
 
 
 def test_turn_based_retreat_unchanged(saved_games: Path) -> None:

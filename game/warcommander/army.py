@@ -12,8 +12,9 @@ of the base's reserve; one from there to the line has its front, and joins a bat
 group or becomes one. Neither is a battle group of a front before that (`at_front`).
 
 When a base falls, its groups leave for their side's nearest base (`Army.leave`), and
-the groups that took it move in and get a front (`Army.settle_in`). At every step the
-vehicles that a base's groups have are part of its armor.
+the groups that took it move in and get a front (`Army.settle_in`). A convoy to a base
+turns when one ahead of it falls. At every step the vehicles that a base's groups have
+are part of its armor.
 
 The army is saved with the game. A group therefore names its front by the two bases,
 as front lines come and go with captures. So does the state of a front (`FrontState`),
@@ -382,15 +383,19 @@ class Army:
     def leave(self, game: Game, cp: ControlPoint) -> None:
         """The base falls, and still belongs to its old side: its groups drive to the
         nearest connected base of theirs. Without one they fight on where they are,
-        lost to the army. The base's reserve is lost, too."""
-        bases = [b for b in cp.connected_points if b.captured is cp.captured]
+        lost to the army. The base's reserve is lost, too. Convoys that have the base
+        ahead of them turn, wherever they drive to."""
+        for group in list(self.groups):
+            if group.goes_to_a_base and group.player is cp.captured:
+                self._turn(game, group, cp)
+        # On some maps a base has a road to itself.
+        bases = [
+            b for b in cp.connected_points if b is not cp and b.captured is cp.captured
+        ]
         goal = min(bases, key=lambda b: length_of(cp.convoy_route_to(b)), default=None)
         for group in self._with_home(cp):
             if goal is None:
-                self.groups.remove(group)
-                for unit in group.units:
-                    game.live.name_map.front_line_units.pop(unit.name, None)
-                log.info(f"Army: {group.name} is cut off at {cp.name}")
+                self._lose(game, group, cp)
                 continue
             group.enemy = None
             group.way = _continued(group, cp.convoy_route_to(goal))
@@ -399,6 +404,32 @@ class Army:
             _move_home(game, group, goal)
             log.info(f"Army: {group.name} goes to {goal.name}")
         cp.base.armor.clear()
+
+    def _turn(self, game: Game, group: BattleGroup, fallen: ControlPoint) -> None:
+        """Sends a convoy to a base another way if it has the falling one ahead."""
+        convoy = group.convoy
+        assert convoy is not None
+        if not convoy.has_ahead(fallen):
+            return
+        stops = convoy.stops_without(fallen)
+        if stops is None:
+            self._lose(game, group, fallen)
+            return
+        convoy.stops = stops
+        group.way = convoy.way
+        begin_anew(group)
+        if stops[-1] is not group.home:
+            _move_home(game, group, stops[-1])
+        log.info(f"Army: {group.name} turns and goes to {group.home.name}")
+
+    def _lose(self, game: Game, group: BattleGroup, cp: ControlPoint) -> None:
+        """The group is cut off as the base falls: neither the army nor its home has it
+        any more."""
+        self.groups.remove(group)
+        group.home.base.commit_losses(Counter(u.unit_type for u in group.units))
+        for unit in group.units:
+            game.live.name_map.front_line_units.pop(unit.name, None)
+        log.info(f"Army: {group.name} is cut off at {cp.name}")
 
     def settle_in(
         self, game: Game, captured: Sequence[ControlPoint]
@@ -572,6 +603,8 @@ def _move_home(game: Game, group: BattleGroup, to: ControlPoint) -> None:
     group.home.base.commit_losses(vehicles)
     to.base.commission_units(vehicles)
     group.home = to
+    if group.convoy is not None and group.convoy.is_to_the_line:
+        group.convoy.stops = (to,)
     game.live.name_map.set_home((u.name for u in group.units), to)
 
 

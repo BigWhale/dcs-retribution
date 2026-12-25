@@ -15,6 +15,9 @@ its fronts.
 A convoy is a `BattleGroup`. Its vehicles count in the armor of its `home` from the
 start: the base it drives to, or for one to the line the base it leaves. It is made with
 its starting place, and does nothing until it is in the mission (`in_mission`).
+
+When a base falls that a convoy drives to or has yet to pass, it turns at once
+(`SupplyConvoy.stops_without`, called by `Army.leave`).
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from heapq import heappop, heappush
-from itertools import count as count_up
+from itertools import count as count_up, pairwise
 from typing import Optional, TYPE_CHECKING
 
 from dcs.mapping import Point
@@ -54,7 +57,7 @@ from game.warcommander.army import (
 from game.warcommander.industry import fronts, note_start, pace
 from game.warcommander.staff import ARRIVED_WITHIN
 from game.warcommander.tactics import odds_of, weight
-from game.warcommander.ways import point_at, THERE_WITHIN
+from game.warcommander.ways import distance_to, point_at, rest_of, THERE_WITHIN
 
 if TYPE_CHECKING:
     from game import Game
@@ -93,10 +96,10 @@ class SupplyConvoy(Convoy):
         # Not a transport of a turn: it has no transfers, and its number is the army's.
         MissionTarget.__init__(self, group.name, start)
         self.group = group
-        #: The bases from its source to the one it drives to, both included; for one
-        #: to the line only the base it leaves.
+        #: The bases of its way, the first and the last included: at the start from its
+        #: source to its home. One that turned round has the base it drove towards as
+        #: the first. For one to the line only its home.
         self.stops = stops
-        self.origin = stops[0]
         self.transfers = []
         #: Where the row began that it formed up in.
         self.start = start
@@ -106,8 +109,17 @@ class SupplyConvoy(Convoy):
         return len(self.stops) == 1
 
     @property
+    def origin(self) -> ControlPoint:  # type: ignore[override]
+        return self.stops[0]
+
+    @property
     def destination(self) -> ControlPoint:  # type: ignore[override]
         return self.group.home
+
+    @property
+    def way(self) -> tuple[Point, ...]:
+        """All of the roads between its stops, for one to a base."""
+        return _way_along(self.stops)
 
     @property
     def route_start(self) -> Point:
@@ -143,6 +155,68 @@ class SupplyConvoy(Convoy):
         if self.is_to_the_line:
             return f"In a convoy from {self.origin} to the front"
         return super().description()
+
+    def has_ahead(self, base: ControlPoint) -> bool:
+        """Whether it has yet to come to the base; for one to a base."""
+        return base in self.stops[self._road() + 1 :]
+
+    def stops_without(self, fallen: ControlPoint) -> Optional[tuple[ControlPoint, ...]]:
+        """The bases of its new way when one ahead of it falls, which still belongs to
+        its side; for one to a base. The first two are those of the road it is on.
+
+        By own roads it goes on to its home, or when that falls to the nearest own base
+        connected to it that they lead to; else back to the last base it passed. Between
+        two lost bases it goes on through the falling one to the nearest own base
+        connected to that, as its battle groups do. None without any."""
+
+        def is_own(cp: ControlPoint) -> bool:
+            return cp is not fallen and cp.captured is self.group.player
+
+        left = self.stops[self._road() :]
+        behind, ahead = left[:2]
+        turns = ((ahead, behind), (behind, ahead))
+        roads = fallen.convoy_routes
+        connected = sorted(
+            (cp for cp, road in roads.items() if is_own(cp) and len(road) > 1),
+            key=lambda cp: length_of(roads[cp]),
+        )
+        home = self.group.home
+        for goal in connected if home is fallen else [home]:
+            ways = {stops[0]: stops for stops in _ways_to(goal, without=fallen)}
+            routes = [
+                (first, *ways[then])
+                for first, then in turns
+                # One that comes back over this road is no better than the other turn.
+                if then in ways and ways[then][1:2] != (first,)
+            ]
+            if routes:
+                return min(routes, key=self._left_of)
+        for first, then in turns:
+            if is_own(then):
+                return first, then
+        if not connected:
+            return None
+        goal = connected[0]
+        if goal in left[: left.index(fallen)]:
+            return left[: left.index(goal) + 1]
+        return *left[: left.index(fallen) + 1], goal
+
+    def _road(self) -> int:
+        """Which of the roads between its stops it is on; at a base the one that leaves
+        it."""
+        place = self.group.place
+        if place is None:
+            return 0
+        distances = [
+            distance_to(a.convoy_route_to(b), place) for a, b in pairwise(self.stops)
+        ]
+        nearest = min(distances)
+        return max(i for i, distance in enumerate(distances) if distance == nearest)
+
+    def _left_of(self, stops: Sequence[ControlPoint]) -> float:
+        """How far it has to drive to the last of the bases from where it is."""
+        way, place = _way_along(stops), self.group.place
+        return length_of(way if place is None else rest_of(way, place))
 
 
 @dataclass
@@ -518,14 +592,16 @@ def _nearest(
     )
 
 
-def _ways_to(base: ControlPoint) -> Iterator[tuple[ControlPoint, ...]]:
+def _ways_to(
+    base: ControlPoint, without: Optional[ControlPoint] = None
+) -> Iterator[tuple[ControlPoint, ...]]:
     """The shortest way to the base from each own base that has one over own bases, the
-    nearest first. A road without points is none."""
+    nearest first, all without that one. A road without points is none."""
     order = count_up()
     ways: list[tuple[float, int, tuple[ControlPoint, ...]]] = [
         (0.0, next(order), (base,))
     ]
-    seen: set[ControlPoint] = set()
+    seen = {without}
     while ways:
         length, _, stops = heappop(ways)
         first = stops[0]
@@ -540,6 +616,7 @@ def _ways_to(base: ControlPoint) -> Iterator[tuple[ControlPoint, ...]]:
 
 
 def _way_along(stops: Sequence[ControlPoint]) -> tuple[Point, ...]:
+    """The roads from each of the bases to the next, as one."""
     way: list[Point] = []
     for a, b in zip(stops, stops[1:]):
         road = a.convoy_route_to(b)
