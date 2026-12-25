@@ -257,9 +257,10 @@ class LiveRecord:
         #: The mission's planes in the air, and those landed until they have parked, by
         #: their names (`taxiin.follow_landings`).
         self.arrivals: dict[str, Arrival] = {}
-        #: Airfields whose runway this mission destroyed (an airfield's
-        #: death): the launcher starts no flight on the ground there.
-        self.cratered: set[str] = set()
+        #: Airfields whose runway this mission destroyed (an airfield's death)
+        #: -> the mission time until which it is closed
+        #: (`flightstatus.runway_destroyed`).
+        self.cratered: dict[str, datetime] = {}
         #: Units of `name_map` a capture deleted from the campaign: their groups
         #: are to leave the mission too (`game.companionlink.captures`).
         self.deleted_units: set[str] = set()

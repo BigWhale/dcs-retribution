@@ -468,7 +468,7 @@ class Squadron:
             and not self.aircraft.helicopter
             and runway_destroyed(self.coalition.game, self.location)
         ):
-            # Its flights would be held for the rest of the running mission. Aircraft
+            # Its flights would be held until the runway is repaired. Aircraft
             # bought for later turns are not affected.
             return False
         if not self.can_auto_assign(task):

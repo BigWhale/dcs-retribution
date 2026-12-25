@@ -55,7 +55,8 @@ there all on the field's point in the air, where they collided). Each tick
 logs a held flight whose start has passed, once per flight and mission, and
 hands it over (`held`) for the ATO to show it unable to take off. Launch now
 refuses a held flight with the reason (`launch_failed`), without failing it:
-after Continue the runway is whole again, and it is overdue like any other.
+once DCS has repaired the runway, or after Continue, it is due or overdue like any
+other.
 
 A flight that is to start on stands waits while a landed plane still taxies in at its
 field (`taxiin.waits`). It is noted (`Flight.waited`), so it is due as soon as the field

@@ -15,7 +15,20 @@ names one (`game.live.killers`). Names the map does not know
 a turn's script records every dead unit, each death with a position and a
 type that is not a crash model leaves one, once per name. An airfield's death
 (its runway destroyed) damages no runway, which is a turn's; it is kept in
-`game.live.cratered` for this mission, so no flight starts on the ground there.
+`game.live.cratered` for this mission, so no plane starts there for
+`RUNWAY_REPAIR` after its newest death: DCS repairs the runway by then, and tells
+nobody.
+
+A `repaired` entry says that a building or a site's launcher stands again. Its unit
+lives again (`TheaterUnit.revive`), and its name is not counted dead any more, so it
+can be lost once more. Within a batch the order of the entries holds: a death repaired
+later in it is no loss of the batch, a death after the repair is. A building on the
+rubble of a map building is a static of its own (`REBUILT`) and counts as the
+target's building, which a later mission has again in its place, so it leaves no
+wreck. A vehicle that was dead when the running mission was written is not in the name
+map; its repair adds it. Repairs of what Retribution does not have, or what a capture
+deleted from it, change nothing.
+
 After a capture the ground war is planned again (`plan_ground_war`): each
 launch generates the whole mission, front lines too, and the capture made new
 ones; the running mission has nothing of it. The units it deleted are noted for removal
@@ -35,7 +48,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Iterable, Optional, Sequence, TYPE_CHECKING, Union
+from typing import Iterable, Optional, Sequence, TYPE_CHECKING, Union, cast
+
+from dcs.unit import Unit
 
 from game.ato.flight import Flight
 from game.companionlink.captures import is_deleted, units_at
@@ -49,8 +64,8 @@ from game.ground_forces.ai_ground_planner import plan_ground_war
 from game.sim.gameupdateevents import GameUpdateEvents
 from game.sim.missionresultsprocessor import MissionResultsProcessor
 from game.squadrons import Squadron
-from game.theater import Airfield, Carrier, ControlPoint, Lha, OffMapSpawn
-from game.unitmap import FlyingUnit
+from game.theater import Airfield, Carrier, ControlPoint, Lha, OffMapSpawn, TheaterUnit
+from game.unitmap import FlyingUnit, TheaterUnitMapping
 
 if TYPE_CHECKING:
     from game import Game
@@ -62,8 +77,16 @@ DEATHS = frozenset({"dead", "unit_lost", "crash", "pilot_dead", "ejection"})
 #: Retribution's mission script filters its `destroyed_objects_positions`).
 CRASH_MODELS = ("_CRASH", "GENERIC_CRASH_MODEL")
 
+#: How a building that stands on the rubble of a map building is named: this and
+#: the name of the target's zone.
+REBUILT = "Rebuilt "
+
 #: Mission time from a flight's end until its landed aircraft are free again.
 TURNAROUND = timedelta(minutes=30)
+
+#: Mission time from a runway's destruction until DCS has repaired it (measured on
+#: lake on 2026-12-25; no event tells of it, nor does the airfield's life).
+RUNWAY_REPAIR = timedelta(minutes=60)
 
 #: Control points Retribution cannot capture.
 UNCAPTURABLE = (Carrier, Lha, OffMapSpawn)
@@ -84,12 +107,15 @@ class LiveBatch:
     #: Squadrons that lost an aircraft or have a finished or stranded flight;
     #: after a capture all of them, since a retreat costs aircraft too.
     squadrons: set[Squadron]
-    #: A unit of an air-defence ground object died, or a base was captured.
+    #: A unit of an air-defence ground object died or was repaired, or a base was
+    #: captured.
     threat_changed: bool
     events: GameUpdateEvents
     #: When each finished flight ended, by the mission's clock; without those
     #: whose time is not known.
     finished_at: dict[Flight, datetime] = field(default_factory=dict)
+    #: Names repaired in this batch and alive at its end, as `dead` has them.
+    revived: list[str] = field(default_factory=list)
 
 
 def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
@@ -103,6 +129,9 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
     # Aircraft dead or landed in this batch, and the model time of it.
     touched: dict[str, Optional[float]] = {}
     unknown_dead: set[str] = set()  # names the map does not know, dead here
+    revived: list[str] = []
+    aa_repaired = False
+    events = GameUpdateEvents()
     for e in sorted(entries, key=lambda e: e.seq):
         if e.kind == "land":
             if e.unit is not None:
@@ -117,14 +146,33 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
             capture = _capture(game, e)
             if capture is not None:
                 captures.append(capture)
+        elif e.kind == "repaired":
+            repaired = _repaired(game, e)
+            if repaired is None:
+                continue
+            back, unit = repaired
+            if back not in record.dead and unit.alive:
+                continue
+            record.dead.discard(back)
+            record.killers.pop(back, None)
+            if back in dead:
+                # Not applied yet, so there is nothing to take back.
+                dead.remove(back)
+            if not unit.alive:
+                unit.revive(events)
+                aa_repaired |= unit.ground_object.has_aa
+            revived.append(back)
         else:
             lost = _lost(e, record)
             if lost is None:
                 continue
             if lost.name in name_map.airfields:
-                # Its runway is destroyed: no ground start there in this
-                # mission. The game's runway damage is still a turn's.
-                record.cratered.add(lost.name)
+                # Its runway is destroyed: no plane starts there until DCS has
+                # repaired it. The game's runway damage is still a turn's.
+                hit_at = _mission_time(game, [e.model_time])
+                record.cratered[lost.name] = (
+                    datetime.max if hit_at is None else hit_at + RUNWAY_REPAIR
+                )
             name = _known_name(name_map, lost, e.pos)
             if name is None:
                 # Not the campaign's, but its wreck is recorded as a turn's
@@ -139,9 +187,13 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
             else:
                 record.dead.add(name)
                 dead.append(name)
+                if name in revived:
+                    revived.remove(name)
                 _note_killer(record, e, name)
                 if name in name_map.aircraft:
                     touched[name] = e.model_time
+            if name is not None and name != lost.name and lost.category == "static":
+                continue  # a building on rubble (`REBUILT`)
             if e.pos is not None and lost.type and not _crash_model(lost.type):
                 wrecks.append(
                     {
@@ -153,7 +205,6 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
                     }
                 )
 
-    events = GameUpdateEvents()
     debriefing = Debriefing(
         {
             "mission_ended": False,
@@ -183,9 +234,13 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
             if f.flight_type is package.primary_task
         ):
             package.stranded_at = flight.departure.name
-    threat_changed = bool(captured) or any(
-        loss.theater_unit.ground_object.has_aa
-        for loss in debriefing.ground_object_losses
+    threat_changed = (
+        bool(captured)
+        or aa_repaired
+        or any(
+            loss.theater_unit.ground_object.has_aa
+            for loss in debriefing.ground_object_losses
+        )
     )
     squadrons = {loss.flight.squadron for loss in debriefing.air_losses.losses}
 
@@ -219,6 +274,7 @@ def apply_entries(game: Game, entries: Sequence[LogEntry]) -> LiveBatch:
         threat_changed=threat_changed,
         events=events,
         finished_at=finished_at,
+        revived=revived,
     )
 
 
@@ -284,15 +340,52 @@ def _note_killer(record: LiveRecord, e: LogEntry, name: str) -> None:
         record.killers.setdefault(name, e.unit.name)
 
 
+def _repaired(game: Game, e: LogEntry) -> Optional[tuple[str, TheaterUnit]]:
+    """The unit a `repaired` entry brought back, and the name the map knows it by;
+    None when Retribution does not have it (any more)."""
+    if e.unit is None:
+        return None
+    name_map = game.live.name_map
+    name = _known_name(name_map, e.unit, e.pos)
+    unit: Optional[TheaterUnit] = None
+    if name is None:
+        name = e.unit.name
+        unit = _not_in_mission(game, name)
+        if unit is not None:
+            name_map.theater_objects[name] = TheaterUnitMapping(unit, cast(Unit, None))
+    elif name in name_map.theater_objects:
+        unit = name_map.theater_objects[name].theater_unit
+    elif name in name_map.scenery_objects:
+        unit = name_map.scenery_objects[name].ground_unit
+    if unit is None or is_deleted(unit):
+        return None
+    return name, unit
+
+
+def _not_in_mission(game: Game, name: str) -> Optional[TheaterUnit]:
+    """The dead vehicle of this name: a mission is written without the dead ones, so
+    its name map does not have it."""
+    for tgo in game.theater.ground_objects:
+        for unit in tgo.units:
+            if unit.is_vehicle and not unit.alive and unit.unit_name == name:
+                return unit
+    return None
+
+
 def _known_name(
     name_map: LiveUnitMap, ref: LogRef, pos: Optional[LogPos]
 ) -> Optional[str]:
     """The name the map knows a lost unit by: a scenery object by the zone
-    that holds its position, anything else by its own name. Airfields are
-    left out: runway damage is a turn's."""
+    that holds its position, a building on its rubble by the zone it is named
+    after, anything else by its own name. Airfields are left out: runway damage is
+    a turn's."""
     if ref.category == "scenery":
         return name_map.scenery_at(pos.x, pos.y) if pos is not None else None
     name = ref.name
+    if ref.category == "static" and name.startswith(REBUILT):
+        zone = name.removeprefix(REBUILT)
+        if zone in name_map.scenery_objects:
+            return zone
     if (
         name in name_map.aircraft
         or name in name_map.front_line_units

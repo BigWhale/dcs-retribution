@@ -6,6 +6,7 @@ Khaimah, supplied by sea, against red's Al Minhad AFB, supplied by road.
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -201,7 +202,7 @@ def test_no_planes_from_a_destroyed_runway(saved_games: Path) -> None:
 
     assert helicopters_chosen(this_turn=True) == {True, False}
 
-    game.live.cratered.add(airfield.name)
+    game.live.cratered[airfield.name] = datetime.max
 
     assert helicopters_chosen(this_turn=True) == {True}
     # Aircraft bought for later turns still go there.

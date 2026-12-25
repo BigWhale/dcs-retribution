@@ -443,7 +443,7 @@ def test_attack_on_a_runway_with_few_aircraft_left(war: Watching, hit: bool) -> 
 
     game.settings.oca_target_autoplanner_min_aircraft_count = 1000
     if hit:
-        game.live.cratered.add(need.target.name)
+        game.live.cratered[need.target.name] = datetime.max
     war.log("land", "A-1", "A-2")
 
     outcome = "destroyed" if hit else "not destroyed"

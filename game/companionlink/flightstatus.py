@@ -5,9 +5,10 @@ A plane leaving an airfield whose runway the running mission destroyed
 (`game.live.cratered`, an airfield's death) is held: it is not launched,
 whatever its start type (In flight included: its aircraft are based at the
 closed field), it is never due nor overdue, and from its start time on its
-status is `UNABLE_TO_TAKE_OFF` for the rest of that mission. Helicopters are
-never held. A new mission of the campaign (Continue) empties `cratered`, so the
-flight is no longer held, and overdue like any other.
+status is `UNABLE_TO_TAKE_OFF`. Helicopters are never held. DCS repairs the runway
+after an hour (`livelosses.RUNWAY_REPAIR`), and a new mission of the campaign
+(Continue) empties `cratered`: the flight is no longer held then, and due or overdue
+like any other.
 
 A flight that is to start on stands of an airfield waits while a landed plane still
 taxies in there (`game.companionlink.taxiin`): `WAITING_FOR_LANDED`, from its start on.
@@ -57,6 +58,7 @@ from game.ato.flightplans.patrolling import PatrollingFlightPlan
 from game.ato.flighttype import FlightType
 from game.ato.flightwaypointtype import FlightWaypointType
 from game.ato.starttype import StartType
+from game.companionlink.livestate import LiveStateContext
 from game.companionlink.snapshot import oldest_read
 from game.companionlink.taxiin import MOVED_M, field_at, waits
 from game.theater.controlpoint import Airfield, ControlPoint
@@ -95,11 +97,16 @@ class FlightStatus(Enum):
 
 
 def runway_destroyed(game: Game, control_point: ControlPoint) -> bool:
-    """Whether the control point is an airfield whose runway the running
-    mission destroyed."""
-    return (
-        isinstance(control_point, Airfield) and control_point.name in game.live.cratered
-    )
+    """Whether the control point is an airfield whose runway the running mission
+    destroyed and DCS has not repaired yet, by the mission's clock; without a time
+    it counts as closed."""
+    if not isinstance(control_point, Airfield):
+        return False
+    closed_until = game.live.cratered.get(control_point.name)
+    if closed_until is None:
+        return False
+    now = LiveStateContext.clock().now()
+    return now is None or now < closed_until
 
 
 def held(game: Game, flight: Flight) -> bool:

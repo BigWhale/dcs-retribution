@@ -7,6 +7,8 @@ random, so they are told apart by their bases.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from game.game import Game
 from game.sim import GameUpdateEvents
 from game.squadrons import Squadron
@@ -138,7 +140,7 @@ def test_switched_off(game: Game) -> None:
 def test_closed_base_is_passed_over(game: Game) -> None:
     lose(squadron(game, KISH), 10)
     lose(squadron(game, BANDAR), 1)
-    game.live.cratered.add(KISH)
+    game.live.cratered[KISH] = datetime.max
     supply(game, 0)
     assert supply(game, 8) == [BANDAR]
     assert supply(game, 60) == []

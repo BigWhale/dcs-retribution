@@ -23,7 +23,7 @@ import subprocess
 import sys
 import uuid as uuidlib
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator, cast
@@ -43,8 +43,14 @@ from game.ato.starttype import StartType
 from game.companionlink.commands import SpawnInfo, SpawnsView
 from game.companionlink.eventlog import EventBatch, LogEntry, LogPos, LogRef
 from game.companionlink.flightspawn import generate_flight_table
+from game.companionlink.flightstatus import held
 from game.companionlink.linkstatus import LinkStatus
-from game.companionlink.livelosses import apply_entries, finish_flight, settle
+from game.companionlink.livelosses import (
+    REBUILT,
+    apply_entries,
+    finish_flight,
+    settle,
+)
 from game.companionlink.liverecord import (
     MARKER_PREFIX,
     LiveRecord,
@@ -1411,6 +1417,219 @@ def test_scenery_death_by_position(live: Live) -> None:
 
     assert (alive, scenery.alive) == (True, False)
     assert batch.dead == [zone.name]
+
+
+def anti_air_unit(game: Game) -> tuple[str, TheaterUnit]:
+    """A living vehicle of an air-defence site."""
+    return next(
+        (n, u)
+        for n, u in tgo_units(game)
+        if u.alive and u.is_vehicle and u.is_anti_air and u.ground_object.is_iads
+    )
+
+
+def lives(unit: TheaterUnit) -> bool:
+    return unit.alive  # a call, so that mypy does not take it for unchanged
+
+
+def test_repaired_unit_lives(live: Live) -> None:
+    game = live.game
+    name, unit = anti_air_unit(game)
+    site = unit.ground_object
+    reach = site.max_threat_range()
+    alive = site.alive_unit_count
+    apply_entries(game, [log(1, "kill", "Enemy 1-1", name)])
+    assert not lives(unit) and name in game.live.killers
+
+    batch = apply_entries(game, [log(2, "repaired", name, category="ground")])
+
+    assert lives(unit)
+    assert name not in game.live.dead and name not in game.live.killers
+    assert batch.revived == [name] and batch.dead == []
+    assert batch.threat_changed
+    assert site in batch.events.updated_tgos
+    assert (site.max_threat_range(), site.alive_unit_count) == (reach, alive)
+
+    batch = apply_entries(game, [log(3, "dead", name, category="ground")])
+
+    assert not lives(unit)
+    assert batch.dead == [name] and batch.revived == []
+
+
+def test_repaired_and_destroyed_in_one_batch(live: Live) -> None:
+    game = live.game
+    name, unit = anti_air_unit(game)
+
+    batch = apply_entries(
+        game,
+        [
+            log(1, "kill", "Enemy 1-1", name),
+            log(2, "repaired", name, category="ground"),
+            log(3, "kill", "Enemy 2-1", name),
+        ],
+    )
+
+    assert not lives(unit)
+    assert batch.dead == [name] and batch.revived == []
+    assert game.live.dead == {name}
+    assert game.live.killers == {name: "Enemy 2-1"}
+
+    # The unit was dead before the batch, and is at its end.
+    batch = apply_entries(
+        game,
+        [
+            log(4, "repaired", name, category="ground"),
+            log(5, "dead", name, category="ground"),
+        ],
+    )
+
+    assert not lives(unit)
+    assert batch.dead == [name] and batch.revived == []
+    assert game.live.killers == {}
+
+
+def test_death_and_repair_in_one_batch(live: Live) -> None:
+    game = live.game
+    name, unit = anti_air_unit(game)
+
+    batch = apply_entries(
+        game,
+        [
+            log(1, "kill", "Enemy 1-1", name),
+            log(2, "repaired", name, category="ground"),
+        ],
+    )
+
+    assert lives(unit)
+    assert batch.dead == [] and batch.revived == [name]
+    assert game.live.dead == set() and game.live.killers == {}
+
+    # Dead before the batch, back, dead and back again.
+    apply_entries(game, [log(3, "dead", name)])
+    batch = apply_entries(
+        game,
+        [
+            log(4, "repaired", name),
+            log(5, "dead", name),
+            log(6, "repaired", name),
+        ],
+    )
+
+    assert lives(unit)
+    assert batch.dead == [] and batch.revived == [name]
+
+
+def test_repair_of_a_unit_the_mission_was_written_without(
+    live: Live, tmp_path: Path
+) -> None:
+    """A launcher dead when Continue writes the next mission is not in it, nor in
+    its name map; repaired there, it lives, and can be lost again."""
+    game = live.game
+    name, unit = anti_air_unit(game)
+    apply_entries(game, [log(1, "dead", name)])
+    uuid = game.live.new_marker()
+    sim = generate_starting_mission(game, tmp_path)
+    assert sim.unit_map is not None
+    game.live.written(LiveUnitMap.from_generation(sim.unit_map, game))
+    game.live.decide(snapshot(BOOT, 2, MARKER_PREFIX + uuid))
+    assert name not in game.live.name_map.theater_objects
+
+    batch = apply_entries(game, [log(2, "repaired", name, category="ground")])
+
+    assert lives(unit) and batch.revived == [name]
+
+    batch = apply_entries(game, [log(3, "dead", name, category="ground")])
+
+    assert not lives(unit) and batch.dead == [name]
+
+
+def test_building_on_rubble(live: Live) -> None:
+    game = live.game
+    zone = isolated_circle(game)
+    scenery = game.live.name_map.scenery_objects[zone.name].ground_unit
+    pos = LogPos(zone.x, zone.y, 0)
+    apply_entries(game, [log(1, "dead", "123456", category="scenery", pos=pos)])
+    assert not lives(scenery)
+    static = REBUILT + zone.name
+    wrecks = list(game.get_destroyed_units())
+
+    batch = apply_entries(game, [log(2, "repaired", static, category="static")])
+
+    assert lives(scenery)
+    assert batch.revived == [zone.name] and game.live.dead == set()
+
+    batch = apply_entries(
+        game,
+        [log(3, "dead", static, category="static", type="Tech combine", pos=pos)],
+    )
+
+    assert not lives(scenery)
+    assert batch.dead == [zone.name]
+    # A later mission has the map's building there, so no wreck of this one.
+    assert game.get_destroyed_units() == wrecks
+
+
+def test_repair_of_what_a_capture_deleted(live: Live) -> None:
+    game = live.game
+    name, unit = anti_air_unit(game)
+    apply_entries(game, [log(1, "dead", name)])
+    unit.ground_object.clear()  # as a capture does
+
+    batch = apply_entries(
+        game,
+        [
+            log(2, "repaired", name, category="ground"),
+            log(3, "repaired", "Stranger 1-1", category="ground"),
+            log(4, "repaired", REBUILT + "no such zone", category="static"),
+            log(5, "repaired"),
+        ],
+    )
+
+    assert not lives(unit)
+    assert game.live.dead == {name}
+    assert batch.revived == [] and not batch.threat_changed
+    assert not batch.events.updated_tgos
+
+
+@pytest.mark.usefixtures("mission_clock")
+def test_runway_closed_for_an_hour(live: Live, tmp_path: Path) -> None:
+    """DCS repairs a runway an hour after its last destruction, and tells nobody."""
+    live.flight.launched = False
+    field = live.flight.departure.name
+
+    def held_at(game: Game, minute: float) -> bool:
+        sample = replace(
+            snapshot(BOOT, SESSION),
+            model_time=60 * minute,
+            abs_time=datetime(2015, 6, 1, 8, 0) + timedelta(minutes=minute),
+            packed=b"-",
+        )
+        LiveStateContext.clock().update(sample, 0.0)
+        LiveStateContext.clock().hold(0.0)
+        game.live.keep(sample)
+        [flight] = [f for f in ato_flights(game, Player.BLUE) if f.id == live.flight.id]
+        return held(game, flight)
+
+    def destroyed(seq: int, minute: float) -> LogEntry:
+        return replace(log(seq, "dead", field), model_time=60 * minute)
+
+    # Read five minutes late: the hour counts from the death.
+    assert not held_at(live.game, 15)
+    apply_entries(live.game, [destroyed(1, 10)])
+    assert held_at(live.game, 69)
+    assert not held_at(live.game, 70)
+
+    # Destroyed again after the repair, and once more before the next one.
+    apply_entries(live.game, [destroyed(2, 70)])
+    assert held_at(live.game, 100)
+    apply_entries(live.game, [destroyed(3, 100)])
+    assert held_at(live.game, 159)
+
+    game = save_and_load(live.game, tmp_path / "live.retribution")
+    LiveStateContext.set(None)
+    assert held(game, live.flight)  # no time known
+    assert held_at(game, 159.5)
+    assert not held_at(game, 160)
 
 
 def plan_red(game: Game, squadron: Squadron) -> Flight:

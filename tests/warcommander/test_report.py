@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -324,7 +325,7 @@ def test_replacements(game: Game) -> None:
         f"{fighters.aircraft.display_name} at Bandar Abbas Intl about "
         f"{clock(game, 7.5):%H:%M}"
     ]
-    game.live.cratered.add("Bandar Abbas Intl")
+    game.live.cratered["Bandar Abbas Intl"] = datetime.max
     assert told() == [
         "  8 an hour, 2 of 2 factories work | 3 aircraft missing | next: none, "
         "their bases are closed, lost or full"

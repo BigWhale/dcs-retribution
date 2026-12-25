@@ -335,7 +335,7 @@ def test_cratered_field_is_no_runway_need(wargames: Game) -> None:
     cratered, damaged = fields[:2]
     assert isinstance(cratered, Airfield) and isinstance(damaged, Airfield)
 
-    wargames.live.cratered.add(cratered.name)
+    wargames.live.cratered[cratered.name] = datetime.max
     damaged.damage_runway()
 
     assert targets(needs(wargames), NeedKind.RUNWAY) == fields[2:]

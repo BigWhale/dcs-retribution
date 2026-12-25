@@ -746,7 +746,7 @@ def test_held_flight_overdue_after_new_mission(
     next_mission.set()
     w.wait_for(lambda: bool(overdue))
 
-    assert game.live.cratered == set()
+    assert game.live.cratered == {}
     assert overdue[0] == [flight]
     assert commands.requests == []
 
