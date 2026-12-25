@@ -3,19 +3,34 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from datetime import datetime, timedelta
+from itertools import combinations
 from pathlib import Path
-from typing import Mapping, Sequence
+from typing import Mapping, Optional, Sequence
 
 import pytest
+from dcs.mapping import Point
+from dcs.vehicles import vehicle_map
+from shapely.geometry import LineString, Point as XY
 
 from game.companionlink.snapshot import LiveSnapshot, LiveUnit
+from game.data.units import UnitClass
+from game.dcs.groundunittype import GroundUnitType
 from game.game import Game
 from game.sim import GameUpdateEvents
 from game.theater import FrontLine
 from game.theater.player import Player
-from game.warcommander.army import BattleGroup, FrontState, Tactic
-from game.warcommander.staff import follow
+from game.warcommander.army import (
+    ArmyUnit,
+    BattleGroup,
+    Fire,
+    FrontState,
+    GroupOrder,
+    Move,
+    Tactic,
+)
+from game.warcommander.staff import command, follow
 from game.warcommander.ways import point_at
 from tests.conftest import new_game, save_and_load
 
@@ -46,32 +61,38 @@ def side_of(game: Game, player: Player) -> list[str]:
     return [g.name for g in game.war.army.at_front(the_front(game), player)]
 
 
-def seen(game: Game, places: Mapping[str, float]) -> LiveSnapshot:
-    """A snapshot with the units of these groups, each group at one place of its
-    front's route, in metres from blue's base."""
-    units = []
-    for name, progress in places.items():
+def live_unit(name: str, group: str, dcs_type: str, side: int, at: Point) -> LiveUnit:
+    return LiveUnit(
+        name=name,
+        group=group,
+        category="ground",
+        type=dcs_type,
+        side=side,
+        x=at.x,
+        y=at.y,
+        alt=0,
+        heading=0,
+        speed=0,
+        in_air=False,
+        player=None,
+    )
+
+
+def seen(
+    game: Game, places: Mapping[str, float | Point], others: Sequence[LiveUnit] = ()
+) -> LiveSnapshot:
+    """A snapshot with the units of these groups, each group at one place: of its
+    front's route, in metres from blue's base, or anywhere. And with other units."""
+    units = list(others)
+    for name, place in places.items():
         group = group_of(game, name)
-        assert group.front is not None
-        at = point_at(group.front, progress)
+        if not isinstance(place, Point):
+            assert group.front is not None
+            place = point_at(group.front, place)
         side = 2 if group.player.is_blue else 1
         for unit in group.units:
-            units.append(
-                LiveUnit(
-                    name=unit.name,
-                    group=unit.dcs_group,
-                    category="ground",
-                    type=unit.unit_type.dcs_unit_type.id,
-                    side=side,
-                    x=at.x,
-                    y=at.y,
-                    alt=0,
-                    heading=0,
-                    speed=0,
-                    in_air=False,
-                    player=None,
-                )
-            )
+            dcs_type = unit.unit_type.dcs_unit_type.id
+            units.append(live_unit(unit.name, unit.dcs_group, dcs_type, side, place))
     return LiveSnapshot(0, "b1", 1, 0, tuple(units), 0)
 
 
@@ -255,3 +276,481 @@ def test_turn_based_line_unchanged(saved_games: Path) -> None:
         front.update_position()
         assert front.blue_route_progress == pytest.approx(line)
         assert line_km(game) == pytest.approx(line / KM)
+
+
+# The tactics.
+
+BLUE_AT, RED_AT = [40, 40, 40], [50, 50, 50]
+
+
+def the_type(unit_class: UnitClass) -> GroundUnitType:
+    return next(
+        t
+        for dcs_type in GroundUnitType.each_dcs_type()
+        for t in GroundUnitType.for_dcs_type(dcs_type)
+        if t.unit_class is unit_class
+    )
+
+
+def tanks(game: Game, *counts: int, player: Player) -> list[str]:
+    """Gives the side's battle groups of the front that many tanks each, and takes
+    those away that get none. The names of the others."""
+    names = side_of(game, player)
+    for name, count in zip(names, counts, strict=True):
+        group_of(game, name).units = [
+            ArmyUnit(f"{name}-{i}", the_type(UnitClass.TANK), name)
+            for i in range(count)
+        ]
+    game.war.army.groups = [g for g in game.war.army.groups if g.units]
+    return [n for n, count in zip(names, counts) if count]
+
+
+def even_tanks(game: Game) -> None:
+    for player in (Player.BLUE, Player.RED):
+        tanks(game, 10, 10, 10, player=player)
+
+
+def check(
+    game: Game,
+    places: Mapping[str, float | Point],
+    minute: float = 0,
+    others: Sequence[LiveUnit] = (),
+) -> dict[str, Optional[GroupOrder]]:
+    """The staff's look and its commands at that minute; every group's order."""
+    snapshot = seen(game, places, others)
+    now = start_of(game) + timedelta(minutes=minute)
+    follow(game, snapshot, now, GameUpdateEvents())
+    command(game, snapshot, now)
+    return {g.name: g.wanted for g in game.war.army.groups if g.name in places}
+
+
+def tactics_of(game: Game, player: Player) -> list[str]:
+    return [group_of(game, n).tactic.name for n in side_of(game, player)]
+
+
+def end_of(game: Game, order: Optional[GroupOrder]) -> Point:
+    assert isinstance(order, Move)
+    return Point(*order.points[-1], game.theater.terrain)
+
+
+def km_apart(a: Point, b: Point) -> float:
+    return a.distance_to_point(b) / KM
+
+
+def beside_road(game: Game, km: float, offset_km: float) -> Point:
+    """The point off the straight line through the road there."""
+    front = the_front(game)
+    here = point_at(front, km * KM)
+    heading = here.heading_between_point(point_at(front, (km + 1) * KM))
+    return here.point_from_heading(heading + 90, offset_km * KM)
+
+
+def from_own_base(game: Game, player: Player, km: float) -> float:
+    """The progress in metres."""
+    length = the_front(game).route_length
+    return km * KM if player.is_blue else length - km * KM
+
+
+def enemies_at(
+    name: str, count: int, at: Point, unit_class: UnitClass = UnitClass.TANK
+) -> list[LiveUnit]:
+    """A red group that is no battle group."""
+    dcs_type = the_type(unit_class).dcs_unit_type.id
+    return [live_unit(f"{name}-{i}", name, dcs_type, 1, at) for i in range(count)]
+
+
+@pytest.fixture
+def open_land(game: Game, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(game.theater, "is_on_land", lambda *_, **__: True)
+
+
+@pytest.mark.parametrize(
+    "theirs, expected",
+    [
+        ((10, 10, 10), ["LINE", "LINE", "LINE"]),
+        ((10, 10, 0), ["ADVANCE", "ADVANCE", "ADVANCE"]),
+        ((10, 0, 0), ["ADVANCE", "SPEARHEAD", "ADVANCE"]),
+        ((0, 0, 0), ["ADVANCE", "SPEARHEAD", "ADVANCE"]),
+    ],
+)
+@pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
+def test_tactic_by_odds(
+    game: Game,
+    caplog: pytest.LogCaptureFixture,
+    player: Player,
+    theirs: Sequence[int],
+    expected: list[str],
+) -> None:
+    ours = tanks(game, 9, 12, 9, player=player)
+    enemies = tanks(game, *theirs, player=player.opponent)
+
+    with caplog.at_level(logging.INFO, "game.warcommander"):
+        places = {n: from_own_base(game, player, 40) for n in ours}
+        check(game, places | {n: from_own_base(game, player, 50) for n in enemies})
+
+    assert tactics_of(game, player) == expected
+    if sum(theirs) == 20:
+        assert f"Army: {ours[0]}: ADVANCE, odds 1.5" in caplog.messages
+
+
+@pytest.mark.parametrize(
+    "counts, theirs, expected",
+    [
+        ((25, 23, 27, 30), 20, ["LINE", "LINE", "LINE", "ADVANCE"]),
+        ((30, 25, 23, 25), 20, ["ADVANCE", "ADVANCE", "LINE", "LINE"]),
+        (
+            (30, 21, 19, 19),
+            10,
+            ["SPEARHEAD", "SPEARHEAD", "LINE", "ADVANCE"],
+        ),
+    ],
+)
+def test_tactics_do_not_flap(
+    game: Game, counts: Sequence[int], theirs: int, expected: list[str]
+) -> None:
+    reds = tanks(game, theirs, 0, 0, player=Player.RED)
+    first, *_ = tanks(game, 1, 1, 1, player=Player.BLUE)
+
+    for minute, (count, tactic) in enumerate(zip(counts, expected, strict=True)):
+        names = side_of(game, Player.BLUE)
+        # The first is the strongest.
+        tanks(game, count - 2, 1, 1, player=Player.BLUE)
+        check(game, dict.fromkeys(names, 40 * KM) | {reds[0]: 50 * KM}, minute)
+        assert group_of(game, first).tactic.name == tactic
+        if tactic == "LINE":
+            assert set(tactics_of(game, Player.BLUE)) == {"LINE"}
+
+
+@pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
+def test_a_step_waits_for_its_neighbours(
+    game: Game, open_land: None, player: Player
+) -> None:
+    a, b, c = tanks(game, 10, 10, 10, player=player)
+    reds = tanks(game, 10, 10, 0, player=player.opponent)
+    front = the_front(game)
+    at = lambda km: from_own_base(game, player, km)
+    enemies: dict[str, float | Point] = dict.fromkeys(reds, at(65))
+
+    first = check(game, dict.fromkeys((a, b, c), at(40)) | enemies)
+    ends = [end_of(game, first[n]) for n in (a, b, c)]
+    assert km_apart(ends[1], point_at(front, at(45))) < 0.01
+    assert km_apart(ends[0], ends[1]) == pytest.approx(2, abs=0.05)
+    assert km_apart(ends[1], ends[2]) == pytest.approx(2, abs=0.05)
+    assert km_apart(ends[0], ends[2]) == pytest.approx(4, abs=0.05)
+    assert not any(isinstance(o, Move) and o.road for o in first.values())
+
+    late: dict[str, float | Point] = {a: ends[0], b: ends[1], c: at(42)}
+    assert check(game, late | enemies, 10) == first
+    # A loss changes nothing either.
+    group_of(game, a).units.pop()
+    assert check(game, late | enemies, 19) == first
+
+    after_waiting = check(game, late | enemies, 20)
+    assert km_apart(end_of(game, after_waiting[b]), point_at(front, at(50))) < 0.5
+
+    second = [end_of(game, after_waiting[n]) for n in (a, b, c)]
+    third = check(game, dict(zip((a, b, c), second)) | enemies, 25)
+    assert km_apart(end_of(game, third[b]), point_at(front, at(55))) < 0.5
+
+
+def test_even_armies_close_up(game: Game, open_land: None) -> None:
+    even_tanks(game)
+    front = the_front(game)
+    at: dict[str, float | Point] = dict(armies(game, [40] * 3, [68] * 3))
+    blues, reds = side_of(game, Player.BLUE), side_of(game, Player.RED)
+
+    def middle(ordered: Mapping[str, Optional[GroupOrder]], names: list[str]) -> float:
+        return front.progress_of(end_of(game, ordered[names[1]])) / KM
+
+    for minute, blue_km, red_km in ((0, 45, 63), (10, 50, 60)):
+        ordered = check(game, at, minute)
+        assert middle(ordered, blues) == pytest.approx(blue_km, abs=0.5)
+        assert middle(ordered, reds) == pytest.approx(red_km, abs=0.5)
+        at = {name: end_of(game, order) for name, order in ordered.items()}
+        assert all(
+            km_apart(end_of(game, ordered[a]), end_of(game, ordered[b])) >= 5
+            for a in blues
+            for b in reds
+        )
+
+    assert check(game, at, 20) == ordered
+    assert check(game, at, 21) == ordered
+    assert set(tactics_of(game, Player.BLUE)) == {"LINE"}
+
+
+def test_the_weak_stay_away_from_known_enemies(game: Game, open_land: None) -> None:
+    even_tanks(game)
+    places = armies(game, [40] * 3, [70] * 3)
+    ordered = check(game, places)
+    goal = end_of(game, ordered["Fulda B"])
+
+    # An air defence is no target, but nobody drives into its fire.
+    sam = enemies_at("SAM", 1, goal, UnitClass.LAUNCHER)
+    here = point_at(the_front(game), 40 * KM)
+    stopped = check(game, places, 1, sam)
+    assert km_apart(end_of(game, stopped["Fulda B"]), here) == pytest.approx(
+        0.1, abs=0.01
+    )
+    # Nor does the next step go there.
+    ordered = check(game, places, 25, sam)
+    for name in side_of(game, Player.BLUE):
+        end = end_of(game, ordered[name])
+        assert km_apart(end, goal) >= 5 or km_apart(end, here) < 0.2
+
+
+@pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
+def test_spearhead_goes_by_road(game: Game, player: Player) -> None:
+    alone, *_ = tanks(game, 10, 0, 0, player=player)
+    tanks(game, 0, 0, 0, player=player.opponent)
+    front = the_front(game)
+    base = front.control_point_hostile_to(player).position
+    length = front.route_length / KM
+    parked = [
+        replace(u, side=1 if player.is_blue else 2)
+        for u in enemies_at("Parked", 5, base)
+    ]
+
+    def order_at(km_to_base: float, minute: int) -> Move:
+        place = from_own_base(game, player, length - km_to_base)
+        order = check(game, {alone: place}, minute, parked)[alone]
+        assert isinstance(order, Move)
+        return order
+
+    order = order_at(40, 0)
+    assert order.road
+    route = LineString([(p.x, p.y) for p in front.points])
+    assert all(route.distance(XY(*point)) < 1 for point in order.points)
+    # The way by road ends 10 km before the first place with an enemy within 10 km.
+    left = abs(front.progress_of(base) - front.progress_of(end_of(game, order))) / KM
+    danger = next(
+        km / 4
+        for km in range(4 * 40, 0, -1)
+        if km_apart(point_at(front, from_own_base(game, player, length - km / 4)), base)
+        < 10
+    )
+    assert left == pytest.approx(danger + 10, abs=0.6)
+
+    assert order_at(left + 3, 9) == order
+    last = order_at(left + 0.5, 12)
+    assert not last.road
+    assert km_apart(end_of(game, last), base) < 0.01
+
+
+def test_stuck_column_leaves_the_road(game: Game) -> None:
+    alone, *_ = tanks(game, 10, 0, 0, player=Player.BLUE)
+    tanks(game, 0, 0, 0, player=Player.RED)
+
+    by_road = check(game, {alone: 40 * KM})[alone]
+    assert isinstance(by_road, Move) and by_road.road
+    assert check(game, {alone: 44 * KM}, 10)[alone] == by_road
+    assert check(game, {alone: 44.3 * KM}, 19)[alone] == by_road
+    off_road = check(game, {alone: 44.4 * KM}, 20)[alone]
+    assert off_road == replace(by_road, road=False)
+    assert check(game, {alone: 44.4 * KM}, 40)[alone] == off_road
+
+
+@pytest.mark.parametrize("count, going", [(3, 1), (8, 2), (25, 0)])
+def test_enemy_behind_the_line_is_attacked(
+    game: Game, caplog: pytest.LogCaptureFixture, count: int, going: int
+) -> None:
+    even_tanks(game)
+    near, second, *_ = side_of(game, Player.BLUE)
+    places: dict[str, float | Point] = dict(armies(game, [40] * 3, [50] * 3))
+    # 5 km behind the line, and 12 km to the side of the nearest group.
+    raid_at = beside_road(game, 40, 12)
+    places[near] = beside_road(game, 40, 0)
+    places[second] = beside_road(game, 40, -1)
+    places[side_of(game, Player.BLUE)[2]] = beside_road(game, 40, -2)
+    raid = enemies_at("Raid", count, raid_at)
+    assert the_front(game).progress_of(raid_at) < 43 * KM
+
+    with caplog.at_level(logging.INFO, "game.warcommander"):
+        ordered = check(game, places, 0, raid)
+
+    attacking = [near, second][:going]
+    for name in side_of(game, Player.BLUE):
+        order, group = ordered[name], group_of(game, name)
+        if name in attacking:
+            assert isinstance(order, Move) and order.attack == "Raid"
+            assert (group.tactic, group.target) == (Tactic.ATTACK, "Raid")
+            assert not order.road and km_apart(end_of(game, order), raid_at) < 0.01
+            assert f"Army: {name}: ATTACK Raid, odds 1.0" in caplog.messages
+        else:
+            assert order is None and group.tactic is Tactic.LINE
+    assert check(game, places, 1, raid) == ordered
+
+    check(game, places, 2)
+    assert set(tactics_of(game, Player.BLUE)) == {"LINE"}
+    assert group_of(game, near).target is None
+
+
+def test_attack_follows_its_target(game: Game) -> None:
+    even_tanks(game)
+    places = armies(game, [40] * 3, [50] * 3)
+
+    def order_with_target_at(offset_km: float, minute: int) -> Optional[GroupOrder]:
+        raid = enemies_at("Raid", 3, beside_road(game, 38, offset_km))
+        attacking = [
+            o for o in check(game, places, minute, raid).values() if isinstance(o, Move)
+        ]
+        assert len(attacking) == 1
+        return attacking[0]
+
+    first = order_with_target_at(9, 0)
+    assert order_with_target_at(9.6, 1) == first
+    moved = order_with_target_at(10.2, 2)
+    assert km_apart(end_of(game, first), end_of(game, moved)) == pytest.approx(1.2)
+
+
+@pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
+def test_hunting_at_the_base(game: Game, player: Player) -> None:
+    near, helper, far = tanks(game, 10, 10, 10, player=player)
+    tanks(game, 0, 0, 0, player=player.opponent)
+    front = the_front(game)
+    base = front.control_point_hostile_to(player).position
+    length = front.route_length / KM
+    at = lambda km_to_base: from_own_base(game, player, length - km_to_base)
+    places = {near: at(4.5), helper: at(12), far: at(30)}
+    side = 1 if player.is_blue else 2
+    towards_us = base.heading_between_point(point_at(front, at(4)))
+
+    def held_by(name: str, unit_class: UnitClass, km: float) -> list[LiveUnit]:
+        place = base.point_from_heading(towards_us, km * KM)
+        return [replace(u, side=side) for u in enemies_at(name, 2, place, unit_class)]
+
+    guns = held_by("Guns", UnitClass.AAA, 2)
+    infantry = held_by("Infantry", UnitClass.INFANTRY, -1)
+    outside = held_by("Outside", UnitClass.INFANTRY, -4)
+
+    def attacked(minute: int, units: list[LiveUnit]) -> list[Optional[str]]:
+        ordered = check(game, places, minute, units)
+        orders = [ordered[n] for n in (near, helper, far)]
+        return [o.attack if isinstance(o, Move) else None for o in orders]
+
+    assert attacked(0, guns + infantry + outside) == ["Guns", "Guns", None]
+    assert attacked(1, infantry + outside) == ["Infantry", "Infantry", None]
+    assert attacked(2, outside) == [None, None, None]
+    for name in (near, helper):
+        assert km_apart(end_of(game, group_of(game, name).wanted), base) < 0.01
+
+
+@pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
+def test_line_stops_a_moving_group(game: Game, open_land: None, player: Player) -> None:
+    ours = tanks(game, 10, 10, 10, player=player)
+    enemies = tanks(game, 10, 10, 0, player=player.opponent)
+    at = lambda km: from_own_base(game, player, km)
+    reds = dict.fromkeys(enemies, at(53))
+    check(game, dict.fromkeys(ours, at(40)) | reds)
+    assert set(tactics_of(game, player)) == {"ADVANCE"}
+
+    tanks(game, 10, 5, 5, player=player)
+    places = dict.fromkeys(ours, at(42)) | reds
+    stopped = check(game, places, 5)
+
+    assert set(tactics_of(game, player)) == {"LINE"}
+    front = the_front(game)
+    for name in ours:
+        order = stopped[name]
+        assert isinstance(order, Move) and not order.road and len(order.points) == 1
+        assert km_apart(end_of(game, order), point_at(front, at(42.1))) < 0.02
+    places = dict.fromkeys(ours, at(42.1)) | reds
+    assert check(game, places, 6) == stopped
+
+
+@pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
+def test_support_follows_and_fires(game: Game, open_land: None, player: Player) -> None:
+    for side in (Player.BLUE, Player.RED):
+        tanks(game, 10, 10, 10, player=side)
+    front = the_front(game)
+    group = game.war.army.support_at(front, player)
+    assert group is not None
+    support = group.name
+    gun = next(
+        t
+        for t in GroundUnitType.for_dcs_type(vehicle_map["SAU Msta"])
+        if t.unit_class is UnitClass.ARTILLERY
+    )
+    group.units = [ArmyUnit(f"{support}-{i}", gun, support) for i in range(3)]
+    ours, enemies = side_of(game, player), side_of(game, player.opponent)
+    at = lambda km: from_own_base(game, player, km)
+
+    def order_at(body: float, support_at: float, minute: float) -> GroupOrder | None:
+        places = dict.fromkeys(ours, at(body)) | dict.fromkeys(enemies, at(60))
+        return check(game, places | {support: at(support_at)}, minute)[support]
+
+    follow_on = order_at(48, 38, 0)
+    assert km_apart(end_of(game, follow_on), point_at(front, at(43))) < 0.01
+    assert order_at(49.5, 40, 1) == follow_on
+    further = order_at(50.5, 41, 2)
+    assert km_apart(end_of(game, further), point_at(front, at(45.5))) < 0.01
+
+    fire = order_at(50.5, 45.5, 10)
+    assert isinstance(fire, Fire)
+    aim = Point(fire.x, fire.y, game.theater.terrain)
+    assert km_apart(aim, point_at(front, at(60))) < 0.01
+    assert fire.rounds == 30
+    assert order_at(50.5, 45.5, 14) == fire
+    again = order_at(50.5, 45.5, 15)
+    assert again == replace(fire, salvo=2)
+    # An own unit came near: the guns stop.
+    tanks_there = dict.fromkeys(ours, at(50.5)) | {ours[0]: at(59.5)}
+    stopped = check(
+        game,
+        tanks_there | dict.fromkeys(enemies, at(60)) | {support: at(45.5)},
+        16,
+    )[support]
+    assert isinstance(stopped, Move)
+
+
+def test_points_are_on_land(game: Game, monkeypatch: pytest.MonkeyPatch) -> None:
+    front = the_front(game)
+    monkeypatch.setattr(
+        game.theater,
+        "is_on_land",
+        lambda p, ignore_exclusion=False: km_apart(
+            p, point_at(front, front.progress_of(p))
+        )
+        <= 1.2,
+    )
+    tanks(game, 10, 10, 10, player=Player.BLUE)
+    tanks(game, 10, 10, 0, player=Player.RED)
+    ordered = check(game, armies(game, [40] * 3, [55] * 2))
+
+    ends = [end_of(game, ordered[n]) for n in side_of(game, Player.BLUE)]
+    assert all(game.theater.is_on_land(p) for p in ends)
+    assert min(km_apart(a, b) for a, b in combinations(ends, 2)) >= 1.5
+
+
+def test_a_group_on_its_way_only_drives(game: Game) -> None:
+    even_tanks(game)
+    coming = side_of(game, Player.BLUE)[0]
+    group = group_of(game, coming)
+    front = the_front(game)
+    group.arrived = False
+    group.way = (point_at(front, 0), point_at(front, 15 * KM))
+    places = armies(game, [2, 60, 60], [70] * 3)
+    raid = enemies_at("Raid", 3, point_at(front, 2 * KM))
+
+    # By road, but for the enemy; and that is left to the others.
+    order = check(game, places)[coming]
+    assert isinstance(order, Move) and order.road
+    assert km_apart(end_of(game, order), group.way[-1]) < 0.01
+    order = check(game, places, 1, raid)[coming]
+    assert isinstance(order, Move) and not order.road and order.attack is None
+    assert (group.tactic, group.target) == (Tactic.LINE, None)
+
+    # From the end of its way on to the main body.
+    order = check(game, places | {coming: 14.5 * KM}, 60)[coming]
+    assert km_apart(end_of(game, order), point_at(front, 60 * KM)) < 0.05
+
+
+def test_a_front_without_armies(game: Game) -> None:
+    lose(game, side_of(game, Player.BLUE))
+    reds = side_of(game, Player.RED)
+    check(game, dict.fromkeys(reds, 60 * KM))
+    assert "SPEARHEAD" in tactics_of(game, Player.RED)
+    line = line_km(game)
+
+    lose(game, reds)
+    assert check(game, {}, 1) == {}
+    assert line_km(game) == line

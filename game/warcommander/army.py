@@ -15,17 +15,17 @@ from __future__ import annotations
 import logging
 import random
 from collections import Counter
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, auto
 from statistics import median
-from typing import Optional, TYPE_CHECKING
+from typing import Any, Optional, TYPE_CHECKING, Union
 from uuid import UUID
 
 from game.data.units import UnitClass
 from game.theater.player import Player
-from game.warcommander.tactics import WEIGHTS, weight
+from game.warcommander.tactics import Tactic, WEIGHTS, weight
 
 if TYPE_CHECKING:
     from dcs.mapping import Point
@@ -49,17 +49,51 @@ ARTILLERY = frozenset({UnitClass.ARTILLERY})
 AIR_DEFENCE = frozenset({UnitClass.SHORAD, UnitClass.AAA})
 
 
-class Tactic(Enum):
-    #: Holds a line where it stands.
-    LINE = auto()
-    #: Moves up in steps with its neighbours.
-    ADVANCE = auto()
-    #: Drives for the enemy base.
-    SPEARHEAD = auto()
-    #: Goes for one enemy group.
+class Duty(Enum):
+    """What a group is doing about its tactic. While it stays the same, the group keeps
+    its order as long as that order's own rules allow."""
+
+    #: Stands where it is.
+    HOLD = auto()
+    #: Goes to its place in the step of its side.
+    STEP = auto()
+    #: Drives along the front's route to the enemy base.
+    DRIVE = auto()
+    #: Goes for the enemy group in `target`.
     ATTACK = auto()
-    #: Falls back to a named place.
-    WITHDRAW = auto()
+    #: Clears the enemy base, or drives into it.
+    CLEAR = auto()
+    #: Is on its way to its front.
+    WAY = auto()
+
+
+@dataclass(frozen=True)
+class Move:
+    #: Map metres, north and east; the last one is where the group ends.
+    points: tuple[tuple[float, float], ...]
+    road: bool
+    #: An enemy DCS group.
+    attack: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Fire:
+    x: float
+    y: float
+    rounds: int
+    #: Counts the orders to fire that follow each other, so that one more at the same
+    #: place is another order.
+    salvo: int = 1
+
+
+@dataclass(frozen=True)
+class Orbit:
+    x: float
+    y: float
+    fac: Optional[Mapping[str, Any]]
+
+
+GroupOrder = Union[Move, Fire, Orbit]
 
 
 @dataclass
@@ -93,6 +127,13 @@ class BattleGroup:
     target: Optional[str] = None
     #: While it has not arrived, the route to its front.
     way: tuple[Point, ...] = ()
+    duty: Duty = Duty.HOLD
+    #: The order it should have; None while nothing was ordered.
+    wanted: Optional[GroupOrder] = None
+    #: Since when, and where it was then. For a group by road both start again every
+    #: ten minutes that it has moved on.
+    wanted_since: Optional[datetime] = None
+    wanted_from: Optional[Point] = None
 
     @property
     def front(self) -> Optional[FrontLine]:
@@ -126,6 +167,10 @@ class FrontState:
     cas_at: float
     #: The line when the log last told of it.
     logged: float
+    #: The tactic that the odds give each side.
+    tactics: dict[Player, Tactic] = field(default_factory=dict)
+    #: The names of the groups that each side picked for its `SPEARHEAD`.
+    spearheads: dict[Player, list[str]] = field(default_factory=dict)
 
 
 @dataclass
