@@ -360,6 +360,34 @@ def test_convoy_goes_to_the_worst_front(game: Game) -> None:
     assert [g.home for g in convoys(game)] == [schweinfurt, fulda]
 
 
+def test_the_worst_front_waits_for_a_whole_convoy(game: Game) -> None:
+    """A base that needs fewer vehicles does not take them from it before."""
+    fulda, schweinfurt = base(game, "Fulda"), base(game, "Schweinfurt")
+    set_stock(game, fulda, 25)
+    set_stock(game, schweinfurt, 20, UnitClass.APC)
+    looks(game, 0, 24)
+    assert not convoys(game)
+    look(game, 25)
+    assert [g.home for g in convoys(game)] == [schweinfurt]
+
+
+def test_short_ways_go_by_road(game: Game) -> None:
+    fulda, fritzlar = base(game, "Fulda"), base(game, "Fritzlar")
+    here = fritzlar.position
+    fritzlar.convoy_routes[fulda] = (here, here.point_from_heading(0, 8000))
+    near = {f"Fulda {letter}": on_front(game, 8) for letter in "ABC"}
+    look(game, 0, near)
+    die(game, fulda, 7)
+    set_stock(game, fulda, 25)
+    look(game, 1)
+    look(game, 60)
+    look(game, 61)
+    to_the_line, to_the_base = convoys(game)
+    assert to_the_line.enemy is not None and to_the_base.enemy is None
+    for group in (to_the_line, to_the_base):
+        assert isinstance(group.wanted, Move) and group.wanted.road, group.name
+
+
 def test_convoy_arrives_at_the_base(
     game: Game, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -485,9 +513,42 @@ def test_line_convoy_becomes_a_group(
         die(game, fulda, dead, name)
     look(game, minute)
     minute += 1
+    sizes = {n: len(group_of(game, n).units) for n in names}
+    weakest = min(names, key=lambda n: group_of(game, n).strength)
+    size = len(convoys(game)[0].units)
+    assert sizes[weakest] + size > 10
     brings(51)
     assert [g.name for g in army.at_front(front, BLUE)] == names
-    assert max(len(group_of(game, n).units) for n in names) > 10
+    assert {n: len(group_of(game, n).units) for n in names} == {
+        **sizes,
+        weakest: sizes[weakest] + size,
+    }
+
+
+def test_line_convoy_waits_for_groups_on_their_way(game: Game) -> None:
+    """No more groups than at the start, also while none of them is there yet."""
+    fulda = base(game, "Fulda")
+    [front] = fulda.front_lines.values()
+    look(game, 0)
+    die(game, fulda, 7, "Fulda B")
+    groups = game.war.army.at_front(front, BLUE)
+    for group in groups:
+        group.arrived = False
+        group.way = (point_at(front, 0), point_at(front, 40_000))
+    far = {g.name: on_front(game, 5) for g in groups}
+    look(game, 1, far)
+    [convoy] = convoys(game)
+
+    # At the place where a main body would gather, 5 km behind the line.
+    look(game, 2, {convoy.name: on_front(game, 55)})
+    look(game, 3)
+    assert convoys(game) == [convoy]
+    assert game.war.army.at_front(front, BLUE) == groups
+
+    look(game, 4, {"Fulda B": on_front(game, 38), convoy.name: on_front(game, 36)})
+    assert not convoys(game)
+    assert game.war.army.at_front(front, BLUE) == groups
+    assert len(group_of(game, "Fulda B").units) == 10
 
 
 def test_rear_reserve_goes_first(game: Game) -> None:
@@ -579,19 +640,24 @@ def test_vehicles_standing_at_the_start(game: Game) -> None:
 def test_no_place_for_a_convoy(game: Game) -> None:
     """On other maps a road may be shorter than a convoy, or have no points at all."""
     fulda, fritzlar = base(game, "Fulda"), base(game, "Fritzlar")
-    set_stock(game, fulda, 18)
+    schweinfurt, frankfurt = base(game, "Schweinfurt"), base(game, "Frankfurt")
+    set_stock(game, fulda, 18, UnitClass.APC)
+    set_stock(game, schweinfurt, 20)
     here = fritzlar.position
     fritzlar.convoy_routes[fulda] = (here, here.point_from_heading(0, 100))
     look(game, 0)
     look(game, 60)
-    assert not convoys(game) and progress(game) == pytest.approx(10)
+    # Fulda has the worse odds, and holds up nobody else.
+    [other] = convoys(game)
+    assert other.home is schweinfurt
+    assert progress(game) == pytest.approx(10), "one convoy waits, no more"
 
     # A road without points is none: the next source sends it.
     fritzlar.convoy_routes[fulda] = ()
-    look(game, 61)
-    [group] = convoys(game)
-    assert group.convoy is not None
-    assert group.convoy.origin is base(game, "Frankfurt")
+    look(game, 61, {other.name: frankfurt.convoy_route_to(schweinfurt)[1]})
+    [group] = [g for g in convoys(game) if g is not other]
+    assert group.home is fulda
+    assert group.convoy is not None and group.convoy.origin is frankfurt
 
 
 def test_capture_leaves_convoys_to_a_base_alone(game: Game) -> None:

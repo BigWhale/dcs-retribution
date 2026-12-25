@@ -139,6 +139,11 @@ class SupplyConvoy(Convoy):
     def is_friendly(self, to_player: Player) -> bool:
         return self.group.player is to_player
 
+    def description(self) -> str:
+        if self.is_to_the_line:
+            return f"In a convoy from {self.origin} to the front"
+        return super().description()
+
 
 @dataclass
 class Production:
@@ -277,18 +282,21 @@ class _Supply:
 
     def _join(self, group: BattleGroup, front: FrontLine) -> None:
         """The convoy joins the weakest battle group there, or becomes one while the
-        front has fewer than at the start and the two would be too big."""
+        front has fewer than at the start and the two would be too big. While all of
+        that number are still on their way it waits for them."""
         groups = self.army.at_front(front, self.player)
+        full = len(groups) >= self.army.groups_at_start[self.player]
         weakest = min(
             (g for g in groups if g.arrived), key=lambda g: g.strength, default=None
         )
         if weakest is not None and (
-            weakest.fighting_units + group.fighting_units <= GROUP_SIZE
-            or len(groups) >= self.army.groups_at_start[self.player]
+            weakest.fighting_units + group.fighting_units <= GROUP_SIZE or full
         ):
             weakest.units += group.units
             self.army.groups.remove(group)
             log.info(f"Army: {group.name} joined {weakest.name}")
+            return
+        if full:
             return
         taken = {g.name for g in self.army.groups}
         names = (f"{group.home.name} {letters(i)}" for i in count_up())
@@ -371,26 +379,35 @@ class _Supply:
         state.progress += hours * vehicle_rate(self.game, self.player)
 
         while in_need := self._in_need():
-            base = in_need[0]
-            size = min(LARGEST_CONVOY, missing_at(base))
-            if state.progress < size - _ROUNDING:
+            if not self._serve_one_of(in_need, state):
                 return
+        state.progress = 0.0
+
+    def _serve_one_of(self, in_need: list[ControlPoint], state: Production) -> bool:
+        """Sends the first of the bases that can be reached now its vehicles, when
+        enough are made; whether it did. One whose road is held up is passed over."""
+        for base in in_need:
+            size = min(LARGEST_CONVOY, missing_at(base))
             stops = _nearest(base, _sends_new_ones)
-            if stops is None:
-                make_vehicles(base, size)
+            row = None if stops is None else self._row(stops[0], stops[1], size)
+            if stops is not None and row is None:
+                continue
+            if state.progress < size - _ROUNDING:
+                return False
+            state.progress = max(0.0, state.progress - size)
+            types = make_vehicles(base, size)
+            if stops is not None and row is not None:
+                self._send(row, types, stops)
+            else:
                 log.info(
                     f"Army: {base.name} gets {size} vehicles directly, stock "
                     f"{stock_at(base)}"
                 )
-            else:
-                row = self._row(stops[0], stops[1], size)
-                if row is None:
-                    # It waits, and no more are made for it.
-                    state.progress = size
-                    return
-                self._send(row, make_vehicles(base, size), stops)
-            state.progress = max(0.0, state.progress - size)
-        state.progress = 0.0
+            return True
+        # All of them wait, and no more is made than the first one's convoy.
+        first = min(LARGEST_CONVOY, missing_at(in_need[0]))
+        state.progress = min(state.progress, first)
+        return False
 
     def _send(
         self, row: _Row, types: list[GroundUnitType], stops: tuple[ControlPoint, ...]

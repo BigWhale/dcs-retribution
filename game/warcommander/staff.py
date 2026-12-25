@@ -677,9 +677,14 @@ def _drive_along(
                 return
     if place.distance_to_point(route[-1]) <= THERE_WITHIN:
         return
-    # Off road it was sent to where the road is clear, if only for a short rest.
+    # Off road it was sent to where the road is clear, if only for a short rest. A
+    # convoy is a column anyway.
     came_off_road = not fresh and isinstance(order, Move) and not order.road
-    points, road = next_stretch(route, enemies, short_end_by_road=came_off_road)
+    points, road = next_stretch(
+        route,
+        enemies,
+        short_end_by_road=came_off_road or group.convoy is not None,
+    )
     _order(group, Move(tuple((p.x, p.y) for p in points), road), now)
 
 
