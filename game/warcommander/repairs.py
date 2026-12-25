@@ -158,14 +158,21 @@ def describe(unit: TheaterUnit) -> str:
     return f"{unit.name} of {site.name} ({site.category}) at {base}"
 
 
+def done_at(game: Game, player: Player, work: Work, now: datetime) -> datetime:
+    """When the building that one of the side's crews works on is done, if its target
+    is not hit again."""
+    # Behind `counted_to` the clock was set back: until there no time counts.
+    counted_to = game.war.side(player).repairs.counted_to or now
+    return max(now, counted_to + work.needed - work.done)
+
+
 def log_repaired(unit: TheaterUnit) -> None:
     """Tells the user that the unit lives again."""
     site = unit.ground_object
     what = describe(unit)
     if _is_launcher(unit):
-        launchers = [u for u in site.units if _is_launcher(u)]
-        living = sum(u.alive for u in launchers)
-        what += f", {living} of {len(launchers)}"
+        living, total = launchers_left(site)
+        what += f", {living} of {total}"
     else:
         what = f"repaired {what}"
     log.info(f"Commander: {site.control_point.captured.name.lower()}: {what}")
@@ -175,6 +182,18 @@ def waiting(game: Game, player: Player) -> list[TheaterGroundObject]:
     """The side's damaged targets without a crew, in the order they get one."""
     state = game.war.side(player).repairs
     return _without_crew(state, _targets(game, player))
+
+
+def sites_missing_launchers(game: Game, player: Player) -> list[SamGroundObject]:
+    """The side's sites with a dead launcher in a group that lives: it comes back if
+    the site has its radars."""
+    return [site for site in _sites(game, player) if _dead_launchers(site)]
+
+
+def launchers_left(site: TheaterGroundObject) -> tuple[int, int]:
+    """How many of the site's launchers live, and how many it began with."""
+    launchers = [unit for unit in site.units if _is_launcher(unit)]
+    return sum(unit.alive for unit in launchers), len(launchers)
 
 
 def radars_whole(site: TheaterGroundObject) -> bool:
@@ -188,8 +207,9 @@ def radars_whole(site: TheaterGroundObject) -> bool:
 def next_launcher_at(
     game: Game, player: Player, site: TheaterGroundObject, now: datetime
 ) -> Optional[datetime]:
-    """When the site's next launcher comes at today's rate, if no enemy is near; None
-    when none does."""
+    """When the site's next launcher comes at today's rate, if no enemy is near: `now`
+    for one that is held back by an enemy. None when none does, or when all that it
+    misses are asked for already."""
     state = game.war.side(player).repairs
     if not radars_whole(site) or all(
         unit.id in state.asked for _, unit in _dead_launchers(site)

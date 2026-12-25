@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,8 +12,9 @@ from game.ato.flighttype import FlightType
 from game.companionlink.snapshot import LiveSnapshot, LiveUnit
 from game.game import Game
 from game.theater import Player
-from game.theater.theatergroundobject import SamGroundObject
+from game.theater.theatergroundobject import SamGroundObject, TheaterGroundObject
 from game.warcommander.general import GeneralEvent
+from game.warcommander.industry import Industry, turnaround, working
 from game.warcommander.limit import aircraft_committed
 from game.warcommander.menu import Menu, MenuLine, Verb, build_menu
 from game.warcommander.needs import NeedKind, find_needs
@@ -29,6 +30,7 @@ from tests.warcommander.sites import (
     build_sites,
     lose,
 )
+from tests.warcommander.test_contacts import EAGLE, aircraft
 from tests.warcommander.test_decide import (
     blue_squadron,
     clock,
@@ -38,6 +40,14 @@ from tests.warcommander.test_decide import (
     let_wait,
     only,
     side,
+)
+from tests.warcommander.test_repairs import (
+    War,
+    buildings,
+    launchers,
+    spare_targets,
+    target,
+    targets,
 )
 from tests.warcommander.test_watch import launch
 
@@ -51,6 +61,7 @@ HEADINGS = (
     "BASES",
     "READY AIRCRAFT",
     "REPLACEMENTS",
+    "REPAIRS",
     "OUR FLIGHTS",
     "ENEMY AIR DEFENCES AND TARGETS",
     "MENU",
@@ -125,7 +136,9 @@ def test_report(game: Game) -> None:
     )
 
     lines = report.splitlines()
-    assert headings(report) == [h for h in HEADINGS if h != "INCURSIONS"]
+    assert headings(report) == [
+        h for h in HEADINGS if h not in ("INCURSIONS", "REPAIRS")
+    ]
     assert lines[0] == (
         f"SIDE BLUE | TIME {now:%H:%M} | aircraft up or waiting "
         f"{aircraft_committed(game, Player.BLUE)} of 30"
@@ -334,6 +347,85 @@ def test_replacements(game: Game) -> None:
     assert told() == []
 
 
+def test_repairs(game: Game) -> None:
+    def told(player: Player = Player.RED) -> list[str]:
+        report = write_report(
+            game,
+            player,
+            clock(game, war.minute),
+            Menu([], left_out=0),
+            in_the_air(game),
+            launching=(),
+        )
+        return part(report, "REPAIRS") if "REPAIRS" in report else []
+
+    def at(tgo: TheaterGroundObject) -> str:
+        return f"{tgo.name} ({tgo.category}) at {tgo.control_point.name}"
+
+    factory = target(game, "factory")
+    ammo = next(t for t in targets(game, "ammo") if len(buildings(t)) > 1)
+    fuel, spare = spare_targets(game)[:2]
+    fuel.category, spare.category = "fuel", "oil"
+    slow, blind, held, wiped, whole = build_sites(
+        game, Player.RED, SA_2, SA_2, SA_2, SA_2, SA_2
+    )
+    war = War(game)
+    war.at(0, Player.BLUE)
+    assert told() == []
+
+    # The crews take the first two; what falls later has to wait.
+    war.hit(*factory.units, buildings(ammo)[0])
+    count = len(buildings(ammo))
+    crews = (
+        f"  {at(factory)}: back about {clock(game, 120):%H:%M} | "
+        f"{at(ammo)}: works, {count - 1} of {count} buildings left"
+    )
+    assert told() == [crews]
+
+    war.at(1)
+    lose(blind, AirDefence.p_19_s_125_sr)
+    lose(blind, AirDefence.S_75M_Volhov, 1)
+    lose(whole, AirDefence.SNR_75V)  # misses no launcher
+    war.hit(*launchers(slow)[:2], *wiped.groups[0].units)
+    launcher_line = (
+        f"  launchers: {slow.name} 4 of 6, next about {clock(game, 61):%H:%M} | "
+        f"{blind.name} lost a radar, gets none"
+    )
+    assert told() == [crews, launcher_line]
+
+    war.hit(*fuel.units)
+    minutes = round(turnaround(game, Player.RED) / timedelta(minutes=1))
+    works = working(game, Player.RED, Industry.FUEL)
+    total = works + 1
+    assert minutes == round(30 + 45 / total)
+    last = f"  aircraft need {minutes} min between flights, {works} of {total} fuel "
+    last += f"targets {'works' if works == 1 else 'work'}"
+    assert told() == [crews, f"  waiting for a crew: {at(fuel)}", launcher_line, last]
+    # It is no business of the enemy's.
+    assert told(Player.BLUE) == []
+
+
+def test_repairs_held_back_by_the_enemy(game: Game) -> None:
+    [site] = build_sites(game, Player.RED, SA_2)
+    war = War(game)
+    war.hit(launchers(site)[0])
+    war.sky = [aircraft("E-1", EAGLE, site, 0, 10, 0)]
+    war.at(90)
+
+    report = write_report(
+        game,
+        Player.RED,
+        clock(game, 90),
+        Menu([], left_out=0),
+        in_the_air(game),
+        launching=(),
+    )
+
+    assert part(report, "REPAIRS") == [
+        f"  launchers: {site.name} 5 of 6, next when no enemy is near"
+    ]
+
+
 @pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
 def test_report_says_nothing_hidden(game: Game, player: Player) -> None:
     """The enemy's squadrons and flights are named nowhere, and change nothing."""
@@ -393,7 +485,13 @@ def test_system_text() -> None:
 def test_system_text_tells_of_replacements() -> None:
     text = " ".join(system_text().split())
     assert "do not come back" not in text
-    assert "STRIKE on a factory slows the enemy's replacements" in text
+    assert "Factory: fewer replacement aircraft" in text
+
+
+def test_system_text_tells_of_repairs() -> None:
+    text = " ".join(system_text().split())
+    assert "Other STRIKE targets matter little now" not in text
+    assert "what is destroyed comes back in time, but radars do not" in text
 
 
 def test_system_text_tells_when_to_finish_a_site() -> None:

@@ -27,11 +27,18 @@ HOW THE WAR WORKS
   fighters only when you can spare them; interceptions, CAPs and escorts come
   first.
 - An attack takes about half an hour from your order to the target. Aircraft
-  that landed need 30 minutes before they fly again. Lost ones are replaced one
-  at a time; REPLACEMENTS says how fast.
-- RUNWAY closes an airfield. STRIKE on a factory slows the enemy's replacements,
-  to a quarter when all are down. STRIKE on power, command or communications
-  makes its air defences fight alone. Other STRIKE targets matter little now.
+  that landed need 30 minutes before they fly again, longer when fuel targets
+  are down. Lost ones are replaced one at a time; REPLACEMENTS says how fast.
+- STRIKE hurts for a while; what is destroyed comes back in time, but radars do
+  not. Factory: fewer replacement aircraft, a quarter when all are down. Fuel,
+  oil: aircraft need longer between flights, up to 75 minutes. Ammo: SAM
+  launchers come back at half the pace. Power: its air defences go dark.
+  Command, communications: they fight alone.
+- A SAM site gets lost launchers back, about one an hour, unless it has lost a
+  radar. One radar killed stops its repairs for good. So FINISH is no hurry at a
+  site with a dead radar; one that has its radars can soon shoot again.
+- RUNWAY closes an airfield for about an hour.
+- All this holds for your side too: REPAIRS says what is down and when it is back.
 
 HOW TO COMMAND
 - Have a plan: one enemy base to take next, and what must happen first. Keep it

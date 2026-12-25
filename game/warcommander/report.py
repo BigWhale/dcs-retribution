@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Collection, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Optional, TYPE_CHECKING, Union
 
@@ -31,12 +31,13 @@ from game.theater import (
 from game.theater.theatergroundobject import (
     IadsGroundObject,
     NavalGroundObject,
+    SamGroundObject,
     TheaterGroundObject,
 )
 from game.transfers import MultiGroupTransport
 from game.warcommander.condition import what_is_left, what_is_missing
 from game.warcommander.contacts import Incursion, types_of
-from game.warcommander.industry import Industry, working
+from game.warcommander.industry import Industry, TURNAROUND, turnaround, working
 from game.warcommander.intercept import cap_on_it
 from game.warcommander.limit import aircraft_committed, has_begun, limit_of
 from game.warcommander.menu import cap_label, package_label, target_names
@@ -54,6 +55,14 @@ from game.warcommander.needs import (
     station_of,
 )
 from game.warcommander.planner import Size, side_name
+from game.warcommander.repairs import (
+    done_at,
+    launchers_left,
+    next_launcher_at,
+    radars_whole,
+    sites_missing_launchers,
+    waiting,
+)
 from game.warcommander.supply import (
     next_at,
     next_squadron,
@@ -68,6 +77,7 @@ if TYPE_CHECKING:
     from game.companionlink.snapshot import LiveSnapshot
     from game.squadrons import Squadron
     from game.warcommander.menu import Menu
+    from game.warcommander.repairs import Work
 
 #: The most orders of one answer.
 MAX_ORDERS = 8
@@ -207,8 +217,9 @@ class _Report:
             *self._command(),
             *_part("INCURSIONS", [self._incursion(i) for i in self.incursions]),
             *_part("BASES", [*map(self._base, self.bases), *self._no_front()]),
-            *_part("READY AIRCRAFT (back within 30 min)", self._ready()),
+            *_part("READY AIRCRAFT (+ landed, not ready yet)", self._ready()),
             *_part("REPLACEMENTS", self._replacements()),
+            *_part("REPAIRS", self._repairs()),
             *_part(
                 "OUR FLIGHTS",
                 [self._package(p) for p in self.coalition.ato.packages if p.flights],
@@ -334,6 +345,56 @@ class _Report:
                     f"about {at:%H:%M}"
                 )
         return [" | ".join(parts)]
+
+    def _repairs(self) -> list[str]:
+        """What of the side is down or damaged and when it is back, and how long its
+        aircraft are not ready when that is longer than usual."""
+        lines = []
+        crews = [
+            work
+            for work in self.game.war.side(self.player).repairs.crews
+            # (One just captured is the enemy's now.)
+            if work.unit.ground_object.control_point.captured is self.player
+        ]
+        if crews:
+            lines.append(" | ".join(self._under_repair(work) for work in crews))
+        if targets := waiting(self.game, self.player):
+            lines.append(f"waiting for a crew: {' | '.join(map(_where, targets))}")
+        if sites := sites_missing_launchers(self.game, self.player):
+            lines.append(f"launchers: {' | '.join(map(self._launchers, sites))}")
+        time = turnaround(self.game, self.player)
+        if time != TURNAROUND:
+            at_start = self.game.war.side(self.player).industry_at_start or {}
+            works = working(self.game, self.player, Industry.FUEL)
+            verb = "works" if works == 1 else "work"
+            lines.append(
+                f"aircraft need {time / timedelta(minutes=1):.0f} min between flights, "
+                f"{works} of {at_start[Industry.FUEL]} fuel targets {verb}"
+            )
+        return lines
+
+    def _under_repair(self, work: Work) -> str:
+        target = work.unit.ground_object
+        buildings = list(target.units)
+        if living := sum(unit.alive for unit in buildings):
+            state = f"works, {living} of {len(buildings)} buildings left"
+        else:
+            at = done_at(self.game, self.player, work, self.now)
+            state = f"back about {at:%H:%M}"
+        return f"{_where(target)}: {state}"
+
+    def _launchers(self, site: SamGroundObject) -> str:
+        """The launchers of a site that misses some, and when the next one comes."""
+        if not radars_whole(site):
+            return f"{site.name} lost a radar, gets none"
+        living, total = launchers_left(site)
+        at = next_launcher_at(self.game, self.player, site, self.now)
+        # (None: all of them are on their way.)
+        when = f"about {at or self.now:%H:%M}"
+        # One that is due and not on its way is held back by an enemy.
+        if at is not None and at - self.now < timedelta(seconds=1):
+            when = "when no enemy is near"
+        return f"{site.name} {living} of {total}, next {when}"
 
     def _package(self, package: Package) -> str:
         kind = self._kind(package)
@@ -488,6 +549,10 @@ class _Report:
 
 def _part(heading: str, lines: list[str]) -> list[str]:
     return [heading, *(f"  {line}" for line in lines)] if lines else []
+
+
+def _where(target: TheaterGroundObject) -> str:
+    return f"{target.name} ({target.category}) at {target.control_point.name}"
 
 
 def _role(squadron: Squadron) -> Optional[str]:
