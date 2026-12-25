@@ -28,6 +28,12 @@ HOW THE WAR WORKS
   nearest CAP against it, or fighters from the ground when no CAP can go; your
   staff picks. While a CAP is on it already, nobody else can be sent. REDIRECT sends a CAP to another base. The base a CAP leaves is
   uncovered.
+- Lost vehicles are replaced too: convoys bring new ones to the bases at the front,
+  and from there to the line, while something is missing. Factories make vehicles as
+  well as aircraft, and without its ammo depots a base can keep fewer vehicles at its
+  front. SUPPLY says how many are made, which bases miss some and what is on its way.
+- CONVOY attacks one of the enemy's convoys. What a destroyed convoy carried is
+  missed when it would have arrived: SUPPLY has the times of yours.
 - A DRONE circles over a front and may mark targets for its side. It does
   no harm itself, and a new one comes 30 minutes after it was shot down. Send
   fighters only when you can spare them; interceptions, CAPs and escorts come
@@ -36,10 +42,10 @@ HOW THE WAR WORKS
   that landed need 30 minutes before they fly again, longer when fuel targets
   are down. Lost ones are replaced one at a time; REPLACEMENTS says how fast.
 - STRIKE hurts for a while; what is destroyed comes back in time, but radars do
-  not. Factory: fewer replacement aircraft, a quarter when all are down. Fuel,
-  oil: aircraft need longer between flights, up to 75 minutes. Ammo: SAM
-  launchers come back more slowly, at half the pace when all are down. Power:
-  its air defences go dark. Command, communications: they fight alone.
+  not. Factory: fewer replacement aircraft and vehicles, a quarter when all are
+  down. Fuel, oil: aircraft need longer between flights, up to 75 minutes. Ammo:
+  SAM launchers come back more slowly, at half the pace when all are down.
+  Power: its air defences go dark. Command, communications: they fight alone.
 - A SAM site gets lost launchers back, about one an hour, unless it has lost a
   radar. One radar killed stops its repairs for good. So FINISH is no hurry at a
   site with a dead radar; one that has its radars can soon shoot again.

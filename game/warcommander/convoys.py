@@ -42,7 +42,7 @@ from game.theater.missiontarget import MissionTarget
 from game.theater.player import Player
 from game.transfers import Convoy
 from game.unitmap import FrontLineUnit
-from game.utils import dcs_to_shapely_point
+from game.utils import dcs_to_shapely_point, kph
 from game.warcommander.army import (
     ArmyUnit,
     BattleGroup,
@@ -82,6 +82,9 @@ IN_THE_ROW = 20
 CLEAR_OF_THE_START = 200
 #: A convoy to a base is there from this distance to the end of its way.
 AT_THE_END = 2000
+
+#: How fast a convoy drives, for the time it arrives.
+SPEED = kph(40)
 
 #: What `Production.progress` may be short of whole vehicles by, for rounding.
 _ROUNDING = 1e-9
@@ -268,6 +271,22 @@ def missing_at(cp: ControlPoint) -> int:
 
 def _fighting(armor: Mapping[GroundUnitType, int]) -> int:
     return sum(count for unit_type, count in armor.items() if weight(unit_type) > 0)
+
+
+def arrives_at(group: BattleGroup, now: datetime) -> Optional[datetime]:
+    """About when the convoy is at its base, or at its side's main body at the front, by
+    the rest of its way; None when nobody knows where it is."""
+    place = group.place
+    if place is None:
+        return None
+    route = rest_of(group.way, place) if group.way else [place]
+    left = length_of(route)
+    if (front := group.front) is not None:
+        body = main_body(front, group.player)
+        if body is None:
+            body = gathering_place(front, group.player)
+        left += abs(front.progress_of(route[-1]) - body)
+    return now + timedelta(seconds=left / SPEED.meters_per_second)
 
 
 def book_units(game: Game, group: BattleGroup) -> None:
