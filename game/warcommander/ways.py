@@ -40,7 +40,7 @@ DIRECTION_OVER = 1000
 #: A group is where its order sends it from this distance.
 THERE_WITHIN = 1000
 
-#: No group is sent by road with an enemy this near to the way,
+#: No group is sent by road with an enemy this near to the way, soldiers not counted,
 ENEMY_NEAR_THE_WAY = 10000
 #: and one by road leaves it when an enemy is as near as this.
 ENEMY_TOO_NEAR = 8000

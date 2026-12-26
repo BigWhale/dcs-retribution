@@ -49,6 +49,7 @@ from game.warcommander.steering import gives_up, is_left_behind, steer, watch
 from game.warcommander.tactics import (
     assign_attacks,
     EnemyGroup,
+    is_soldier,
     next_to_clear,
     odds_of,
     spearheads_of,
@@ -248,6 +249,9 @@ def command(game: Game, snapshot: LiveSnapshot, now: datetime) -> list[BattleGro
     out (`game.companionlink.livelosses.write_off`)."""
     groups = {side: _ground_groups(game, snapshot, side) for side in SIDES}
     known = {side: [p for g in groups[side] for p in g.units] for side in SIDES}
+    # Soldiers keep nobody off the road: those that outlive their fight stay where they
+    # are for good, and would block it for as long.
+    vehicles = {side: [p for g in groups[side] for p in g.vehicles] for side in SIDES}
     by_name = {side: {g.name: g for g in groups[side]} for side in SIDES}
     lives = {
         u.name: _life_of(u) for u in snapshot.units if u.name not in game.live.dead
@@ -259,7 +263,7 @@ def command(game: Game, snapshot: LiveSnapshot, now: datetime) -> list[BattleGro
     for group in game.war.army.groups:
         if not group.arrived and group.in_mission:
             with _logged(group.name):
-                _go_to_the_front(group, known[group.player.opponent], now)
+                _go_to_the_front(group, vehicles[group.player.opponent], now)
     for front in game.theater.conflicts():
         for player in (Player.BLUE, Player.RED):
             with _logged(f"{player.name} at {front.blue_cp.name}-{front.red_cp.name}"):
@@ -270,6 +274,7 @@ def command(game: Game, snapshot: LiveSnapshot, now: datetime) -> list[BattleGro
                     game.war.army.fronts[front.blue_cp.id, front.red_cp.id],
                     groups[player.opponent],
                     known[player.opponent],
+                    vehicles[player.opponent],
                     known[player],
                     now,
                 ).command()
@@ -317,6 +322,7 @@ def _ground_groups(
     dead = game.live.dead
     terrain = game.theater.terrain
     places: dict[str, list[Point]] = {}
+    vehicles: dict[str, list[Point]] = {}
     strengths: dict[str, float] = {}
     lives: dict[str, float] = {}
     for unit in snapshot.units:
@@ -327,7 +333,10 @@ def _ground_groups(
             or (unit.life is not None and unit.life <= 0)
         ):
             continue
-        places.setdefault(unit.group, []).append(Point(unit.x, unit.y, terrain))
+        at = Point(unit.x, unit.y, terrain)
+        places.setdefault(unit.group, []).append(at)
+        if not _is_soldier(unit.type):
+            vehicles.setdefault(unit.group, []).append(at)
         strengths[unit.group] = strengths.get(unit.group, 0) + _weight_of(unit.type)
         lives[unit.group] = lives.get(unit.group, 0) + _life_of(unit)
     groups = []
@@ -335,7 +344,14 @@ def _ground_groups(
         place = middle_of(units)
         assert place is not None
         groups.append(
-            EnemyGroup(name, place, tuple(units), strengths[name], lives[name])
+            EnemyGroup(
+                name,
+                place,
+                tuple(units),
+                tuple(vehicles.get(name, ())),
+                strengths[name],
+                lives[name],
+            )
         )
     return groups
 
@@ -345,12 +361,22 @@ def _life_of(unit: LiveUnit) -> float:
 
 
 @lru_cache(maxsize=None)
-def _weight_of(dcs_type: str) -> float:
+def _type_of(dcs_type: str) -> Optional[GroundUnitType]:
     vehicle = vehicle_map.get(dcs_type)
     if vehicle is None:
-        return 0.0
-    unit_type = next(GroundUnitType.for_dcs_type(vehicle), None)
+        return None
+    return next(GroundUnitType.for_dcs_type(vehicle), None)
+
+
+def _weight_of(dcs_type: str) -> float:
+    unit_type = _type_of(dcs_type)
     return 0.0 if unit_type is None else weight(unit_type)
+
+
+def _is_soldier(dcs_type: str) -> bool:
+    # One of a type not known here may be a vehicle.
+    unit_type = _type_of(dcs_type)
+    return unit_type is not None and is_soldier(unit_type)
 
 
 @dataclass
@@ -362,8 +388,9 @@ class _Side:
     player: Player
     state: FrontState
     enemies: list[EnemyGroup]
-    #: Every known enemy ground unit, and every own one.
+    #: Every known enemy ground unit, those without the soldiers, and every own one.
     enemy_units: list[Point]
+    enemy_vehicles: list[Point]
     own_units: list[Point]
     now: datetime
 
@@ -530,7 +557,7 @@ class _Side:
         end = self.front.route_length if self.player.is_blue else 0
         start = self.front.progress_of(_place(group))
         route = between(self.front, start, end)
-        _drive_along(group, route, self.enemy_units, self.now, fresh)
+        _drive_along(group, route, self.enemy_vehicles, self.now, fresh)
 
     def _advance_to(self, body: Optional[float]) -> Optional[float]:
         if body is None:

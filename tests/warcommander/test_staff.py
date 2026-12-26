@@ -636,6 +636,38 @@ def test_spearhead_takes_the_road_behind_an_enemy(game: Game, player: Player) ->
     assert order_at(before, 43, None).road
 
 
+def test_soldiers_keep_nobody_off_the_road(game: Game) -> None:
+    ahead, coming, _ = tanks(game, 10, 10, 10, player=Player.BLUE)
+    tanks(game, 0, 0, 0, player=Player.RED)
+    front = the_front(game)
+    group_of(game, coming).arrived = False
+
+    def by_road(km: float, minute: int, unit_class: Optional[UnitClass]) -> list[bool]:
+        """Whether the spearhead and the group on its way behind it go by road, with
+        such a unit 2 km ahead of each."""
+        places = armies(game, [km, km - 30, 60], [])
+        others = [
+            unit
+            for name in (ahead, coming)
+            if unit_class is not None
+            for unit in enemies_at(
+                f"Near {name}", 1, point_at(front, places[name] + 2 * KM), unit_class
+            )
+        ]
+        orders = check(game, places, minute, others)
+        assert group_of(game, ahead).tactic is Tactic.SPEARHEAD
+        return [isinstance(o, Move) and o.road for o in (orders[ahead], orders[coming])]
+
+    for minute, unit_class in enumerate((UnitClass.INFANTRY, UnitClass.MANPAD)):
+        assert by_road(40, minute, unit_class) == [True, True]
+    # Both are on the road now: soldiers change nothing, a gun does.
+    assert by_road(41, 2, UnitClass.INFANTRY) == [True, True]
+    assert by_road(41, 3, UnitClass.AAA) == [False, False]
+    assert by_road(41, 4, UnitClass.ARTILLERY) == [False, False]
+    # And back to it past the soldiers.
+    assert by_road(41, 5, UnitClass.INFANTRY) == [True, True]
+
+
 def test_stuck_column_leaves_the_road(game: Game) -> None:
     alone, *_ = tanks(game, 10, 0, 0, player=Player.BLUE)
     tanks(game, 0, 0, 0, player=Player.RED)

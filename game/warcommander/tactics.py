@@ -70,10 +70,16 @@ class EnemyGroup:
     name: str
     place: Point
     units: tuple[Point, ...]
+    #: Its units without the soldiers.
+    vehicles: tuple[Point, ...]
     #: 0 for one that is only infantry, artillery, air defence and the like.
     strength: float
     #: That of all its units.
     life: float = 0.0
+
+
+def is_soldier(unit_type: GroundUnitType) -> bool:
+    return unit_type.unit_class in (UnitClass.INFANTRY, UnitClass.MANPAD)
 
 
 def weight(unit_type: GroundUnitType) -> float:
