@@ -62,14 +62,28 @@ class ArmyGenerator:
             self._generate_group(group)
 
     def _generate_group(self, group: BattleGroup) -> None:
-        settings = self.game.settings
         faction = self.game.faction_for(group.player)
         country = self.mission.country(faction.country.name)
-        seen = [self._seen(u.name) or u.place for u in group.units]
-        place = middle_of([p for p in seen if p is not None])
+        place = middle_of([p for p in self._seen_or_known(group) if p is not None])
         if place is None:
             place = self._starting_place(group)
         self._places.append((group, place))
+
+        dcs_group = self.vehicle_group(group, place)
+        country.add_vehicle_group(dcs_group)
+        for unit in group.units:
+            self.unit_map.add_front_line_unit(unit.name, group.home, unit.unit_type)
+        if self.restore is not None:
+            self.restore.place_front_line(dcs_group)
+        self._add_infantry(group, dcs_group, country, _towards_the_enemy(group, place))
+        self._note_group(group)
+
+    def vehicle_group(self, group: BattleGroup, place: Point) -> VehicleGroup:
+        """The group as the mission has it, in no country yet. Units that nobody has
+        seen stand around `place`."""
+        settings = self.game.settings
+        faction = self.game.faction_for(group.player)
+        seen = self._seen_or_known(group)
         forward = _towards_the_enemy(group, place)
         # A unit nobody saw comes behind the others, so that it stands on none of them.
         row = place
@@ -86,7 +100,6 @@ class ArmyGenerator:
             vehicle.player_can_drive = True
             GroundForcePainter(faction, vehicle).apply_livery()
             dcs_group.add_unit(vehicle)
-            self.unit_map.add_front_line_unit(unit.name, group.home, unit.unit_type)
         dcs_group.hidden_on_mfd = True
         dcs_group.set_skill(
             Skill(
@@ -100,12 +113,11 @@ class ArmyGenerator:
         if any(u.unit_type.dcs_unit_type.eplrs for u in group.units):
             start.tasks.append(EPLRS(self.mission.next_eplrs("vehicle")))
         start.tasks.append(OptAlarmState(2 if settings.perf_red_alert_state else 1))
-        country.add_vehicle_group(dcs_group)
+        return dcs_group
 
-        if self.restore is not None:
-            self.restore.place_front_line(dcs_group)
-        self._add_infantry(group, dcs_group, country, forward)
-        self._note_group(group)
+    def _seen_or_known(self, group: BattleGroup) -> list[Optional[Point]]:
+        """Where each unit stands, None for one that nobody has seen."""
+        return [self._seen(unit.name) or unit.place for unit in group.units]
 
     def _seen(self, unit_name: str) -> Optional[Point]:
         return None if self.restore is None else self.restore.seen_at(unit_name)
@@ -139,7 +151,7 @@ class ArmyGenerator:
         country: Country,
         forward: Heading,
     ) -> None:
-        if group.support:
+        if group.support or group.convoy is not None:
             return
         if any(u.unit_type.unit_class in WITH_INFANTRY for u in group.units):
             FlotGenerator.gen_infantry_group_for_group(

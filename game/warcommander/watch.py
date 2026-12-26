@@ -56,6 +56,7 @@ from game.theater.theatergroundobject import (
 from game.transfers import MultiGroupTransport
 from game.utils import Distance, meters, nautical_miles
 from game.warcommander.contacts import IncursionTracker
+from game.warcommander.convoys import SupplyConvoy
 from game.warcommander.general import GeneralEvent
 from game.warcommander.limit import has_begun
 from game.warcommander.menu import package_label
@@ -376,6 +377,8 @@ class WarWatch:
             return f"{enemy.deployable_front_line_units} enemy units left at the front"
         if still_needed:
             return "not destroyed" + _damage(watched)
+        if isinstance(target, SupplyConvoy) and target.is_cut_off:
+            return "not destroyed, but it was cut off from its side"
         if isinstance(target, MultiGroupTransport) and target.size:
             return "not destroyed, it has arrived"
         if target.is_friendly(self.player):

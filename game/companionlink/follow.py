@@ -18,7 +18,8 @@ waypoint may hold the very `Point` of a TGO's or control point's position.
 Flight plans do move (`follow_flights`): a flight not launched has its attack
 waypoints follow its package's target, and its takeoff, landing and divert
 waypoints the ship it departs from, lands at or diverts to, until a minute
-before its start.
+before its start. A supply convoy's place does move, with its group: its attackers
+follow it from where it was when their route was made.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from game.ato.flightwaypointtype import FlightWaypointType
 from game.companionlink.liverecord import LiveTick
 from game.sim import GameUpdateEvents
 from game.theater import NavalControlPoint, TheaterGroundObject
+from game.warcommander.convoys import SupplyConvoy
 
 if TYPE_CHECKING:
     from game import Game
@@ -180,10 +182,11 @@ def follow_flights(
 
     Each role (the package's target, the ship the flight departs from, lands
     at or diverts to) shifts its own waypoint types by the difference between
-    the group's movement (none under `MOVED_M`) and the movement the plan
-    has (`FlightPlan.followed`), once that difference is `MOVED_M` or more:
-    a group back at its planned spot shifts the plan back. A flight whose
-    start time cannot be computed is skipped."""
+    the group's movement (none under `MOVED_M`; a supply convoy's since the
+    route was made) and the movement the plan has (`FlightPlan.followed`),
+    once that difference is `MOVED_M` or more: a group back at its planned
+    spot shifts the plan back. A flight whose start time cannot be computed is
+    skipped."""
     if now is None or not game.dynamic_campaign:
         return []
     if not game.live.following_own_mission:
@@ -217,7 +220,11 @@ def _follow(flight: Flight, moves: dict[UUID, Movement]) -> bool:
     for role, group in groups.items():
         if group is None:
             continue
-        wanted = marker_movement(group, moves) or _STILL
+        if isinstance(group, SupplyConvoy):
+            was_at = plan.target_was_at
+            wanted = Movement(group.position.x - was_at.x, group.position.y - was_at.y)
+        else:
+            wanted = marker_movement(group, moves) or _STILL
         applied = plan.followed.get(role, _STILL)
         dx, dy = wanted.x - applied.x, wanted.y - applied.y
         metres = math.hypot(dx, dy)

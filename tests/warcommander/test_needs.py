@@ -10,18 +10,24 @@ import json
 import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Type
+from typing import Any, Type
 
 import pytest
+from dcs.mapping import Point
 from dcs.unittype import VehicleType
 from dcs.vehicles import AirDefence, Unarmed
 
 from game.ato.flight import Flight
 from game.ato.flighttype import FlightType
+from game.ato.flightwaypointtype import FlightWaypointType
 from game.ato.package import Package
 from game.ato.starttype import StartType
 from game.commander.missionproposals import ProposedFlight
-from game.companionlink.liverecord import LiveTick
+from game.companionlink.flightspawn import generate_flight_table
+from game.companionlink.follow import follow_flights
+from game.companionlink.liverecord import MARKER_PREFIX, LiveTick
+from game.companionlink.liveunitmap import LiveUnitMap
+from game.companionlink.snapshot import LiveSnapshot
 from game.dcs.groundunittype import GroundUnitType
 from game.game import Game
 from game.sim import GameUpdateEvents
@@ -35,7 +41,9 @@ from game.transfers import Convoy, TransferOrder
 from game.unitmap import ConvoyUnit
 from game.utils import meters, nautical_miles
 from game.warcommander.needs import Need, NeedKey, NeedKind, find_needs, propose
-from tests.conftest import new_game, plan_by_hand
+from game.warcommander.planner import PackagePlanner
+from tests.conftest import new_game, plan_by_hand, save_and_load
+from tests.warcommander import test_convoys as supplies
 from tests.warcommander.sites import (
     HAWK,
     PATRIOT,
@@ -443,6 +451,141 @@ def test_arrived_convoy_is_no_need(wargames: Game) -> None:
     assert key in needs(wargames)
     see_lead(2)
     assert key not in needs(wargames)
+
+
+def test_supply_convoy_is_a_need(saved_games: Path, tmp_path: Path) -> None:
+    """Of blue's convoys, one to a base and one to the line, for red."""
+    game = supplies.a_game()
+    supplies.begin(game)
+    game.settings.perf_disable_convoys = True
+    # Its mission runs, so that flights that wait follow their targets.
+    marker = MARKER_PREFIX + game.live.new_marker()
+    game.live.written(LiveUnitMap())
+    first = LiveSnapshot(0, "b1", 1, 0, (), 0, names=frozenset({marker}))
+    game.live.decide(first)
+    fulda = supplies.base(game, "Fulda")
+    supplies.set_stock(game, fulda, 18)
+    supplies.looks(game, 0, 24)
+    supplies.die(game, fulda, 7)
+    supplies.look(game, 25)
+    groups = supplies.convoys(game)
+    to_the_line, to_the_base = groups
+    assert to_the_line.enemy is not None and to_the_base.enemy is None
+
+    def found(minute: int) -> dict[NeedKey, Need]:
+        now = game.conditions.start_time + timedelta(minutes=minute)
+        every = needs(game, Player.RED, now)
+        return {k: n for k, n in every.items() if k.kind is NeedKind.CONVOY}
+
+    assert not found(25), "not in the mission yet"
+    road = to_the_base.way
+    supplies.look(game, 26, {to_the_base.name: road[len(road) // 3]})
+
+    keys = [NeedKey(NeedKind.CONVOY, group.name) for group in groups]
+    assert list(found(26)) == keys
+    assert not [k for k in needs(game) if k.kind is NeedKind.CONVOY], "its own"
+    now = game.conditions.start_time + timedelta(minutes=26)
+    for group, key in zip(groups, keys):
+        need = found(26)[key]
+        assert need.target.position == group.place
+        planner = PackagePlanner(game, Player.RED, now)
+        planned = planner.plan(need, [propose(need)[:1]], lambda _package: None)
+        package = planned.package
+        assert package is not None, planned.reason
+        assert package.primary_task is FlightType.BAI
+        game.red.ato.add_package(package)
+        flight = package.flights[0]
+        assert target_place(flight) == group.place
+        generated = generate_flight_table(
+            game, flight, flight.flight_plan.startup_time(), StartType.COLD
+        )
+        assert [generated.groups[n] for n in attacked(generated.table)] == [group.name]
+        assert found(26)[key].cover is package
+
+    game = save_and_load(game, tmp_path / "convoys.retribution")
+    game.live.end_pickup()
+    game.live.decide(first)
+    to_the_line, to_the_base = groups = supplies.convoys(game)
+    # What waits goes where they are by then.
+    supplies.look(
+        game,
+        30,
+        {
+            to_the_base.name: road[len(road) // 2],
+            to_the_line.name: supplies.on_front(game, 8),
+        },
+    )
+    assert game.live.following_own_mission
+    followed = follow_flights(game, {}, now - timedelta(hours=1))
+    assert follow_flights(game, {}, now - timedelta(hours=1)) == []
+    for group, need, package in zip(groups, found(30).values(), game.red.ato.packages):
+        assert need.target.position == group.place and need.cover is package
+        for flight in package.flights:
+            assert flight in followed
+            assert target_place(flight).distance_to_point(need.target.position) < 1
+
+    # A flight that comes later has the others' ingress, and one whose route is edited
+    # and one of a copied package follow on from where they are.
+    ingress = FlightWaypointType.INGRESS_BAI
+    package = game.red.ato.packages[1]
+    edited = package.flights[0]
+    copied = Package.clone_package(package)
+    later = Flight(package, edited.squadron, 2, FlightType.BAI, StartType.COLD, None)
+    package.add_flight(later)
+    later.recreate_flight_plan()
+    edited.degrade_to_custom_flight_plan()
+    game.red.ato.add_package(copied)
+    flights = [edited, later, copied.flights[0]]
+    places = [(place_of(f, ingress), target_place(f)) for f in flights]
+    assert all(at.distance_to_point(places[0][0]) < 1 for at, _ in places)
+    assert follow_flights(game, {}, now - timedelta(hours=1)) == []
+    was = to_the_base.place
+    assert was is not None
+    supplies.look(game, 30.5, {to_the_base.name: was.point_from_heading(90, 5000)})
+    followed = follow_flights(game, {}, now - timedelta(hours=1))
+    assert set(flights) <= set(followed)
+    there = to_the_base.place
+    assert there is not None and there.distance_to_point(was) > 1000
+    for flight, before in zip(flights, places):
+        for at, then in zip((place_of(flight, ingress), target_place(flight)), before):
+            assert at.x - then.x == pytest.approx(there.x - was.x, abs=1)
+            assert at.y - then.y == pytest.approx(there.y - was.y, abs=1)
+    package.remove_flight(later)
+    game.red.ato.remove_package(copied)
+
+    lost = {u.name for u in to_the_line.units}
+    game.war.army.forget(lost)
+    assert list(found(30)) == keys[1:]
+    supplies.look(game, 31, {to_the_base.name: road[-1]})
+    assert not found(31) and to_the_base.units
+    # One launched all the same flies its route and attacks nothing.
+    late = game.red.ato.packages[1].flights[0]
+    generated = generate_flight_table(
+        game, late, late.flight_plan.startup_time(), StartType.COLD
+    )
+    assert not attacked(generated.table)
+
+
+def target_place(flight: Flight) -> Point:
+    return place_of(
+        flight, FlightWaypointType.TARGET_GROUP_LOC, FlightWaypointType.TARGET_POINT
+    )
+
+
+def place_of(flight: Flight, *types: FlightWaypointType) -> Point:
+    return next(
+        w.position for w in flight.flight_plan.waypoints if w.waypoint_type in types
+    )
+
+
+def attacked(table: dict[str, Any]) -> list[int]:
+    """The ids of the groups that the flight's tasks attack."""
+    return [
+        task["params"]["groupId"]
+        for point in table["route"]["points"].values()
+        for task in point["task"]["params"]["tasks"].values()
+        if task["id"] == "AttackGroup"
+    ]
 
 
 def test_cratered_field_is_no_runway_need(wargames: Game) -> None:

@@ -12,8 +12,9 @@ The record keeps the newest snapshot of the campaign's own mission under the
 name map's uuid as its tick (compressed), so the tick and the name map always
 belong to the same mission; a restored mission is written from it.
 
-The names of the units a capture deleted (`deleted_units`) are saved too, until
-another mission's name map replaces theirs.
+The names of the units a capture deleted, and of supply convoys that are to leave the
+mission (`deleted_units`), are saved too, until another mission's name map replaces
+theirs.
 
 The campaign's mission loaded again from its start (a new `boot`/`session`
 pair with a marker already followed: DCS restarted with the file) is not

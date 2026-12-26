@@ -36,8 +36,16 @@ from game.theater.theatergroundobject import (
     TheaterGroundObject,
 )
 from game.transfers import MultiGroupTransport
+from game.warcommander.army import STOCK
 from game.warcommander.condition import what_is_left, what_is_missing
 from game.warcommander.contacts import Incursion, types_of
+from game.warcommander.convoys import (
+    SupplyConvoy,
+    arrives_at,
+    full_strength,
+    stock_at,
+    vehicle_rate,
+)
 from game.warcommander.industry import Industry, TURNAROUND, turnaround, working
 from game.warcommander.intercept import cap_on_it
 from game.warcommander.limit import aircraft_committed, has_begun, limit_of
@@ -78,6 +86,7 @@ if TYPE_CHECKING:
     from game.ato.package import Package
     from game.companionlink.snapshot import LiveSnapshot
     from game.squadrons import Squadron
+    from game.warcommander.army import BattleGroup
     from game.warcommander.menu import Menu
     from game.warcommander.repairs import Work
 
@@ -223,6 +232,7 @@ class _Report:
             *_part("READY AIRCRAFT (+ landed, not ready yet)", self._ready()),
             *_part("REPLACEMENTS", self._replacements()),
             *_part("REPAIRS", self._repairs()),
+            *_part("SUPPLY", self._supply()),
             *_part(
                 "OUR FLIGHTS",
                 [self._package(p) for p in self.coalition.ato.packages if p.flights],
@@ -352,12 +362,7 @@ class _Report:
         rate = replacement_rate(self.game, self.player)
         if not rate:
             return []
-        parts = [f"{round(rate, 1):g} an hour"]
-        side = self.game.war.side(self.player)
-        if at_start := (side.industry_at_start or {}).get(Industry.FACTORY):
-            works = working(self.game, self.player, Industry.FACTORY)
-            # A captured one can make them more than there were.
-            parts[0] += f", {works} of {max(works, at_start)} factories work"
+        parts = [f"{round(rate, 1):g} an hour{self._factories()}"]
         squadrons = self.coalition.air_wing.iter_squadrons()
         if missing := sum(squadron.missing_aircraft for squadron in squadrons):
             parts.append(f"{missing} aircraft missing")
@@ -371,6 +376,59 @@ class _Report:
                     f"about {at:%H:%M}"
                 )
         return [" | ".join(parts)]
+
+    def _factories(self) -> str:
+        """How many of the side's factories work, to stand after a rate; nothing for a
+        side that had none."""
+        side = self.game.war.side(self.player)
+        at_start = (side.industry_at_start or {}).get(Industry.FACTORY)
+        if not at_start:
+            return ""
+        works = working(self.game, self.player, Industry.FACTORY)
+        # A captured one can make them more than there were.
+        return f", {works} of {max(works, at_start)} factories work"
+
+    def _supply(self) -> list[str]:
+        """How fast new vehicles are made, the bases at the front that miss some, and the
+        side's convoys; nothing for a side without an army."""
+        if not self.game.war.army.groups_at_start[self.player]:
+            return []
+        bases = [cp for cp in self.bases if cp.captured is self.player]
+        at_the_front = [cp for cp in bases if cp.has_frontline]
+        lines = []
+        # Without a front nothing is needed, and nothing made.
+        if at_the_front and (rate := vehicle_rate(self.game, self.player)):
+            lines.append(f"{round(rate, 1):g} vehicles an hour{self._factories()}")
+        lines += filter(None, map(self._missing_at, at_the_front))
+        return lines + [
+            self._convoy(group)
+            for group in self.game.war.army.groups
+            if group.convoy is not None and group.player is self.player
+        ]
+
+    def _missing_at(self, base: ControlPoint) -> str:
+        """What the base and its fronts have of what they should; nothing when that is
+        all."""
+        army = self.game.war.army
+        stock = stock_at(base)
+        parts, missing = [f"stock {stock} of {STOCK}"], stock < STOCK
+        for enemy, front in base.front_lines.items():
+            has = sum(g.fighting_units for g in army.at_front(front, self.player))
+            full = full_strength(front, self.player)
+            missing |= has < full
+            which = f" with {enemy.name}" if len(base.front_lines) > 1 else ""
+            parts.append(f"front{which} {has} of {full}")
+        return f"{base.name}: {', '.join(parts)}" if missing else ""
+
+    def _convoy(self, group: BattleGroup) -> str:
+        units = len(group.units)
+        text = f"{group.name}, {units} unit{'s' if units != 1 else ''}, to "
+        if group.goes_to_a_base or group.enemy is None:
+            text += group.home.name
+        else:
+            text += f"the front with {group.enemy.name}"
+        at = arrives_at(group, self.now)
+        return f"{text} about {at:%H:%M}" if at else text
 
     def _repairs(self) -> list[str]:
         """What of the side is down or damaged and when it is back, and how long its
@@ -543,7 +601,13 @@ class _Report:
             target = need.target
             if isinstance(target, MultiGroupTransport):
                 what = "Convoy" if need.key.kind is NeedKind.CONVOY else "Cargo ship"
-                under_way.append(f"{what} {target.name} to {target.destination.name}")
+                base = target.destination.name
+                where = f"to {base}"
+                if isinstance(target, SupplyConvoy) and target.is_to_the_line:
+                    where = f"from {base} to its front"
+                    if (enemy := target.group.enemy) is not None:
+                        where += f" with {enemy.name}"
+                under_way.append(f"{what} {target.name} {where}")
             elif isinstance(target, TheaterGroundObject):
                 if need.key.kind is NeedKind.ARMOR:
                     add(target, "Battle position")

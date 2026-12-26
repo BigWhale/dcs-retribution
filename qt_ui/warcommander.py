@@ -53,10 +53,12 @@ both the replacements of their lost aircraft and pilots (`game.warcommander.supp
 whether or not a commander is switched on. The same goes for the repairs of both
 (`game.warcommander.repairs`), which `Repairer` sends to the mission, and, once a
 minute of mission time, for the staff's look at the armies (`game.warcommander.staff`),
-whose orders `Marshal` sends. Where a front line has moved far, CAS packages not begun
-yet are planned again and the drones follow (`game.warcommander.aircover`); a package
-shown in a dialog keeps its plan then. The battle groups that the staff gives up as lost
-are written off (`game.companionlink.livelosses.write_off`).
+whose orders `Marshal` sends, and at their supply (`game.warcommander.convoys`), whose
+convoys `Dispatcher` puts into the mission. Where a front line has moved far, CAS
+packages not begun yet are planned again and the drones follow
+(`game.warcommander.aircover`); a package shown in a dialog keeps its plan then. The
+battle groups that the staff gives up as lost are written off
+(`game.companionlink.livelosses.write_off`).
 
 A commander that is switched off cancels and removes nothing. Its packages go on:
 they are still held to the limit, released when they fit, and a failed launch is
@@ -109,6 +111,8 @@ from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.warcommander.aircover import move_air
 from game.warcommander.army import BattleGroup, Orbit
+from game.warcommander.army import Orbit
+from game.warcommander.convoys import supply
 from game.warcommander.decide import COOLDOWN, run_pass
 from game.warcommander.limit import (
     expired,
@@ -123,6 +127,7 @@ from game.warcommander.repairs import repair
 from game.warcommander.staff import command, follow
 from game.warcommander.supply import replace_lost
 from qt_ui.dialogs import planning_locked
+from qt_ui.dispatcher import Dispatcher
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
 from qt_ui.general import General
@@ -229,6 +234,7 @@ class WarCommander(QObject):
         self.redirector.unsure.connect(self._on_unsure)
         self.repairer = Repairer(launcher, self)
         self.marshal = Marshal(self)
+        self.dispatcher = Dispatcher(launcher, self)
         self.general = General(
             lambda player: ModelAto(self._ato_model(player)), self.redirector, self
         )
@@ -274,6 +280,7 @@ class WarCommander(QObject):
             return
         self.repairer.stop()
         self.marshal.stop()
+        self.dispatcher.stop()
         self._game = game
         self._mission = None
         self._times = {}
@@ -294,6 +301,7 @@ class WarCommander(QObject):
         self.redirector.stop()
         self.repairer.stop()
         self.marshal.stop()
+        self.dispatcher.stop()
 
     @Slot()
     def check(self) -> None:
@@ -356,8 +364,9 @@ class WarCommander(QObject):
     def _command_armies(
         self, game: Game, now: datetime, snapshot: Optional[LiveSnapshot]
     ) -> None:
-        """Once a minute the staff looks at both armies, and what it wants of them that
-        the mission has not confirmed is sent."""
+        """Once a minute the staff looks at both armies and their supply. What it wants
+        of them that the mission has not confirmed is sent, and so are the convoys that
+        are not in the mission."""
         if snapshot is None or (snapshot.boot, snapshot.session) != game.live.current:
             return
         # The clock may go back a little with a new snapshot.
@@ -376,6 +385,7 @@ class WarCommander(QObject):
         events = GameUpdateEvents()
         follow(game, snapshot, now, events)
         try:
+            supply(game, snapshot, now)
             lost = command(game, snapshot, now)
             if lost:
                 self._write_off(game, lost, (snapshot.boot, snapshot.session))
@@ -387,6 +397,7 @@ class WarCommander(QObject):
         with _logged("moving CAS and drones"):
             drones = self._move_air(game, now, snapshot)
         self.marshal.send(game, [*orders, *drones], snapshot)
+        self.dispatcher.send(game, snapshot, now)
 
     def _write_off(
         self, game: Game, lost: list[BattleGroup], mission: tuple[str, int]

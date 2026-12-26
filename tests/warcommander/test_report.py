@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from dcs.vehicles import AirDefence
+from shapely.geometry import LineString
 
 from game.ato.flighttype import FlightType
 from game.companionlink.snapshot import LiveSnapshot, LiveUnit
@@ -23,6 +24,7 @@ from game.warcommander.needs import NeedKind, find_needs
 from game.warcommander.report import answer_schema, system_text, write_report
 from game.warcommander.supply import replace_lost
 from tests.conftest import new_game, plan_by_hand
+from tests.warcommander import test_convoys as supplies
 from tests.warcommander.sites import (
     PATRIOT,
     SA_2,
@@ -73,6 +75,7 @@ HEADINGS = (
     "READY AIRCRAFT",
     "REPLACEMENTS",
     "REPAIRS",
+    "SUPPLY",
     "OUR FLIGHTS",
     "ENEMY AIR DEFENCES AND TARGETS",
     "MENU",
@@ -362,6 +365,7 @@ def test_report_has_no_empty_parts(game: Game) -> None:
         "FRONTS",
         "READY AIRCRAFT",
         "REPLACEMENTS",
+        "SUPPLY",
         "ENEMY AIR DEFENCES AND TARGETS",
         "MENU",
     ]
@@ -505,6 +509,65 @@ def test_repairs_held_back_by_the_enemy(game: Game) -> None:
     ]
 
 
+def test_report_tells_of_supply(saved_games: Path) -> None:
+    game = supplies.a_game()
+    supplies.begin(game)
+    fulda = supplies.base(game, "Fulda")
+
+    def told(minute: float, player: Player = Player.BLUE) -> list[str]:
+        report = write_report(
+            game, player, clock(game, minute), Menu([], 0), in_the_air(game), ()
+        )
+        if "SUPPLY" not in report:
+            return []
+        parts = headings(report)
+        assert parts[parts.index("SUPPLY") + 1] == "ENEMY AIR DEFENCES AND TARGETS"
+        return part(report, "SUPPLY")
+
+    rate = "  24 vehicles an hour, 4 of 4 factories work"
+    supplies.look(game, 0)
+    assert told(0) == [rate], "nothing is missing"
+
+    supplies.set_stock(game, fulda, 18)
+    supplies.looks(game, 1, 25)
+    [to_the_base] = supplies.convoys(game)
+    supplies.die(game, fulda, 7)
+    supplies.look(game, 26)
+    [_, to_the_line] = supplies.convoys(game)
+    # Half an hour, and a little more, from the end of the road, and from the battle
+    # groups at 40 km.
+    road = to_the_base.way
+    near = LineString([(p.x, p.y) for p in road])
+    at = near.interpolate(near.length - 20300)
+    places = {
+        to_the_base.name: road[0].new_in_same_map(at.x, at.y),
+        to_the_line.name: supplies.on_front(game, 19.7),
+    }
+    supplies.look(game, 27, places)
+    there = f"{clock(game, 57):%H:%M}"
+    assert told(27) == [
+        rate,
+        "  Fulda: stock 11 of 30, front 23 of 30",
+        f"  Blue Supply 1, 10 units, to Fulda about {there}",
+        "  Blue Supply 2, 7 units, to the front with Bindersleben about " + there,
+    ]
+    assert told(27, Player.RED) == ["  24 vehicles an hour, 4 of 4 factories work"]
+    enemy = write_report(
+        game, Player.RED, clock(game, 27), Menu([], 0), in_the_air(game), ()
+    )
+    assert "  Convoy Blue Supply 1 to Fulda" in enemy.splitlines()
+    assert (
+        "  Convoy Blue Supply 2 from Fulda to its front with Bindersleben"
+        in enemy.splitlines()
+    )
+
+    game.settings.vehicle_rate_blue = 0
+    assert told(27)[0].startswith("  Fulda: ")
+    # A side that never had an army gets nothing.
+    game.war.army.groups_at_start[Player.RED] = 0
+    assert told(27, Player.RED) == []
+
+
 @pytest.mark.parametrize("player", [Player.BLUE, Player.RED])
 def test_report_says_nothing_hidden(game: Game, player: Player) -> None:
     """The enemy's squadrons and flights are named nowhere, and change nothing."""
@@ -582,6 +645,20 @@ def test_system_text_tells_of_repairs() -> None:
     assert "Other STRIKE targets matter little now" not in text
     assert "what is destroyed comes back in time, but radars do not" in text
     assert "more slowly, at half the pace when all are down" in text
+
+
+def test_system_text_tells_of_supply() -> None:
+    text = " ".join(system_text().split())
+    assert "Lost vehicles are replaced too: convoys bring new ones" in text
+    assert "Factories make vehicles as well as aircraft" in text
+    assert "without its ammo depots a base can keep fewer vehicles at its front" in text
+    assert (
+        "What a destroyed convoy carried is missed when it would have arrived: "
+        "SUPPLY has the times of yours" in text
+    )
+    start = text.index("- Lost vehicles")
+    told = text[start : text.index(" - ", start)]
+    assert not any(c.isdigit() for c in told)
 
 
 def test_system_text_tells_when_to_finish_a_site() -> None:

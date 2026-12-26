@@ -2,7 +2,8 @@
 
 `follow` notes from a snapshot of the campaign's own mission where the vehicles are,
 which groups on their way have reached their front, and where the front lines stand:
-in the middle between the main bodies of both sides.
+in the middle between the main bodies of both sides. The arrival of a convoy is up to
+`game.warcommander.convoys.supply`, which comes between `follow` and `command`.
 
 `command` then picks the tactic of every battle group and works out the one order that
 it should have (`BattleGroup.wanted`). An order stays the same by value until there is a
@@ -20,6 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import cached_property, lru_cache
+from statistics import median
 from typing import Optional, TYPE_CHECKING
 
 from dcs.mapping import Point
@@ -34,6 +36,7 @@ from game.warcommander.army import (
     Duty,
     Fire,
     FrontState,
+    gathering_place,
     GroupOrder,
     line_between_armies,
     main_body,
@@ -152,6 +155,9 @@ def _note_places(game: Game, snapshot: LiveSnapshot) -> None:
         for unit in group.units:
             if (live := seen.get(unit.name)) is not None:
                 unit.place = Point(live.x, live.y, game.theater.terrain)
+                group.in_mission = True
+        if group.convoy is not None and (place := group.place) is not None:
+            group.convoy.position = place
 
 
 def _start_afresh(army: Army, mission: tuple[str, int], now: datetime) -> None:
@@ -169,12 +175,15 @@ def _start_afresh(army: Army, mission: tuple[str, int], now: datetime) -> None:
 
 
 def _note_arrivals(game: Game, front: FrontLine, player: Player) -> list[BattleGroup]:
-    """Notes which of the side's groups have reached the front; those that did now."""
+    """Notes which of the side's groups have reached the front, without convoys; those
+    that did now."""
     # Not of spearheads, which nobody behind them would ever catch up with.
     body = steady_body(front, player)
     came = []
     for group in game.war.army.groups:
         if group.arrived or group.player is not player or group.front != front:
+            continue
+        if group.convoy is not None:
             continue
         if _has_arrived(group, None if body is None else point_at(front, body)):
             group.arrived = True
@@ -244,9 +253,11 @@ def command(game: Game, snapshot: LiveSnapshot, now: datetime) -> list[BattleGro
         u.name: _life_of(u) for u in snapshot.units if u.name not in game.live.dead
     }
     for group in game.war.army.groups:
-        watch(group, lives, by_name[group.player.opponent], now)
+        # A convoy that waits to be put into the mission does not stand idle.
+        if group.in_mission:
+            watch(group, lives, by_name[group.player.opponent], now)
     for group in game.war.army.groups:
-        if not group.arrived:
+        if not group.arrived and group.in_mission:
             with _logged(group.name):
                 _go_to_the_front(group, known[group.player.opponent], now)
     for front in game.theater.conflicts():
@@ -358,7 +369,7 @@ class _Side:
 
     def command(self) -> None:
         body = main_body(self.front, self.player)
-        self._command_groups(body)
+        self._command_groups()
         self._command_support(body)
 
     @cached_property
@@ -395,7 +406,7 @@ class _Side:
 
     # The battle groups.
 
-    def _command_groups(self, body: Optional[float]) -> None:
+    def _command_groups(self) -> None:
         before = self.tactic
         self.state.tactics[self.player] = tactic_for(before, self.odds)
         ended = before is not self.tactic and self.tactic is Tactic.LINE
@@ -411,10 +422,17 @@ class _Side:
             if group.name in spearheads:
                 self._drive(group)
         others = [g for g in free if g.name not in spearheads]
+        # Not from the main body: that counts the groups that attack elsewhere, and the
+        # others would stand, or be sent back, for them.
+        steps_from = (
+            median(self.front.progress_of(_place(g)) for g in others)
+            if others
+            else None
+        )
         if self.tactic is not Tactic.LINE:
-            self._step(others, Tactic.ADVANCE, self._advance_to(body))
+            self._step(others, Tactic.ADVANCE, self._advance_to(steps_from))
         elif self.odds >= 1 and not ended:
-            self._step(others, Tactic.LINE, self._close_up_to(body))
+            self._step(others, Tactic.LINE, self._close_up_to(steps_from))
         else:
             self._stop(others)
 
@@ -692,7 +710,7 @@ class _Side:
 
 def _go_to_the_front(group: BattleGroup, enemies: list[Point], now: datetime) -> None:
     """Moves a group that has not arrived along its way, then along the front's route
-    to the main body there."""
+    to the main body there, or without one to where that would gather."""
     place, front = group.place, group.front
     if place is None:
         return
@@ -703,9 +721,11 @@ def _go_to_the_front(group: BattleGroup, enemies: list[Point], now: datetime) ->
     if not route or place.distance_to_point(route[-1]) <= THERE_WITHIN:
         # Driven to its end, or the group would come back to it.
         group.way = ()
-        body = None if front is None else main_body(front, group.player)
-        if front is None or body is None:
+        if front is None:
             return
+        body = main_body(front, group.player)
+        if body is None:
+            body = gathering_place(front, group.player)
         route = between(front, front.progress_of(place), body)
     _drive_along(group, route, enemies, now, fresh)
 
@@ -731,9 +751,14 @@ def _drive_along(
                 return
     if place.distance_to_point(route[-1]) <= THERE_WITHIN:
         return
-    # Off road it was sent to where the road is clear, if only for a short rest.
+    # Off road it was sent to where the road is clear, if only for a short rest. A
+    # convoy is a column anyway.
     came_off_road = not fresh and isinstance(order, Move) and not order.road
-    points, road = next_stretch(route, enemies, short_end_by_road=came_off_road)
+    points, road = next_stretch(
+        route,
+        enemies,
+        short_end_by_road=came_off_road or group.convoy is not None,
+    )
     _order(group, Move(tuple((p.x, p.y) for p in points), road), now)
 
 

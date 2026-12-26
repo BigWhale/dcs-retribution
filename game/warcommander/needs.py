@@ -9,7 +9,8 @@ Two things are read from the running mission: a runway it destroyed
 is that of its first living unit in the newest snapshot (`game.live.tick`),
 found through the name map, or its origin without one. Within `ARRIVED` of the
 end of its route it has arrived and is no target any more: nothing in a dynamic
-campaign takes it off the map.
+campaign takes it off the map. A supply convoy (`SupplyConvoy`) is where its group is,
+and a target for as long as the army has it as a convoy.
 
 A need is covered while a package of any origin has its kind and target
 (`covers`); `DEAD` and `FINISH`, the two attacks on a site, cover each other. One
@@ -72,6 +73,7 @@ from game.theater.theatergroundobject import (
 from game.transfers import CargoShip, Convoy, MultiGroupTransport
 from game.utils import meters
 from game.warcommander.condition import is_crippled
+from game.warcommander.convoys import SupplyConvoy
 
 if TYPE_CHECKING:
     from game import Game
@@ -372,6 +374,9 @@ def _targets(
     for kind, transport in transports:
         if not transport.size:
             continue  # destroyed
+        if isinstance(transport, SupplyConvoy):
+            yield kind, transport, transport.position
+            continue
         place = places.get(id(transport), transport.position)
         end = (
             transport.route_end

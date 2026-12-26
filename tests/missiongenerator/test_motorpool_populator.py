@@ -640,7 +640,8 @@ def test_cached_motorpool_plan_survives_unchanged_reconciliation() -> None:
         ingress=ingress,
         targets=[waypoint],
     )
-    cached_plan = StrikeFlightPlan(cast(Any, SimpleNamespace()), layout)
+    flight = SimpleNamespace(package=SimpleNamespace(target=tgo))
+    cached_plan = StrikeFlightPlan(cast(Any, flight), layout)
     cached_targets = list(cached_plan.layout.ingress.targets)
 
     populator.populate()

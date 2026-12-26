@@ -77,6 +77,9 @@ loggers:
   qt_ui.marshal:
     # An order that a battle group did not get.
     level: INFO
+  qt_ui.dispatcher:
+    # A supply convoy that could not be spawned.
+    level: INFO
   qt_ui.flightremover:
     # One or two lines per flight removed from the running mission.
     level: INFO

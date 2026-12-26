@@ -63,6 +63,8 @@ class FlightPlan(ABC, Generic[LayoutT]):
         #: role ("target", "departure", "arrival", "divert"); see
         #: `game.companionlink.follow.follow_flights`.
         self.followed: dict[str, Movement] = {}
+        #: Where the package's target was when the waypoints were made.
+        self.target_was_at = flight.package.target.position
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         if "tot_offset" not in state:

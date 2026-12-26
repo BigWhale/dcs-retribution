@@ -56,22 +56,29 @@ from game.companionlink.restore import (
 from game.companionlink.snapshot import LiveSnapshot, parse_snapshot
 from game.dcs.aircrafttype import AircraftType
 from game.game import Game
+from game.data.units import UnitClass
 from game.naming import is_drone_name
 from game.missiongenerator import MissionGenerator
+from game.sim import GameUpdateEvents
 from game.sim.missionsimulation import MissionSimulation
 from game.squadrons import Squadron
 from game.theater import Airfield, ControlPoint, Fob, FrontLine, Player
 from game.theater.theatergroundobject import ShipGroundObject
 from game.transfers import TransferOrder
 from game.unitmap import FrontLineUnit
-from game.warcommander.army import Tactic
+from game.warcommander.army import Move, Tactic
+from game.warcommander.convoys import supply
 from game.warcommander.limit import ai_aircraft
+from game.warcommander.staff import command, follow
 from qt_ui.dialogs import planning_locked
 from tests.conftest import (
+    convoy_of,
     generate_starting_mission,
+    group_in_mission,
     new_game,
     plan_by_hand,
     save_and_load,
+    short_of_vehicles,
     squadrons,
 )
 
@@ -1200,6 +1207,70 @@ def test_army_unit_missing_in_the_tick(
     assert all(
         math.dist(at(units[lost.name].position), at(u.position)) > 10 for u in others
     )
+
+
+def look(game: Game, snapshot: LiveSnapshot) -> None:
+    """The staff's look at the armies and their supply."""
+    assert snapshot.abs_time is not None
+    follow(game, snapshot, snapshot.abs_time, GameUpdateEvents())
+    supply(game, snapshot, snapshot.abs_time)
+    command(game, snapshot, snapshot.abs_time)
+
+
+def test_convoy_after_continue(own: Game, start_miz: Path, tmp_path: Path) -> None:
+    under_way, waiting = Player.BLUE, Player.RED
+    goals = {player: short_of_vehicles(own, player) for player in (under_way, waiting)}
+    look(own, tick_of(own, start_miz))
+    ways = {player: convoy_of(own, player).way for player in goals}
+    x, y = at(ways[under_way][1])
+    # The tick saw it farther on than the staff's last look.
+    group = group_in_mission(convoy_of(own, under_way))
+    for i, unit in enumerate(group["units"]):
+        unit |= {"x": x + 25.0 * i, "y": y, "hdg": 45.0}
+    tick_of(own, start_miz, extra=[group])
+
+    result = write_restore(own, tmp_path / "retribution_dynamic.miz")
+
+    written = army_groups(own, read_miz(result.path))
+    for unit, vehicle in zip(group["units"], written[group["name"]].units):
+        assert near(at(vehicle.position), (unit["x"], unit["y"]))
+    convoy = convoy_of(own, waiting)
+    for unit, vehicle in zip(convoy.units, written[convoy.name].units):
+        assert unit.place is not None and near(at(vehicle.position), at(unit.place))
+    snapshot = snapshot_of(own, result.path, boot="b2")
+    assert own.live.decide(snapshot) is MissionVerdict.OWN
+    look(own, snapshot)
+    for player, goal in goals.items():
+        convoy = convoy_of(own, player)
+        assert convoy.in_mission, "so it is not spawned"
+        assert convoy.home is goal
+        assert isinstance(convoy.wanted, Move) and convoy.wanted.road
+        assert near(convoy.wanted.points[-1], at(ways[player][-1]), within=1)
+
+
+def test_no_infantry_with_a_convoy(own: Game, start_miz: Path, tmp_path: Path) -> None:
+    short_of_vehicles(own, Player.BLUE)
+    look(own, tick_of(own, start_miz))
+    convoy = convoy_of(own, Player.BLUE)
+    with_infantry = next(
+        t
+        for t in own.blue.faction.frontline_units
+        if t.unit_class in (UnitClass.APC, UnitClass.IFV)
+    )
+    for unit in convoy.units:
+        unit.unit_type = with_infantry
+    own.settings.perf_infantry = True
+
+    result = write_restore(own, tmp_path / "retribution_dynamic.miz")
+
+    assert convoy.place is not None
+    start = miz_units(start_miz)
+    near_it = {
+        name
+        for name, unit in miz_units(result.path).items()
+        if name not in start and near((unit["x"], unit["y"]), at(convoy.place), 1000)
+    }
+    assert near_it == {unit.name for unit in convoy.units}
 
 
 def test_convoy_rejoins_its_route(sea: Game, sea_miz: Path, tmp_path: Path) -> None:

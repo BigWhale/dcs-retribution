@@ -24,8 +24,8 @@ class ArmyGroupJs(BaseModel):
 
     @staticmethod
     def all_in_game(game: Game) -> list[ArmyGroupJs]:
-        """The battle and support groups of both sides that were seen at a place; none
-        in a turn-based campaign."""
+        """The battle and support groups and the convoys of both sides that have a place;
+        none in a turn-based campaign."""
         return [
             ArmyGroupJs(
                 name=group.name,

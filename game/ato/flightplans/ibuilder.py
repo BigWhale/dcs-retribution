@@ -54,6 +54,8 @@ class IBuilder(ABC, Generic[FlightPlanT, LayoutT]):
             self.package.waypoints = PackageWaypoints.create(
                 self.package, self.coalition, dump_debug_info
             )
+        else:
+            self.package.waypoints.follow(self.package.target)
 
     @property
     def theater(self) -> ConflictTheater:

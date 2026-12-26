@@ -86,7 +86,7 @@ class SpawnsView:
 class SpawnRequest:
     name: str
     country: int
-    category: str  # "plane" | "helicopter"
+    category: str  # "plane" | "helicopter" | "ground"
     group: dict[str, Any]  # the pydcs table, ready to send
     at: float | None = None  # None: at once
 
@@ -169,8 +169,9 @@ class CompanionCommands:
         self._token = token
         self._timeout = timeout
 
-    def spawn(self, request: SpawnRequest) -> str:
-        """Asks for a spawn; its id ("s-1")."""
+    def spawn(self, request: SpawnRequest, quiet: bool = False) -> str:
+        """Asks for a spawn; its id ("s-1"). With `quiet` the caller logs a
+        refusal."""
         body = request.body()
         resp = self._send(
             "POST",
@@ -179,7 +180,7 @@ class CompanionCommands:
             headers={"Content-Type": "application/json"},
         )
         if resp.status_code != 202:
-            raise self._refusal(resp)
+            raise self._refusal(resp, quiet)
         spawn_id = self._json(resp).get("id")
         if not isinstance(spawn_id, str) or not spawn_id:
             raise CommandError(resp.status_code, "the spawn answer has no id")

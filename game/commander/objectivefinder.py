@@ -233,7 +233,15 @@ class ObjectiveFinder:
         return self._targets_by_range(airfields)
 
     def convoys(self) -> Iterator[Convoy]:
-        """Iterates over enemy convoys travelling to an active front line."""
+        """Iterates over the enemy's supply convoys in the running mission, whatever the
+        setting, then over its convoys of a turn travelling to an active front line."""
+        for group in self.game.war.army.groups:
+            if (
+                group.convoy is not None
+                and group.in_mission
+                and group.player is self.is_player.opponent
+            ):
+                yield group.convoy
         if self.game.settings.perf_disable_convoys:
             return
         transfers = self.game.coalition_for(self.is_player.opponent).transfers

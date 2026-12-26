@@ -104,6 +104,7 @@ def update_package_waypoints_if_primary_flight(
 ) -> None:
     wpts = flight.package.waypoints
     if flight is flight.package.primary_flight and wpts:
+        wpts.follow(flight.package.target)
         if waypoint.waypoint_type is FlightWaypointType.JOIN:
             wpts.join = waypoint.position
         elif waypoint.waypoint_type is FlightWaypointType.SPLIT:

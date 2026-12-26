@@ -2,7 +2,7 @@
 
 Each side gets one aircraft at a time while the mission runs, at the rate of its
 setting (`replacement_rate_blue`, `replacement_rate_red`) with all its factories
-working, and at `FACTORY_FLOOR` of it with none (`replacement_rate`). It goes to the
+working, and at a quarter of it with none (`industry.pace`). It goes to the
 squadron that misses the largest share of its aircraft (`next_squadron`), and is only a
 number: it stands on no ramp and can be given a flight at once. Every squadron also has
 as many living pilots as aircraft, whatever the rate.
@@ -24,16 +24,13 @@ from typing import Optional, TYPE_CHECKING
 from game.companionlink.flightstatus import runway_destroyed
 from game.theater import NavalControlPoint, ParkingType
 from game.theater.player import Player
-from game.warcommander.industry import Industry, note_start, share
+from game.warcommander.industry import note_start, pace
 
 if TYPE_CHECKING:
     from game import Game
     from game.squadrons import Squadron
 
 log = logging.getLogger("game.warcommander")
-
-#: The share of the rate that is left to a side whose factories are all down.
-FACTORY_FLOOR = 0.25
 
 #: What `Replacements.progress` may be short of a whole aircraft by, for rounding.
 _ROUNDING = 1e-9
@@ -57,8 +54,7 @@ def replacement_rate(game: Game, player: Player) -> float:
         if player.is_blue
         else settings.replacement_rate_red
     )
-    works = share(game, player, Industry.FACTORY)
-    return rate * (FACTORY_FLOOR + (1 - FACTORY_FLOOR) * works)
+    return rate * pace(game, player)
 
 
 def next_squadron(game: Game, player: Player) -> Optional[Squadron]:

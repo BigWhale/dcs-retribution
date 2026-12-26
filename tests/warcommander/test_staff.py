@@ -490,6 +490,35 @@ def test_a_step_waits_for_its_neighbours(
     assert km_apart(end_of(game, third[b]), point_at(front, at(55))) < 0.5
 
 
+def test_closing_up_does_not_wait_for_an_attack_elsewhere(
+    game: Game, open_land: None
+) -> None:
+    """The one that hunts behind the line does not hold the other's steps back. In
+    `ADVANCE` a fight does (`test_steering.py`)."""
+    behind, ahead = tanks(game, 15, 15, 0, player=Player.BLUE)
+    reds = tanks(game, 10, 10, 10, player=Player.RED)
+    front = the_front(game)
+    raid = enemies_at("Raid", 1, beside_road(game, 40, 10))
+    at = point_at(front, 50 * KM)
+    ends: list[Point] = []
+
+    for minute in range(16):
+        places: dict[str, float | Point] = {behind: 40 * KM, ahead: at}
+        ordered = check(game, places | dict.fromkeys(reds, 80 * KM), minute, raid)
+        assert group_of(game, behind).tactic is Tactic.ATTACK
+        end = end_of(game, ordered[ahead])
+        if not ends or end != ends[-1]:
+            ends.append(end)
+        # At 20 km/h.
+        at = at.point_from_heading(at.heading_between_point(end), KM / 3)
+
+    # The second begins when it is within a kilometre of the first.
+    assert [front.progress_of(e) / KM for e in ends] == [
+        pytest.approx(55, abs=0.5),
+        pytest.approx(59, abs=0.5),
+    ]
+
+
 def test_even_armies_close_up(game: Game, open_land: None) -> None:
     even_tanks(game)
     front = the_front(game)

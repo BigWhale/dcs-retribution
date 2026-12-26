@@ -282,6 +282,7 @@ class Package(RadioFrequencyContainer):
             cf = Flight.clone_flight(f)
             cf.flight_plan.layout = deepcopy(f.flight_plan.layout)
             cf.flight_plan.followed = dict(f.flight_plan.followed)
+            cf.flight_plan.target_was_at = f.flight_plan.target_was_at
             cf.package = clone
             clone.add_flight(cf)
         return clone
