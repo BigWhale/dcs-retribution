@@ -24,6 +24,7 @@ import logging
 import os
 import threading
 import zlib
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -1168,11 +1169,18 @@ def test_pick_up_with_an_unknown_convoy(
     followed_save: FollowedSave,
     commands: FakeCommands,
 ) -> None:
-    """Two convoys were spawned after the save, one of which the save's army has."""
+    """Three convoys were spawned after the save. The save's army has one of them, and
+    the units of another in a battle group."""
     loaded = followed_save.game
     loaded.war.army.convoys_made = 7
     supply_at(followed_save, 2, Player.BLUE)
     known = convoy_of(loaded, Player.BLUE)
+    battle_group = next(
+        g for g in loaded.war.army.groups if g.player.is_blue and not g.support
+    )
+    joined = replace(battle_group.units[0], name="Blue Supply 7-1")
+    joined.dcs_group = "Blue Supply 7"
+    battle_group.units.append(joined)
     unknown = group_in_mission(known, 800) | {"name": "Blue Supply 9"}
     names = [f"Blue Supply 9-{i}" for i in range(1, 11)]
     for unit, name in zip(unknown["units"], names):
@@ -1180,10 +1188,11 @@ def test_pick_up_with_an_unknown_convoy(
     commands.spawns = [
         SpawnInfo(4, "LIVE 1", 2, "spawned", None, ()),
         SpawnInfo(5, known.name, 2, "spawned", None, ()),
+        SpawnInfo(7, "Blue Supply 7", 2, "spawned", None, (joined.name,)),
         SpawnInfo(6, "Blue Supply 9", 2, "spawned", None, tuple(names)),
     ]
     commands.spawns_mission = ("b1", 1, 1180.0)
-    commands.groups = {known.name: 10, "Blue Supply 9": 10}
+    commands.groups = {known.name: 10, "Blue Supply 7": 1, "Blue Supply 9": 10}
     live = {"name": "LIVE 1", "cat": 0, "id": 1, "units": []}
     groups = [live, group_in_mission(known), unknown]
 
@@ -1206,7 +1215,7 @@ def test_pick_up_with_an_unknown_convoy(
 
     assert [body["name"] for body, _ in commands.despawns] == ["Blue Supply 9"]
     assert loaded.live.deleted_units == set(names)
-    assert known in loaded.war.army.groups and known.in_mission is False
+    assert known in loaded.war.army.groups and joined in battle_group.units
     supply_at(followed_save, 5, Player.RED)
     assert convoy_of(loaded, Player.RED).name == "Red Supply 10"
 

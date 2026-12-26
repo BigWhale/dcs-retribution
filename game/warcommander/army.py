@@ -392,8 +392,6 @@ class Army:
                 continue
             if convoy.source is cp and not group.in_mission:
                 self._lose(game, group, cp)
-                # Its spawn may be under way.
-                game.live.deleted_units.update(u.name for u in group.units)
             elif group.goes_to_a_base:
                 self._turn(game, group, cp)
         # On some maps a base has a road to itself.
@@ -439,6 +437,9 @@ class Army:
         group.home.base.commit_losses(Counter(u.unit_type for u in group.units))
         for unit in group.units:
             game.live.name_map.front_line_units.pop(unit.name, None)
+        if not group.in_mission:
+            # Its spawn may be under way.
+            game.live.deleted_units.update(u.name for u in group.units)
         log.info(f"Army: {group.name} is cut off at {cp.name}")
 
     def settle_in(

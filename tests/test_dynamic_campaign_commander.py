@@ -1433,6 +1433,11 @@ def test_convoys_are_spawned_one_at_a_time(
     airborne.w.pump()
     names = {convoy_of(game, player).name for player in (BLUE, RED)}
     assert len(names) == 2 and len(commands.requests) == 1
+    # Nor is the one on its way asked for again, however long it takes.
+    airborne.send(360)
+    airborne.check()
+    airborne.w.pump()
+    assert len(commands.requests) == 1
 
     commands.statuses = ["spawned"]
     airborne.w.wait_for(lambda: not airborne.commander.dispatcher.busy)
@@ -2248,8 +2253,11 @@ def test_edits_that_hand_a_package_over(
         settings.flight_slot_editor.aircraft_count_spinner.setValue(1)
         dialog.reject()
     elif edit == "clone":
+        plan = package.flights[0].flight_plan
+        was_at = plan.target_was_at = package.target.position.point_from_heading(0, 9)
         flights.clone_flight(model.index(0))
         assert len(package.flights) == 3
+        assert package.flights[-1].flight_plan.target_was_at == was_at
     else:
         for _ in range(1 if edit == "cancel one" else 2):
             flights.cancel_or_abort_flight(model.index(0))

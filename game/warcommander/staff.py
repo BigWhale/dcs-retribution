@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from functools import cached_property, lru_cache
+from statistics import median
 from typing import Optional, TYPE_CHECKING
 
 from dcs.mapping import Point
@@ -319,7 +320,7 @@ class _Side:
 
     def command(self) -> None:
         body = main_body(self.front, self.player)
-        self._command_groups(body)
+        self._command_groups()
         self._command_support(body)
 
     @cached_property
@@ -356,7 +357,7 @@ class _Side:
 
     # The battle groups.
 
-    def _command_groups(self, body: Optional[float]) -> None:
+    def _command_groups(self) -> None:
         before = self.tactic
         self.state.tactics[self.player] = tactic_for(before, self.odds)
         ended = before is not self.tactic and self.tactic is Tactic.LINE
@@ -370,10 +371,17 @@ class _Side:
             if group.name in spearheads:
                 self._drive(group)
         others = [g for g in free if g.name not in spearheads]
+        # Not from the main body: that counts the groups that attack elsewhere, and the
+        # others would stand, or be sent back, for them.
+        steps_from = (
+            median(self.front.progress_of(_place(g)) for g in others)
+            if others
+            else None
+        )
         if self.tactic is not Tactic.LINE:
-            self._step(others, Tactic.ADVANCE, self._advance_to(body))
+            self._step(others, Tactic.ADVANCE, self._advance_to(steps_from))
         elif self.odds >= 1 and not ended:
-            self._step(others, Tactic.LINE, self._close_up_to(body))
+            self._step(others, Tactic.LINE, self._close_up_to(steps_from))
         else:
             self._stop(others)
 

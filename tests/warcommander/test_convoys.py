@@ -532,6 +532,32 @@ def test_line_convoy_becomes_a_group(
     }
 
 
+def test_line_convoy_without_a_front_goes_into_the_stock(game: Game) -> None:
+    fulda = base(game, "Fulda")
+    look(game, 0)
+    die(game, fulda, 7)
+    look(game, 1)
+    [group] = convoys(game)
+    look(game, 2, {group.name: on_front(game, 30)})
+    # The war is won: blue has no front left.
+    fallen = list(game.theater.control_points_for(RED))
+    for cp in fallen:
+        cp.capture(game, GameUpdateEvents(), BLUE)
+    game.war.army.settle_in(game, fallen)
+    home = group.home
+    assert group.front is None and group.way
+    stock, armor = stock_at(home), home.base.total_armor
+
+    look(game, 3)
+    assert convoys(game) == [group], "it is still on its way"
+    look(game, 4, {group.name: group.way[-1]})
+    look(game, 5)
+
+    assert group not in game.war.army.groups
+    assert stock_at(home) == stock + 7 and home.base.total_armor == armor
+    assert {u.name for u in group.units} <= game.live.deleted_units
+
+
 def test_line_convoy_waits_for_groups_on_their_way(game: Game) -> None:
     """No more groups than at the start, also while none of them is there yet."""
     fulda = base(game, "Fulda")

@@ -213,6 +213,7 @@ class QFlightList(QListView):
         self.package_model.add_flight(clone)
         clone.flight_plan.layout = deepcopy(flight.flight_plan.layout)
         clone.flight_plan.followed = dict(flight.flight_plan.followed)
+        clone.flight_plan.target_was_at = flight.flight_plan.target_was_at
         EventStream.put_nowait(GameUpdateEvents().new_flight(clone))
         self.package_model.edited_by_user()
 

@@ -370,9 +370,11 @@ class _Supply:
                     or place.distance_to_point(group.way[-1]) <= AT_THE_END
                 ):
                     self._store(group)
-            elif (front := group.front) is not None and _is_at_the_line(
-                group, group.convoy, place, front
-            ):
+            elif (front := group.front) is None:
+                # Its side has no front left that it could go to.
+                if not group.way:
+                    self._store(group)
+            elif _is_at_the_line(group, group.convoy, place, front):
                 self._join(group, front)
 
     def _store(self, group: BattleGroup) -> None:

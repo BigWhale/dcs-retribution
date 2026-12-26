@@ -91,10 +91,16 @@ class Dispatcher(QObject):
         if game is not self._game or _mission(snapshot) != _mission(self._snapshot):
             self.stop()
         self._game, self._snapshot, self._now = game, snapshot, now
+        asking = self._on_the_way
+        if asking is not None and (
+            asking.game is not game or asking.mission != _mission(snapshot)
+        ):
+            asking = None
         self._waiting = [
             group
             for group in game.war.army.groups
             if not group.in_mission
+            and (asking is None or group.name != asking.name)
             and now - self._asked.get(group.name, datetime.min) >= AGAIN_AFTER
         ]
         self._send_next()
