@@ -74,6 +74,7 @@ from game.warcommander.repairs import log_repaired, note_repaired
 
 if TYPE_CHECKING:
     from game import Game
+    from game.warcommander.army import BattleGroup
 
 #: Kinds whose `unit` is lost; a `kill`'s victim is its `other`.
 DEATHS = frozenset({"dead", "unit_lost", "crash", "pilot_dead", "ejection"})
@@ -318,6 +319,34 @@ def finish_flight(flight: Flight) -> None:
     ato = flight.squadron.coalition.ato
     if not package.flights and package in ato.packages:
         ato.remove_package(package)
+
+
+def write_off(
+    game: Game, groups: Sequence[BattleGroup], mission: tuple[str, int]
+) -> LiveBatch:
+    """The battle groups are lost, though nobody shot them: all their vehicles count as
+    dead in the mission (boot, session), and are removed from it as those that a capture
+    deleted (`game.companionlink.captures`)."""
+    boot, session = mission
+    entries = [
+        LogEntry(
+            seq=0,
+            kind="dead",
+            boot=boot,
+            session=session,
+            unit=LogRef(
+                name=unit.name,
+                type=unit.unit_type.dcs_unit_type.id,
+                category="ground",
+                group=unit.dcs_group,
+            ),
+        )
+        for group in groups
+        for unit in group.units
+    ]
+    batch = apply_entries(game, entries)
+    game.live.deleted_units.update(batch.dead)
+    return batch
 
 
 def settle(game: Game, batch: LiveBatch, not_saved: Sequence[Flight] = ()) -> None:

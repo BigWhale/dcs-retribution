@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from game.dcs.groundunittype import GroundUnitType
     from game.factions.faction import Faction
     from game.theater import ControlPoint, FrontLine
+    from game.warcommander.steering import Watch
 
 log = logging.getLogger("game.warcommander")
 
@@ -148,6 +149,10 @@ class BattleGroup:
     wanted_from: Optional[Point] = None
     #: Whether that order is off road because its column was stuck.
     was_stuck: bool = False
+    #: Whether it moves and fights, from look to look; None before the first one.
+    watch: Optional[Watch] = None
+    #: The enemy DCS group that it attacked in vain, until it gives up another one.
+    gave_up: Optional[str] = None
 
     @property
     def front(self) -> Optional[FrontLine]:
@@ -457,9 +462,18 @@ def main_body(front: FrontLine, player: Player) -> Optional[float]:
 
 def steady_body(front: FrontLine, player: Player) -> Optional[float]:
     """The main body of the groups that neither spearhead nor withdraw; None when all
-    of them do."""
-    steady = [p for tactic, p in _places(front, player) if tactic not in AWAY]
-    return median(steady) if steady else None
+    of them do. With a clear advantage the front goes on without those that attack, when
+    there are others."""
+    steady = [(t, p) for t, p in _places(front, player) if t not in AWAY]
+    if _has_clear_advantage(front, player):
+        steady = [s for s in steady if s[0] is not Tactic.ATTACK] or steady
+    return median(progress for _, progress in steady) if steady else None
+
+
+def _has_clear_advantage(front: FrontLine, player: Player) -> bool:
+    fronts = front.coalition.game.war.army.fronts
+    state = fronts.get((front.blue_cp.id, front.red_cp.id))
+    return state is not None and state.tactics.get(player) is Tactic.SPEARHEAD
 
 
 def _places(front: FrontLine, player: Player) -> list[tuple[Tactic, float]]:
@@ -502,6 +516,7 @@ def _begin_anew(group: BattleGroup) -> None:
     staff does not give it next, as it keeps an order only while the duty stays."""
     group.tactic, group.target = Tactic.LINE, None
     group.duty = Duty.WAY if group.arrived else Duty.HOLD
+    group.gave_up = None
 
 
 def _move_home(game: Game, group: BattleGroup, to: ControlPoint) -> None:

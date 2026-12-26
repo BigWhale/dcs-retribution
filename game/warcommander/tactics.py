@@ -72,6 +72,8 @@ class EnemyGroup:
     units: tuple[Point, ...]
     #: 0 for one that is only infantry, artillery, air defence and the like.
     strength: float
+    #: That of all its units.
+    life: float = 0.0
 
 
 def weight(unit_type: GroundUnitType) -> float:
@@ -196,7 +198,7 @@ def _nearest(
     distances = [
         (place.distance_to_point(enemy.place), g)
         for g in groups
-        if g.strength > 0 and (place := g.place) is not None
+        if g.strength > 0 and g.gave_up != enemy.name and (place := g.place) is not None
     ]
     return sorted(
         (entry for entry in distances if entry[0] <= HELP_WITHIN),

@@ -42,6 +42,7 @@ from game.ato.package import Package  # noqa: E402
 from game.ato.starttype import StartType  # noqa: E402
 from game.ato import packageschedule  # noqa: E402
 from game.companionlink import follow  # noqa: E402
+from game.companionlink.captures import groups_to_remove  # noqa: E402
 from game.companionlink.livestate import LiveStateContext  # noqa: E402
 from game.companionlink.ordering import due  # noqa: E402
 from game.companionlink.restore import write_restore  # noqa: E402
@@ -1315,6 +1316,34 @@ def test_newer_order_overtakes(
     commands.order_gate.set()
     battle.sent()
     assert [b["points"][0]["x"] for b in commands.orders] == [4.0, 3.0]
+
+
+def test_group_left_behind_is_written_off(
+    airborne: Airborne, game: Game, commands: FakeCommands
+) -> None:
+    battle = Battle(airborne)
+    weak, *others = battle.red
+    del weak.units[3:]
+    game.war.army.groups = [weak, *battle.blue]
+    # Blue has passed it by 14 km, so the line is 7 km behind it.
+    battle.places = {weak.name: 8000.0} | {g.name: 22000.0 for g in battle.blue}
+    names = {u.name for u in weak.units}
+    armor = weak.home.base.armor
+    before = sum(armor.values())
+
+    for minute in range(20):
+        battle.look(230 + 60 * minute)
+    assert weak in game.war.army.groups and not game.live.deleted_units
+    battle.look(230 + 60 * 21)
+    battle.sent()
+
+    assert weak not in game.war.army.groups
+    assert names <= game.live.dead
+    assert sum(armor.values()) == before - 3
+    # The mission still has it, so it is removed there.
+    shot = LiveStateContext.get()
+    assert shot is not None
+    assert groups_to_remove(game, shot) == [weak.name]
 
 
 def test_orders_after_continue(

@@ -7,8 +7,9 @@ in the middle between the main bodies of both sides.
 `command` then picks the tactic of every battle group and works out the one order that
 it should have (`BattleGroup.wanted`). An order stays the same by value until there is a
 reason for another one, as each new one is sent to the mission
-(`game.companionlink.ordering`). Nothing is sent here. CAS and the drones follow the
-lines in `game.warcommander.aircover`.
+(`game.companionlink.ordering`). Nothing is sent here. Who stands idle is steered, and
+who is left behind the enemy's line is given up (`game.warcommander.steering`). CAS and
+the drones follow the lines in `game.warcommander.aircover`.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from game.warcommander.army import (
     steady_body,
     Tactic,
 )
+from game.warcommander.steering import gives_up, is_left_behind, steer, watch
 from game.warcommander.tactics import (
     assign_attacks,
     EnemyGroup,
@@ -68,7 +70,7 @@ from game.warcommander.ways import (
 
 if TYPE_CHECKING:
     from game import Game
-    from game.companionlink.snapshot import LiveSnapshot
+    from game.companionlink.snapshot import LiveSnapshot, LiveUnit
     from game.sim import GameUpdateEvents
     from game.theater import FrontLine
 
@@ -95,8 +97,10 @@ KEEP_AWAY = 5000
 #: Where a group that stops forms its line, ahead of its place.
 STOP_AHEAD = 100
 
-#: The order to attack is given anew when the enemy is this far from where it sent.
+#: The order to attack is given anew when the enemy is this far from where it sent,
 TARGET_MOVED = 1000
+#: or this far from there when the group has come as near as that to it.
+MISSED = 200
 
 #: A group by road is stuck when it moved less than this in that time.
 STUCK_WITHIN = 500
@@ -157,6 +161,7 @@ def _start_afresh(army: Army, mission: tuple[str, int], now: datetime) -> None:
         return
     army.drones.clear()
     for group in army.groups:
+        group.watch = None
         if group.wanted is not None:
             group.wanted_since, group.wanted_from = now, group.place
     for state in army.fronts.values():
@@ -228,11 +233,18 @@ def _log_line(front: FrontLine, state: FrontState) -> None:
     )
 
 
-def command(game: Game, snapshot: LiveSnapshot, now: datetime) -> None:
+def command(game: Game, snapshot: LiveSnapshot, now: datetime) -> list[BattleGroup]:
     """Sets the tactic, the target and the wanted order of every group, after
-    `follow`."""
+    `follow`. The groups that are lost behind the enemy's line, for the caller to take
+    out (`game.companionlink.livelosses.write_off`)."""
     groups = {side: _ground_groups(game, snapshot, side) for side in SIDES}
     known = {side: [p for g in groups[side] for p in g.units] for side in SIDES}
+    by_name = {side: {g.name: g for g in groups[side]} for side in SIDES}
+    lives = {
+        u.name: _life_of(u) for u in snapshot.units if u.name not in game.live.dead
+    }
+    for group in game.war.army.groups:
+        watch(group, lives, by_name[group.player.opponent], now)
     for group in game.war.army.groups:
         if not group.arrived:
             with _logged(group.name):
@@ -250,6 +262,33 @@ def command(game: Game, snapshot: LiveSnapshot, now: datetime) -> None:
                     known[player],
                     now,
                 ).command()
+    is_on_land = game.theater.is_on_land
+    for group in game.war.army.groups:
+        with _logged(group.name):
+            enemies = by_name[group.player.opponent]
+            if (order := steer(group, enemies, is_on_land, now)) is not None:
+                _order(group, order, now)
+    return _left_behind(game, now)
+
+
+def _left_behind(game: Game, now: datetime) -> list[BattleGroup]:
+    """The groups at a front that are lost behind the enemy's line there."""
+    lost = []
+    for group in game.war.army.groups:
+        front, place = group.front, group.place
+        if front is None or place is None or not group.arrived:
+            continue
+        state = game.war.army.fronts[front.blue_cp.id, front.red_cp.id]
+        beyond = front.progress_of(place) - state.line
+        enemy_wins = state.tactics.get(group.player.opponent) is Tactic.SPEARHEAD
+        behind = beyond if group.player.is_blue else -beyond
+        if is_left_behind(group, behind, enemy_wins, now):
+            log.info(
+                f"Army: {group.name} is lost behind the enemy's line, "
+                f"{len(group.units)} vehicles"
+            )
+            lost.append(group)
+    return lost
 
 
 @contextmanager
@@ -268,6 +307,7 @@ def _ground_groups(
     terrain = game.theater.terrain
     places: dict[str, list[Point]] = {}
     strengths: dict[str, float] = {}
+    lives: dict[str, float] = {}
     for unit in snapshot.units:
         if (
             unit.category != "ground"
@@ -278,12 +318,19 @@ def _ground_groups(
             continue
         places.setdefault(unit.group, []).append(Point(unit.x, unit.y, terrain))
         strengths[unit.group] = strengths.get(unit.group, 0) + _weight_of(unit.type)
+        lives[unit.group] = lives.get(unit.group, 0) + _life_of(unit)
     groups = []
     for name, units in places.items():
         place = middle_of(units)
         assert place is not None
-        groups.append(EnemyGroup(name, place, tuple(units), strengths[name]))
+        groups.append(
+            EnemyGroup(name, place, tuple(units), strengths[name], lives[name])
+        )
     return groups
+
+
+def _life_of(unit: LiveUnit) -> float:
+    return 1.0 if unit.life is None else unit.life
 
 
 @lru_cache(maxsize=None)
@@ -357,6 +404,8 @@ class _Side:
             self.state.steps.pop(self.player, None)
         spearheads = self._spearheads()
 
+        for group in self.groups:
+            gives_up(group, self.now)
         free = self._attack(self._clear_the_base(), spearheads)
         for group in free:
             if group.name in spearheads:
@@ -448,12 +497,12 @@ class _Side:
 
     def _go_for(self, group: BattleGroup, target: str, at: Point) -> None:
         order = group.wanted
-        if (
-            isinstance(order, Move)
-            and order.attack == target
-            and _end_of(group, order).distance_to_point(at) <= TARGET_MOVED
-        ):
-            return
+        if isinstance(order, Move) and order.attack == target:
+            end = _end_of(group, order)
+            # Also where no enemy is seen: the staff knows where it is.
+            there = _place(group).distance_to_point(end) <= MISSED
+            if end.distance_to_point(at) <= (MISSED if there else TARGET_MOVED):
+                return
         _order(group, replace(_move_to(at), attack=target), self.now)
 
     # Along the front.
@@ -503,6 +552,12 @@ class _Side:
             if onward is None or not groups:
                 self._stop(groups)
                 return
+            if self._is_held_by_a_fight:
+                for group in groups:
+                    self._do(group, Duty.STEP, tactic)
+                    if group not in stepping:
+                        self._halt(group)
+                return
             step = (onward, self.now)
             self.state.steps[self.player] = step
             stepping = []
@@ -530,6 +585,14 @@ class _Side:
                 continue
             taken.append(place)
             _order(group, _move_to(place), self.now)
+
+    @property
+    def _is_held_by_a_fight(self) -> bool:
+        """Whether the front waits for the end of a fight: without a clear advantage no
+        next step begins while a group of the side attacks."""
+        return self.tactic is Tactic.ADVANCE and any(
+            g.duty is Duty.ATTACK for g in self.groups
+        )
 
     def _stop(self, groups: list[BattleGroup]) -> None:
         self.state.steps.pop(self.player, None)

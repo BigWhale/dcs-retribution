@@ -55,7 +55,8 @@ whether or not a commander is switched on. The same goes for the repairs of both
 minute of mission time, for the staff's look at the armies (`game.warcommander.staff`),
 whose orders `Marshal` sends. Where a front line has moved far, CAS packages not begun
 yet are planned again and the drones follow (`game.warcommander.aircover`); a package
-shown in a dialog keeps its plan then.
+shown in a dialog keeps its plan then. The battle groups that the staff gives up as lost
+are written off (`game.companionlink.livelosses.write_off`).
 
 A commander that is switched off cancels and removes nothing. Its packages go on:
 they are still held to the limit, released when they fit, and a failed launch is
@@ -98,6 +99,7 @@ from game.companionlink.flightstatus import (
     status_of,
     stuck,
 )
+from game.companionlink.livelosses import settle, write_off
 from game.companionlink.livestate import LiveStateContext
 from game.companionlink.ordering import due
 from game.companionlink.snapshot import LiveSnapshot, oldest_read
@@ -106,7 +108,7 @@ from game.settings import CommanderMode
 from game.sim import GameUpdateEvents
 from game.theater import Player
 from game.warcommander.aircover import move_air
-from game.warcommander.army import Orbit
+from game.warcommander.army import BattleGroup, Orbit
 from game.warcommander.decide import COOLDOWN, run_pass
 from game.warcommander.limit import (
     expired,
@@ -124,7 +126,7 @@ from qt_ui.dialogs import planning_locked
 from qt_ui.flightlauncher import FlightLauncher, flight_locked
 from qt_ui.flightremover import FlightRemover
 from qt_ui.general import General
-from qt_ui.livelosses import LiveLosses, shown_in_dialog
+from qt_ui.livelosses import LiveLosses, not_saved, shown_in_dialog
 from qt_ui.marshal import Marshal
 from qt_ui.modelato import ModelAto, show_moved, show_replanned
 from qt_ui.models import AtoModel, GameModel, PackageModel
@@ -374,7 +376,9 @@ class WarCommander(QObject):
         events = GameUpdateEvents()
         follow(game, snapshot, now, events)
         try:
-            command(game, snapshot, now)
+            lost = command(game, snapshot, now)
+            if lost:
+                self._write_off(game, lost, (snapshot.boot, snapshot.session))
         finally:
             # After the tactics are picked, as the map shows them with the places.
             EventStream.put_nowait(events)
@@ -383,6 +387,14 @@ class WarCommander(QObject):
         with _logged("moving CAS and drones"):
             drones = self._move_air(game, now, snapshot)
         self.marshal.send(game, [*orders, *drones], snapshot)
+
+    def _write_off(
+        self, game: Game, lost: list[BattleGroup], mission: tuple[str, int]
+    ) -> None:
+        """Those left behind the enemy's line are lost, and the map is told."""
+        batch = write_off(game, lost, mission)
+        settle(game, batch, not_saved())
+        EventStream.put_nowait(batch.events)
 
     def _move_air(
         self, game: Game, now: datetime, snapshot: LiveSnapshot

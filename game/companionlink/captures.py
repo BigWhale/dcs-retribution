@@ -8,6 +8,9 @@ shows a group of them has it despawned (`POST /v1/despawn`), so one that failed
 (the link was down, a player was in the group) is asked for again at the next
 snapshot, after a pick-up too. A mission written later does not have them.
 
+The same removes the battle groups that are lost behind the enemy's line
+(`game.companionlink.livelosses.write_off`).
+
 Buildings go over to the new owner and stay. So do a motorpool's vehicles, which are
 the base's armor, and what a site has as statics: a despawn takes groups only.
 """
