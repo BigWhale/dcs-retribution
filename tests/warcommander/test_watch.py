@@ -37,12 +37,15 @@ from game.warcommander.needs import (
     NeedKey,
     NeedKind,
     find_needs,
+    propose,
     relief_due,
     station_of,
 )
+from game.warcommander.planner import PackagePlanner
 from game.warcommander.report import write_report
 from game.warcommander.watch import WarWatch
 from tests.conftest import save_and_load
+from tests.warcommander import test_convoys as supplies
 from tests.warcommander.sites import SA_2, build_sites, lose
 from tests.warcommander.test_contacts import NM, aircraft
 from tests.warcommander.test_decide import (
@@ -57,6 +60,7 @@ from tests.warcommander.test_decide import (
 )
 
 BLUE, RED = Player.BLUE, Player.RED
+CONVOY = NeedKind.CONVOY
 
 #: The route of an attack, in km north and east of its target: in from the south, and
 #: out to the east.
@@ -429,6 +433,39 @@ def test_attack_shot_down(war: Watching) -> None:
         f"F1 DEAD {need.target.name}: not destroyed, 4 of 6 lost"
     ]
     assert package in game.blue.ato.packages and package.attack_over
+
+
+def test_attack_on_a_convoy_that_is_cut_off(saved_games: Path) -> None:
+    game = supplies.a_game()  # noqa: F811
+    supplies.begin(game)
+    fulda = supplies.base(game, "Fulda")
+    supplies.look(game, 0)
+    supplies.die(game, fulda, 7)
+    supplies.look(game, 1)
+    supplies.look(game, 2)
+    [convoy] = supplies.convoys(game)
+    now = clock(game, 2)
+    [need] = [
+        n for n in find_needs(game, RED, now) if n.key == NeedKey(CONVOY, convoy.name)
+    ]
+    planner = PackagePlanner(game, RED, now)
+    package = planner.plan(need, [propose(need)[:1]], lambda _package: None).package
+    assert package is not None
+    package.need = need.key
+    game.red.ato.add_package(package)
+    war = Watching(game, WarWatch(RED))
+    war.look(now)
+    launch(game, package.flights[0], "B")
+    war.look(clock(game, 3), B=(0, 0))
+
+    for cp in [*(c for c in fulda.connected_points if c.captured is BLUE), fulda]:
+        cp.capture(game, GameUpdateEvents(), RED)
+    assert convoy not in game.war.army.groups
+    war.log("dead", "B-1", "B-2")
+
+    texts = war.look(clock(game, 4))
+    outcome = "not destroyed, but it was cut off from its side, all lost"
+    assert f"F1 CONVOY {convoy.name}: {outcome}" in texts
 
 
 def test_attack_lost_with_its_base(war: Watching) -> None:

@@ -109,6 +109,8 @@ class SupplyConvoy(Convoy):
         self.transfers = []
         #: Where the row began that it formed up in.
         self.start = start
+        #: Whether its side lost it as a base fell.
+        self.is_cut_off = False
 
     @property
     def is_to_the_line(self) -> bool:

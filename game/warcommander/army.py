@@ -434,6 +434,8 @@ class Army:
         """The group is cut off as the base falls: neither the army nor its home has it
         any more."""
         self.groups.remove(group)
+        if group.convoy is not None:
+            group.convoy.is_cut_off = True
         group.home.base.commit_losses(Counter(u.unit_type for u in group.units))
         for unit in group.units:
             game.live.name_map.front_line_units.pop(unit.name, None)

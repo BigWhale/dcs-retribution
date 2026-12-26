@@ -17,6 +17,7 @@ from game.utils import nautical_miles
 if TYPE_CHECKING:
     from game.ato import Package
     from game.coalition import Coalition
+    from game.theater import MissionTarget
 
 
 @dataclass
@@ -26,6 +27,25 @@ class PackageWaypoints:
     initial: Point
     split: Point
     refuel: Point
+    #: Where the target was when the ingress and initial points were made.
+    target_was_at: Point
+
+    def follow(self, target: MissionTarget) -> None:
+        """Moves the ingress and initial points as far as a supply convoy has driven,
+        so that a flight planned now has them right; nothing for any other target."""
+        from game.warcommander.convoys import SupplyConvoy
+
+        if not isinstance(target, SupplyConvoy):
+            return
+        dx = target.position.x - self.target_was_at.x
+        dy = target.position.y - self.target_was_at.y
+        self.ingress = target.position.new_in_same_map(
+            self.ingress.x + dx, self.ingress.y + dy
+        )
+        self.initial = target.position.new_in_same_map(
+            self.initial.x + dx, self.initial.y + dy
+        )
+        self.target_was_at = target.position
 
     @staticmethod
     def create(
@@ -81,6 +101,7 @@ class PackageWaypoints:
             initial_point,
             WaypointBuilder.perturb(join_point),
             refuel_point,
+            tgt_point,
         )
 
     @staticmethod

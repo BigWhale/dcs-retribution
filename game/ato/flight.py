@@ -196,12 +196,14 @@ class Flight(
         from .flightplans.custom import Builder as CustomBuilder
 
         followed = self.flight_plan.followed
+        target_was_at = self.flight_plan.target_was_at
         self._flight_plan_builder = CustomBuilder(self, self.flight_plan.waypoints[1:])
         self.recreate_flight_plan()
         # The waypoints kept carry their shifts; the takeoff is built anew.
         self.flight_plan.followed = {
             role: movement for role, movement in followed.items() if role != "departure"
         }
+        self.flight_plan.target_was_at = target_was_at
 
     def __getstate__(self) -> dict[str, Any]:
         state = self.__dict__.copy()

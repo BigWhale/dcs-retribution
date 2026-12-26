@@ -524,6 +524,35 @@ def test_supply_convoy_is_a_need(saved_games: Path, tmp_path: Path) -> None:
             assert flight in followed
             assert target_place(flight).distance_to_point(need.target.position) < 1
 
+    # A flight that comes later has the others' ingress, and one whose route is edited
+    # and one of a copied package follow on from where they are.
+    ingress = FlightWaypointType.INGRESS_BAI
+    package = game.red.ato.packages[1]
+    edited = package.flights[0]
+    copied = Package.clone_package(package)
+    later = Flight(package, edited.squadron, 2, FlightType.BAI, StartType.COLD, None)
+    package.add_flight(later)
+    later.recreate_flight_plan()
+    edited.degrade_to_custom_flight_plan()
+    game.red.ato.add_package(copied)
+    flights = [edited, later, copied.flights[0]]
+    places = [(place_of(f, ingress), target_place(f)) for f in flights]
+    assert all(at.distance_to_point(places[0][0]) < 1 for at, _ in places)
+    assert follow_flights(game, {}, now - timedelta(hours=1)) == []
+    was = to_the_base.place
+    assert was is not None
+    supplies.look(game, 30.5, {to_the_base.name: was.point_from_heading(90, 5000)})
+    followed = follow_flights(game, {}, now - timedelta(hours=1))
+    assert set(flights) <= set(followed)
+    there = to_the_base.place
+    assert there is not None and there.distance_to_point(was) > 1000
+    for flight, before in zip(flights, places):
+        for at, then in zip((place_of(flight, ingress), target_place(flight)), before):
+            assert at.x - then.x == pytest.approx(there.x - was.x, abs=1)
+            assert at.y - then.y == pytest.approx(there.y - was.y, abs=1)
+    package.remove_flight(later)
+    game.red.ato.remove_package(copied)
+
     lost = {u.name for u in to_the_line.units}
     game.war.army.forget(lost)
     assert list(found(30)) == keys[1:]
@@ -538,11 +567,14 @@ def test_supply_convoy_is_a_need(saved_games: Path, tmp_path: Path) -> None:
 
 
 def target_place(flight: Flight) -> Point:
+    return place_of(
+        flight, FlightWaypointType.TARGET_GROUP_LOC, FlightWaypointType.TARGET_POINT
+    )
+
+
+def place_of(flight: Flight, *types: FlightWaypointType) -> Point:
     return next(
-        w.position
-        for w in flight.flight_plan.waypoints
-        if w.waypoint_type is FlightWaypointType.TARGET_GROUP_LOC
-        or w.waypoint_type is FlightWaypointType.TARGET_POINT
+        w.position for w in flight.flight_plan.waypoints if w.waypoint_type in types
     )
 
 
